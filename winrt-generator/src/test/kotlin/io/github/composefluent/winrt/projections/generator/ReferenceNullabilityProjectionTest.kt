@@ -29,6 +29,32 @@ class ReferenceNullabilityProjectionTest {
     }
 
     @Test
+    fun switching_models_refreshes_value_and_nested_declaration_nullability() {
+        val renderer = KotlinProjectionRenderer()
+        renderer.projectionTypesByQualifiedName = mapOf(reference.qualifiedName to reference)
+        assertEquals("kotlin.Array<example.INode?>", renderer.resolveTypeName("Array<Example.INode>").toString())
+        renderer.projectionTypesByQualifiedName = mapOf(reference.qualifiedName to value.copy(name = reference.name))
+        assertEquals("kotlin.Array<example.INode>", renderer.resolveTypeName("Array<Example.INode>").toString())
+        assertEquals("example.INode", renderer.resolveValueTypeName("Example.INode").toString())
+    }
+
+    @Test
+    fun explicit_binding_nullability_is_local_to_the_binding_and_its_arguments() {
+        val renderer = KotlinProjectionRenderer(guidSignatureHelpers = model.semanticHelpers())
+        val item = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int32")
+        val array = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Array, "Array<Int32>", typeArguments = listOf(item))
+        val substituted = array.copy(
+            referenceNullable = true,
+            typeArguments = listOf(item.copy(referenceNullable = true)),
+        )
+        val original = renderer.resolveValueTypeName(array)
+        assertEquals("kotlin.Array<kotlin.Int?>?", renderer.resolveValueTypeName(substituted).toString())
+        assertSame(original, renderer.resolveValueTypeName(array))
+        assertEquals("kotlin.Array<kotlin.Int>", original.toString())
+        assertEquals("kotlin.Int", renderer.resolveValueTypeName(item).toString())
+    }
+
+    @Test
     fun arbitrary_methods_and_abi_bindings_preserve_nullable_references() {
         val method = WinRTMethodDefinition("RoundTrip", "Example.INode",
             parameters = listOf(WinRTParameterDefinition("value", "Example.INode")))

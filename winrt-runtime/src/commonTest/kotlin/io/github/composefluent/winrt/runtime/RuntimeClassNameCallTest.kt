@@ -135,6 +135,57 @@ class RuntimeClassNameCallTest {
         }
     }
 
+    private interface ProbeInterface
+    private class ProbeClass
+
+    @Test
+    fun only_a_registered_interface_can_skip_runtime_class_discovery() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("a7db1d2e-0194-4af3-817d-6ea74cddc943")
+        val type = WinRTTypeHandle("tests.iprobe", iid)
+        val late = WinRTTypeHandle("Tests.Late", iid)
+        var reads = 0
+        var references = 1
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            registerGeneratedProjectionTypeIndex(ProbeInterface::class, "Tests.IProbe", "Interface", "", iid.toString())
+            ComWrappersSupport.registerTypedRcwFactory(type) { it.use { "interface" } }
+            ComWrappersSupport.registerTypedRcwFactory(late) { it.use { "fallback" } }
+            ComWrappersSupport.registerRuntimeClassFactory(late.projectedTypeName) { it.use { "class" } }
+            withClassNameProbe { _, output ->
+                reads++
+                registerGeneratedProjectionTypeIndex(ProbeClass::class, late.projectedTypeName, "RuntimeClass", "", iid.toString())
+                PlatformAbi.writePointer(output, createOwnedHString(late.projectedTypeName))
+                KnownHResults.S_OK.value
+            }.use { probe ->
+                val table = PlatformAbi.readPointer(probe.pointer)
+                val p = ComAbiValueKind.Pointer
+                ComAbiInteropBridge.createRawInt32Callback(listOf(p, p, p)) { args ->
+                    val id = PlatformAbi.readGuid(args[1] as RawAddress)
+                    val supported = id == IID.IUnknown || id == IID.IInspectable || id == IID.IAgileObject || id == iid
+                    PlatformAbi.writePointer(args[2] as RawAddress, if (supported) probe.pointer else RawAddress.Null)
+                    if (supported) references++
+                    if (supported) KnownHResults.S_OK.value else KnownHResults.E_NOINTERFACE.value
+                }.use { query ->
+                    ComAbiInteropBridge.createRawInt32Callback(listOf(p)) { ++references }.use { add ->
+                        ComAbiInteropBridge.createRawInt32Callback(listOf(p)) { --references }.use { release ->
+                            PlatformAbi.writePointerAt(table, 0, query.pointer)
+                            PlatformAbi.writePointerAt(table, 1, add.pointer)
+                            PlatformAbi.writePointerAt(table, 2, release.pointer)
+                            assertEquals("interface", ComWrappersSupport.createRcwForComObject(probe.pointer, type, false))
+                            assertEquals(0, reads)
+                            assertEquals("class", ComWrappersSupport.createRcwForComObject(probe.pointer, late, false))
+                            assertEquals(1, reads)
+                            assertEquals(1, references)
+                        }
+                    }
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
     private fun withClassNameProbe(callback: (RawAddress, RawAddress) -> Int): ClassNameProbe {
         val scope = PlatformAbi.confinedScope()
         try {

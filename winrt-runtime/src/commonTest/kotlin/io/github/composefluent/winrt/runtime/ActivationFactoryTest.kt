@@ -11,19 +11,6 @@ import kotlin.test.assertTrue
 
 class ActivationFactoryTest {
     @Test
-    fun manifest_free_candidate_names_walk_namespace_prefixes() {
-        assertEquals(
-            listOf(
-                "Microsoft.UI.Xaml.Controls.dll",
-                "Microsoft.UI.Xaml.dll",
-                "Microsoft.UI.dll",
-                "Microsoft.dll",
-            ),
-            ManifestFreeActivation.candidateDllNames("Microsoft.UI.Xaml.Controls.Button"),
-        )
-    }
-
-    @Test
     fun non_windows_activation_returns_class_not_registered() {
         if (PlatformRuntime.isWindows) {
             return
@@ -75,9 +62,9 @@ class ActivationFactoryTest {
                   "assemblyName": "runtime-test-authoring-host",
                   "hostExportsClass": "io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_runtime_test",
                   "targetArtifact": "runtime_test_authoring_host.dll",
-                  "activatableClasses": ["test.RuntimeDefaultTargetThing"],
+                  "activatableClasses": ["test.Runtime\u0044efaultTargetThing", "test.RuntimeExplicitTargetThing", "test.RuntimeJvmOnlyThing"],
                   "activatableClassTargets": {
-                    "test.RuntimeExplicitTargetThing": "runtime_test_authoring_host.dll",
+                    "test.Runtime\u0045xplicitTargetThing": "mapped\u002edll",
                     "test.RuntimeJvmOnlyThing": "runtime-test-authoring-host.jar"
                   }
                 }
@@ -90,11 +77,15 @@ class ActivationFactoryTest {
                 AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeDefaultTargetThing"),
             )
             assertEquals(
-                listOf("runtime_test_authoring_host.dll"),
+                listOf("mapped.dll"),
                 AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeExplicitTargetThing"),
             )
             assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeJvmOnlyThing"))
             assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeMissingThing"))
+            SystemFileSystem.sink(manifest).buffered().use {
+                it.writeString("""{"activatableClassTargets":{"test.RuntimeExplicitTargetThing":"bad.dll"}""")
+            }
+            assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeExplicitTargetThing"))
         } finally {
             runCatching { SystemFileSystem.delete(manifest) }
         }
@@ -133,6 +124,7 @@ class ActivationFactoryTest {
                 assertTrue(first !== second)
                 assertTrue(first.sameIdentity(second))
                 assertEquals(1, ActivationFactory.cachedFactoryCount())
+                first.activateInstance().use { assertEquals("Windows.Data.Json.JsonObject", it.getRuntimeClassName()) }
             } finally {
                 first.close()
                 second.close()
@@ -161,24 +153,6 @@ class ActivationFactoryTest {
                 first.close()
                 second.close()
                 ActivationFactory.clearCacheForTests()
-            }
-        }
-    }
-
-    @Test
-    fun activation_factory_typed_view_can_activate_instance() {
-        if (!PlatformRuntime.isWindows) {
-            return
-        }
-
-        RuntimeScope.initializeMultithreaded().use {
-            val factory = ActivationFactory.get("Windows.Data.Json.JsonObject")
-            try {
-                factory.asTypedView().activateInstance().use {
-                    assertEquals("Windows.Data.Json.JsonObject", it.getRuntimeClassName())
-                }
-            } finally {
-                factory.close()
             }
         }
     }

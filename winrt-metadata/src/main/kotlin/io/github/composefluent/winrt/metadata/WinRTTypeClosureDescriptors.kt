@@ -59,6 +59,34 @@ data class WinRTRuntimeClassClosureDescriptor(
     val activation: WinRTRuntimeClassActivationDescriptor = WinRTRuntimeClassActivationDescriptor(),
 )
 
+// Deduplicate closed interfaces across the whole graph, but guard the current
+// inheritance path by definition. A recursive edge can keep adding type arguments.
+internal fun WinRTTypeDefinition.visitImplementedInterfaces(
+    types: Map<String, WinRTTypeDefinition>,
+    arguments: List<WinRTTypeRef> = emptyList(),
+    consume: (WinRTResolvedTypeReference, depth: Int) -> Unit,
+) {
+    if (implementedInterfaces.isEmpty()) return
+    val seen = hashSetOf<String>()
+    val path = hashSetOf<String>()
+    fun visit(owner: WinRTTypeDefinition, ownerArguments: List<WinRTTypeRef>, depth: Int) {
+        path.add(owner.qualifiedName)
+        for (implementation in owner.implementedInterfaces) {
+            val ref = implementation.interfaceType
+            val closed = if (ownerArguments.isEmpty()) ref else ref.substituteTypeParameters(ownerArguments)
+            val resolved = resolveTypeReference(closed, owner.namespace, types)
+            if (resolved.definitionQualifiedName in path || !seen.add(resolved.displayName)) continue
+            consume(resolved, depth)
+            val base = resolved.definitionType ?: continue
+            if (base.kind == WinRTTypeKind.Interface && base.implementedInterfaces.isNotEmpty()) {
+                visit(base, resolved.type.typeArguments, depth + 1)
+            }
+        }
+        path.remove(owner.qualifiedName)
+    }
+    visit(this, arguments, 1)
+}
+
 class WinRTMetadataClosureResolver private constructor(
     private val typesByQualifiedName: Map<String, WinRTTypeDefinition>,
 ) {
@@ -126,13 +154,23 @@ class WinRTMetadataClosureResolver private constructor(
     fun resolveInterface(
         type: WinRTTypeRef,
         currentNamespace: String,
-    ): WinRTInterfaceClosureDescriptor {
-        val resolvedInterface = resolveTypeReference(type, currentNamespace, typesByQualifiedName)
-        val baseInterfaces = collectInterfaceClosure(
-            interfaceType = resolvedInterface.type,
-            currentNamespace = currentNamespace,
-            initialDepth = 1,
-        )
+    ): WinRTInterfaceClosureDescriptor =
+        resolveInterface(resolveTypeReference(type, currentNamespace, typesByQualifiedName))
+
+    private fun resolveInterface(resolvedInterface: WinRTResolvedTypeReference): WinRTInterfaceClosureDescriptor {
+        val definition = resolvedInterface.definitionType
+        val baseInterfaces = buildList {
+            if (definition?.kind != WinRTTypeKind.Interface) return@buildList
+            definition.visitImplementedInterfaces(typesByQualifiedName, resolvedInterface.type.typeArguments) { base, depth ->
+                add(WinRTResolvedInterfaceDescriptor(
+                    interfaceName = base.displayName,
+                    interfaceType = base.type,
+                    definitionQualifiedName = base.definitionQualifiedName,
+                    definitionType = base.definitionType,
+                    depth = depth,
+                ))
+            }
+        }
         return WinRTInterfaceClosureDescriptor(
             interfaceName = resolvedInterface.displayName,
             interfaceType = resolvedInterface.type,
@@ -251,7 +289,7 @@ class WinRTMetadataClosureResolver private constructor(
         isProtected: Boolean = false,
     ): WinRTRuntimeClassInterfaceDescriptor {
         val resolvedInterface = resolveTypeReference(type, currentNamespace, typesByQualifiedName)
-        val closure = resolveInterface(resolvedInterface.type, currentNamespace)
+        val closure = resolveInterface(resolvedInterface)
         return WinRTRuntimeClassInterfaceDescriptor(
             kind = kind,
             interfaceName = resolvedInterface.displayName,
@@ -265,73 +303,6 @@ class WinRTMetadataClosureResolver private constructor(
             availability = resolvedInterface.definitionType?.availability ?: WinRTAvailabilityMetadata(),
             closure = closure,
         )
-    }
-
-    private fun collectInterfaceClosure(
-        interfaceType: WinRTTypeRef,
-        currentNamespace: String,
-        initialDepth: Int,
-    ): List<WinRTResolvedInterfaceDescriptor> {
-        val seen = linkedSetOf<String>()
-        return collectInterfaceClosure(
-            interfaceType = interfaceType,
-            currentNamespace = currentNamespace,
-            depth = initialDepth,
-            visiting = linkedSetOf(),
-            seen = seen,
-        )
-    }
-
-    private fun collectInterfaceClosure(
-        interfaceType: WinRTTypeRef,
-        currentNamespace: String,
-        depth: Int,
-        visiting: LinkedHashSet<String>,
-        seen: LinkedHashSet<String>,
-    ): List<WinRTResolvedInterfaceDescriptor> {
-        val resolvedInterface = resolveTypeReference(interfaceType, currentNamespace, typesByQualifiedName)
-        val definitionType = resolvedInterface.definitionType
-        if (definitionType?.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        val visitKey = resolvedInterface.displayName
-        if (!visiting.add(visitKey)) {
-            return emptyList()
-        }
-        try {
-            return buildList {
-                definitionType.implementedInterfaces.forEach { implemented ->
-                    val substitutedInterface = implemented.interfaceType.substituteTypeParameters(
-                        genericTypeArguments = resolvedInterface.type.typeArguments,
-                    )
-                    val resolvedBase = resolveTypeReference(substitutedInterface, definitionType.namespace, typesByQualifiedName)
-                    if (seen.add(resolvedBase.displayName)) {
-                        add(
-                            WinRTResolvedInterfaceDescriptor(
-                                interfaceName = resolvedBase.displayName,
-                                interfaceType = resolvedBase.type,
-                                definitionQualifiedName = resolvedBase.definitionQualifiedName,
-                                definitionType = resolvedBase.definitionType,
-                                depth = depth,
-                                isExclusiveTo = resolvedBase.definitionType?.isExclusiveTo ?: false,
-                                availability = resolvedBase.definitionType?.availability ?: WinRTAvailabilityMetadata(),
-                            ),
-                        )
-                    }
-                    addAll(
-                        collectInterfaceClosure(
-                            interfaceType = substitutedInterface,
-                            currentNamespace = definitionType.namespace,
-                            depth = depth + 1,
-                            visiting = visiting,
-                            seen = seen,
-                        ),
-                    )
-                }
-            }
-        } finally {
-            visiting.remove(visitKey)
-        }
     }
 
     companion object {

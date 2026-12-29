@@ -97,7 +97,14 @@ class DirectDelegateCallSiteTest {
                 override fun createWinRTDelegateHandle(): WinRTDelegateHandle = factory.create(this)
             }
             val old = MarshalDelegate.fromProjected(delegate)
-            ProjectedDelegateCcwCache.clearForTests()
+            val lease = tryBeginInspectableInput(delegate)
+            try {
+                assertSame(delegate.cachedDelegateCcw, lease)
+                ProjectedDelegateCcwCache.clearForTests()
+                assertSame(delegate, winRTProjectionInboundManagedValue(inspectableInputPointer(lease).value))
+            } finally {
+                endInspectableInput(lease)
+            }
             val next = try {
                 MarshalDelegate.fromProjected(delegate)
             } finally {
@@ -190,6 +197,7 @@ class DirectDelegateCallSiteTest {
             val projected = NativeDirectCallSiteDelegate(if (borrowed) {
                 IUnknownReference(owningReference.pointer, iid, preventReleaseOnDispose = true)
             } else owningReference)
+            assertNull(tryBeginInspectableInput(projected))
             handle.releaseManagedReferenceForNativeOwnership()
             val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
                 val raw = args[0] as RawAddress

@@ -16,14 +16,8 @@ internal actual fun initializeManagedComInterfaceRecords(
     bindingPointer: RawAddress,
     counterPointer: RawAddress,
     tablePointer: RawAddress,
-) {
-    for (index in 0 until count) {
-        val offset = index * managedComInterfaceObjectSizeBytes
-        storage.writePointer(offset, PlatformAbi.readPointerAt(vtables, index))
-        storage.writePointer(offset + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer)
-        storage.writePointer(offset + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer)
-        storage.writePointer(offset + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer)
-    }
+) = initializeManagedComInterfaceRecords(storage, count, bindingPointer, counterPointer, tablePointer) { index ->
+    PlatformAbi.readPointerAt(vtables, index)
 }
 
 internal actual typealias ManagedComReferenceCounterStorage = PlatformManagedComReferenceCounter
@@ -83,8 +77,6 @@ internal class PlatformManagedComReferenceCounter(
         if (initializeStorage) pointer.set(ValueLayout.JAVA_LONG, initialStorageOffsetBytes, initialValue)
     }
     private val storageOffsetBytes = initialStorageOffsetBytes
-    private val storagePointer =
-        if (PlatformAbi.isNull(initialStorage)) requireNotNull(storage).asRawAddress() else initialStorage
 
     fun load(): Long = storage?.let { pointer ->
         longHandle.getVolatile(pointer, storageOffsetBytes) as Long
@@ -106,7 +98,9 @@ internal class PlatformManagedComReferenceCounter(
         objectMemoryView: OwnedNativeAllocation?,
         objectMemoryOffsetBytes: Long,
     ) {
-        if (storage == null) return
+        // Publish the very same cell used by load, store and compareAndSet.
+        val segment = storage ?: return
+        val storagePointer = RawAddress(segment.address() + storageOffsetBytes)
         if (objectMemoryView != null) {
             objectMemoryView.writePointer(
                 objectMemoryOffsetBytes + managedComReferenceCounterSlot * Long.SIZE_BYTES.toLong(),

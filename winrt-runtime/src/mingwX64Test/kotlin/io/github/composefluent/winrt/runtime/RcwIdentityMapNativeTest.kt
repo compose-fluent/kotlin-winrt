@@ -23,6 +23,140 @@ import platform.windows.GetTickCount64
 import platform.windows.Sleep
 
 class RcwIdentityMapNativeTest {
+    private class ClosedValue : IWinRTObject {
+        override val nativeObject: ComObjectReference get() = error("Identity lookup must not invoke COM")
+    }
+
+    private data class Mapping(val id: Int) {
+        override fun hashCode(): Int = 13
+    }
+
+    @Test
+    fun closed_mappings_with_the_same_hash_and_address_survive_growth_and_replacement() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shapes = List(2) { ClosedProjectionShape(IID.IUnknown, Mapping(it)) }
+        assertEquals(shapes[0].hashCode(), shapes[1].hashCode())
+        val owners = List(256) { ClosedValue() }
+        owners.forEachIndexed { i, owner ->
+            val key = (i / 2 + 1).toLong()
+            val shape = shapes[i % 2]
+            assertNull(cache.publishIfAbsent(key, shape, owner))
+            assertNull(cache.getHot(key, shapes[1 - i % 2]))
+            if (i % 3 == 0) cache.promote(key, shape, owner)
+        }
+        assertEquals(owners.size, cache.size)
+        owners.forEachIndexed { i, owner ->
+            assertSame(owner, cache[(i / 2 + 1).toLong(), shapes[i % 2].copy()])
+        }
+        val replacement = ClosedValue()
+        assertSame(owners[0], cache.publishIfAbsent(1L, shapes[0], replacement))
+        cache.promote(1L, shapes[0].copy(), owners[0])
+        assertNull(cache.getHot(1L, shapes[1]))
+        cache[1L, shapes[0]] = replacement
+        cache.removeIfSame(1L, shapes[0], owners[0])
+        cache.promote(1L, shapes[0], replacement)
+        cache.removeIfSame(1L, shapes[0], replacement)
+        assertNull(cache[1L, shapes[0]])
+        assertSame(owners[1], cache[1L, shapes[1]])
+        cache.promote(1L, shapes[1], owners[1])
+        cache.clear()
+        assertNull(cache.getHot(1L, shapes[1]))
+        assertEquals(0, cache.size)
+        winRTKeepAlive(owners)
+    }
+
+    private fun ClosedInterfaceRcwIdentityCache.promote(key: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        // The first lookup still uses the table handle. The next installs the weak reader, then reads through it.
+        repeat(3) { assertSame(expected, getHot(key, shape)) }
+    }
+
+    private fun abandonClosedVector(cache: ClosedInterfaceRcwIdentityCache, shape: ClosedProjectionShape, releases: AtomicInt) {
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf("value"), strings)
+        checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction {
+            releases.fetchAndAdd(1)
+        }
+        val vector = checkNotNull(WinRTListProjection.fromAbi(pointer, strings))
+        cache[1L, shape] = vector
+        cache.promote(1L, shape, vector)
+        cache[2L, shape] = vector
+        assertEquals("value", vector[0])
+    }
+
+    private fun publishClosedBurst(cache: ClosedInterfaceRcwIdentityCache, shape: ClosedProjectionShape) {
+        // Keep the whole burst alive through growth, including a promoted reader.
+        val values = List(4096) { ClosedValue() }
+        for (i in values.indices) {
+            assertNull(cache.publishIfAbsent(i.toLong() + 1, shape, values[i]))
+            if (i == 0) cache.promote(1L, shape, values[i])
+        }
+        assertSame(values.first(), cache[1L, shape])
+        assertSame(values.last(), cache[values.size.toLong(), shape])
+        winRTKeepAlive(values)
+    }
+
+    @Test
+    fun closed_bursts_release_temporary_identities_with_and_without_a_live_vector() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shape = ClosedProjectionShape(IID.IUnknown)
+        fun checkBurst(survivors: Int) {
+            publishClosedBurst(cache, shape)
+            val deadline = GetTickCount64() + 5_000uL
+            while (cache.size > survivors && GetTickCount64() < deadline) {
+                GC.collect()
+                Sleep(1u)
+            }
+            assertEquals(survivors, cache.size)
+        }
+
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf("live"), strings)
+        checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { vector ->
+            cache[-1L, shape] = vector
+            cache.promote(-1L, shape, vector)
+            val bare = ClosedValue()
+            cache[-2L, shape] = bare
+            checkBurst(2)
+            // Both the promoted reader and untouched handle must migrate. No
+            // further publication should be needed to retire the large table.
+            val deadline = GetTickCount64() + 5_000uL
+            while (cache.capacity >= 8192 && GetTickCount64() < deadline) {
+                GC.collect()
+                Sleep(1u)
+            }
+            assertTrue(cache.capacity < 8192)
+            assertSame(vector, cache[-1L, shape])
+            assertSame(bare, cache[-2L, shape])
+            assertEquals("live", vector[0])
+            cache.removeIfSame(-1L, shape, vector)
+            cache.removeIfSame(-2L, shape, bare)
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        checkBurst(0)
+        assertNull(cache[1L, shape])
+        winRTKeepAlive(cache)
+    }
+
+    @Test
+    fun closed_vector_bare_and_promoted_entries_release_without_cache_traffic_before_address_reuse() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shape = ClosedProjectionShape(IID.IUnknown)
+        val releases = AtomicInt(0)
+        abandonClosedVector(cache, shape, releases)
+        val deadline = GetTickCount64() + 5_000uL
+        while ((releases.load() == 0 || cache.size > 0) && GetTickCount64() < deadline) {
+            GC.collect()
+            Sleep(1u)
+        }
+        assertEquals(0, cache.size)
+        assertEquals(1, releases.load())
+        val replacement = ClosedValue()
+        assertNull(cache.publishIfAbsent(1L, shape, replacement))
+        assertSame(replacement, cache.getHot(1L, shape))
+        cache.clear()
+        winRTKeepAlive(cache)
+    }
+
     @WindowsRuntimeType("rc(Tests.WeakLoopValue;{AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90})")
     private class WeakLoopValue(reference: IInspectableReference, type: WinRTTypeHandle) :
         WinRTObjectBase<IInspectableReference>(reference, type)
@@ -476,12 +610,13 @@ class RcwIdentityMapNativeTest {
     }
 
     @Test
-    fun growth_preserves_sparse_readers_and_bare_handles_in_the_same_shard() {
+    fun growth_and_shrinking_preserve_sparse_readers_and_bare_handles_in_the_same_shard() {
         val map = RcwIdentityMap()
         val keys = generateSequence(1L) { it + 1 }
             .filter { rcwStorageIndex(rcwIdentityHash(it)) == 0 }.take(1024).toList()
-        val owners = keys.map { Any() }
+        val owners = MutableList(keys.size) { Any() }
         val readers = mutableMapOf<Int, RcwIdentityReference>()
+        val publication = RcwIdentityReaders()
         try {
             keys.forEachIndexed { index, key ->
                 assertNull(map.compareAndPublish(key, null, owners[index], null))
@@ -489,10 +624,17 @@ class RcwIdentityMapNativeTest {
             }
             GC.collect()
             keys.forEachIndexed { index, key ->
-                val reader = requireNotNull(map.reference(key))
-                readers[index]?.let { assertSame(it, reader) }
-                assertSame(owners[index], reader.get())
+                readers[index]?.let { assertSame(it, map.reference(key)) }
+                assertSame(owners[index], map.readValue(key, publication))
             }
+            val expanded = map.capacityFor(keys[0])
+            val survivors = owners.take(2)
+            owners.clear()
+            repeat(8) { GC.collect() }
+            assertTrue(map.capacityFor(keys[0]) < expanded)
+            assertSame(readers[0], map.reference(keys[0]))
+            assertSame(survivors[0], readers[0]?.get())
+            assertSame(survivors[1], map.readValue(keys[1], publication))
             map.clear()
             readers.values.forEach { assertNull(it.get()) }
         } finally {
@@ -541,20 +683,20 @@ class RcwIdentityMapNativeTest {
             assertTrue(!cache.tryPublishScoped(collision, owner))
             others.forEachIndexed { i, value -> cache.compareAndPublish(1000L + i, null, value, null) }
             repeat(3) { GC.collect() }
-            assertTrue(cache.retireUnobserved(key, owner))
+            assertTrue(cache.retireUnobserved(key, owner, activation = false))
             assertNull(cache.reference(key))
             assertTrue(cache.tryPublishScoped(key, owner))
             val leased = worker.execute(TransferMode.SAFE, { cache to key }) { (map, address) ->
                 checkNotNull(map.reference(address))
             }.result
             assertSame(owner, leased.get())
-            assertTrue(!cache.retireUnobserved(key, owner))
+            assertTrue(!cache.retireUnobserved(key, owner, activation = false))
             assertSame(owner, cache.compareAndPublish(key, null, Any(), null))
             assertTrue(cache.removeIfSame(key, owner))
             assertNull(leased.get())
             assertTrue(cache.tryPublishScoped(key, owner))
             cache.clear()
-            assertTrue(!cache.retireUnobserved(key, owner))
+            assertTrue(!cache.retireUnobserved(key, owner, activation = false))
             assertTrue(cache.tryPublishScoped(collision, owner))
             assertSame(owner, cache.remove(collision))
             assertEquals(0, cache.size)
@@ -643,7 +785,9 @@ class RcwIdentityMapNativeTest {
                             f.map.put(17L, if (step and 1 == 0) f.second else f.first)
                             if (step < 1024) f.map.put(100L + step, f.first)
                         } else {
-                            val observed = f.map.readValue(17L, publication)
+                            // Alternate full lookups and table reads after a reader miss.
+                            val observed = if (step and 1 == 0) f.map.lookupValue(17L, publication)
+                            else f.map.readValue(17L, publication)
                             check(observed === f.first || observed === f.second)
                         }
                     }

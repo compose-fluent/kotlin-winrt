@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -166,6 +167,47 @@ class WinRTProjectionInboundOwnershipTest {
                 typed.close()
                 assertSame(expectedInterfaceId, typed.interfaceId)
                 assertEquals(before, checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer)))
+            }
+        }
+    }
+
+    @Test
+    fun registered_null_target_does_not_fall_through_to_external_alias_lookup() {
+        WinRTInspectableComObject.inspectableBox(null).use { host ->
+            host.createPrimaryReference().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                val held = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                assertNull(platformReadRegisteredManagedValue(pointer.value) {
+                    error("An existing binding must resolve its own target")
+                })
+                assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            }
+        }
+    }
+
+    @Test
+    fun external_alias_collisions_preserve_exact_keys_and_retirement() {
+        PlatformAbi.confinedScope().use { scope ->
+            val table = PlatformAbi.allocatePointerArray(scope, 3)
+            val pointers = List(257) {
+                PlatformAbi.allocatePointerSlot(scope).also { PlatformAbi.writePointer(it, table) }
+            }
+            val first = Any()
+            val next = Any()
+            WinRTInspectableComObject.inspectableBox(first).use { owner ->
+                WinRTInspectableComObject.inspectableBox(next).use { other ->
+                    for (pointer in pointers) {
+                        owner.registerExternalPointerAlias(pointer)
+                        other.registerExternalPointerAlias(pointer)
+                    }
+                    for (pointer in pointers) {
+                        assertSame(first, WinRTInspectableComObject.findManagedValue(pointer))
+                        owner.retireExternalPointerAlias(pointer)
+                        assertNull(WinRTInspectableComObject.findManagedValue(pointer))
+                        other.registerExternalPointerAlias(pointer)
+                    }
+                    for (pointer in pointers) assertSame(next, WinRTInspectableComObject.findManagedValue(pointer))
+                }
             }
         }
     }

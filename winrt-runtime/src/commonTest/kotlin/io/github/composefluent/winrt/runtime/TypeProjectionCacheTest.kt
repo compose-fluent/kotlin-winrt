@@ -8,8 +8,76 @@ import kotlinx.coroutines.runBlocking
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class TypeProjectionCacheTest {
+    @Test
+    fun repeated_borrows_share_the_immutable_abi_block() {
+        if (!PlatformRuntime.isWindows) return
+        for (type in listOf(null, Int::class, String::class)) {
+            TypeProjection.createInputMarshaler(type).use { first ->
+                TypeProjection.createInputMarshaler(type).use { second ->
+                    assertEquals(first.abi, second.abi)
+                }
+                assertEquals(type == null, PlatformAbi.isNull(PlatformAbi.readPointer(first.abi)))
+            }
+        }
+    }
+
+    @Test
+    fun owned_getter_matches_both_hints_and_rechecks_reentrant_registration() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("0979e7c2-bc81-48c2-bdd5-e9077a891687")
+        val first = "Test.甲\u0000Aa"
+        val second = "Test.甲\u0000BB"
+        var text = first
+        var replace = false
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            if (replace) {
+                replace = false
+                TypeNameSupport.registerProjectionType(Long::class, first)
+            }
+            TypeProjection.copyMetadataNameTo(text, args.single() as RawAddress)
+            0
+        }
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            TypeNameSupport.registerProjectionType(Int::class, first)
+            TypeNameSupport.registerProjectionType(String::class, second)
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter)))).use { host ->
+                host.createReference(iid).use { reference ->
+                    fun read() = reference.comPtr.withCallPointer { readOwnedTypeNameForActiveCall(it, 6) }
+                    repeat(3) {
+                        text = first
+                        assertEquals(Int::class, read())
+                        text = second
+                        assertEquals(String::class, read())
+                    }
+                    text = first
+                    replace = true
+                    assertEquals(Long::class, read())
+                    text = "  "
+                    assertEquals(null, read())
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun type_name_outputs_reject_a_null_base_before_writing_fields() {
+        assertFailsWith<IllegalStateException> {
+            WinRTSystemProjectionMarshalers.copyTypeNameTo(null, RawAddress.Null)
+        }
+        assertFailsWith<IllegalStateException> {
+            WinRTSystemProjectionMarshalers.copyTypeNameTo(Int::class, RawAddress.Null)
+        }
+        assertFailsWith<IllegalStateException> {
+            TypeProjection.copyMetadataNameTo("Test.Generic`1<String>", RawAddress.Null)
+        }
+    }
+
     @Test
     fun concurrent_first_reads_use_the_registered_name_after_each_replacement() {
         if (!PlatformRuntime.isWindows) return
@@ -43,7 +111,15 @@ class TypeProjectionCacheTest {
     fun decoded_type_names_compare_the_full_text_and_follow_registration_changes() {
         if (!PlatformRuntime.isWindows) return
         // ABI.System.Type resolves an HSTRING by its length and contents.
-        fun read(name: String) = HString.create(name).use { TypeProjection.fromAbi(TypeProjection.TypeAbi(it.handle)) }
+        fun read(name: String) = PlatformAbi.confinedScope().use { scope ->
+            val slot = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes, TypeProjection.LAYOUT.alignmentBytes)
+            TypeProjection.copyMetadataNameTo(name, slot)
+            try {
+                TypeProjection.fromAbi(slot)
+            } finally {
+                TypeProjection.disposeAbi(slot)
+            }
+        }
         // Aa and BB collide under the polynomial hash; the embedded NUL is part of the key.
         val first = "Test.甲\u0000Aa"
         val second = "Test.甲\u0000BB"
@@ -109,24 +185,28 @@ class TypeProjectionCacheTest {
         // Exercise both embedded and overflow frames, including reuse after null input.
         ComWrappersSupport.clearRegistriesForTests()
         try {
-            Projections.registerCustomAbiTypeMapping(CacheProbe::class, CacheProbe::class, "Test.ScratchProbe")
-            fun verify(depth: Int) {
+            // A short name must leave the two scratch words available for TypeName itself.
+            val shortName = "T.Probe"
+            Projections.registerCustomAbiTypeMapping(CacheProbe::class, CacheProbe::class, shortName)
+            fun verify(depth: Int, prefix: String) {
                 if (depth == 0) return
                 val isNull = depth % 2 == 0
-                val name = if (isNull) "" else "Test.ScratchProbe"
+                val name = if (isNull) "" else shortName
                 val kind = if (isNull) WinRTTypeKind.Primitive else WinRTTypeKind.Metadata
                 TypeProjection.createInputMarshaler(if (isNull) null else CacheProbe::class).use { type ->
-                    withNativeHStringReferenceAbi("string-$depth") { string, output ->
+                    val nested = "$prefix$depth"
+                    withNativeHStringReferenceAbi(nested) { string, output ->
                         PlatformAbi.writePointer(output, string)
-                        verify(depth - 1)
-                        assertEquals("string-$depth", PlatformAbi.readHString(string))
+                        verify(depth - 1, prefix)
+                        assertEquals(nested, PlatformAbi.readHString(string))
                         assertEquals(string, PlatformAbi.readPointer(output))
                         assertEquals(name, PlatformAbi.readHString(PlatformAbi.readPointer(type.abi)))
                         assertEquals(kind.ordinal, PlatformAbi.readInt32(TypeProjection.LAYOUT.slice(type.abi, "kind")))
                     }
                 }
             }
-            repeat(2) { verify(8) }
+            verify(8, "probe-")
+            verify(8, "s-") // Reuse each frame with a shorter string and a new terminator.
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }

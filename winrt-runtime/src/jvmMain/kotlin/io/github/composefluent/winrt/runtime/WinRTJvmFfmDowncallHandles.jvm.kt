@@ -3,17 +3,21 @@ package io.github.composefluent.winrt.runtime
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemoryLayout
+import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 
 /**
  * JVM ABI primitive used by compiler-plugin IR lowering.
  *
- * The plugin still owns vtable lookup, carrier conversion, HRESULT handling, and result readback.
- * This object owns the stable unbound FFM handles shared by compiler-expanded calls and the runtime
- * vtable invoker.
+ * Previously compiled projections link the public segment handles and the original factory.
+ * New projections initialize only the raw-word factory and the signatures they actually call.
  */
+@InternalWinRTApi
 object WinRTJvmFfmDowncallHandles {
+    @JvmField
+    val ALL_MEMORY: MemorySegment = MemorySegment.NULL.reinterpret(Long.MAX_VALUE)
+
     private val linker = Linker.nativeLinker()
 
     @JvmField
@@ -98,25 +102,32 @@ object WinRTJvmFfmDowncallHandles {
     internal fun createExactHResultHandle(vararg explicitParameterLayouts: MemoryLayout): MethodHandle =
         createHResultHandle(*explicitParameterLayouts)
 
+    @PublishedApi
+    internal fun createExactHResultWordHandle(vararg explicitParameterLayouts: MemoryLayout): MethodHandle =
+        Words.createExactHResultWordHandle(*explicitParameterLayouts)
+
     /**
      * Compiler-lowered WinRT calls use raw 64-bit address words for pointer carriers. On the
      * Windows x64 ABI they have the same register/stack classification as native pointers,
      * while avoiding one FFM MemorySegment wrapper for every explicit address argument.
      */
     @PublishedApi
-    internal fun createExactHResultWordHandle(vararg explicitParameterLayouts: MemoryLayout): MethodHandle {
-        check(ValueLayout.ADDRESS.byteSize() == ValueLayout.JAVA_LONG.byteSize()) {
-            "Raw-word WinRT downcalls require a 64-bit native address ABI."
+    internal object Words {
+        private val linker = Linker.nativeLinker()
+
+        @PublishedApi
+        internal fun createExactHResultWordHandle(vararg explicitParameterLayouts: MemoryLayout): MethodHandle {
+            check(ValueLayout.ADDRESS.byteSize() == ValueLayout.JAVA_LONG.byteSize()) {
+                "Raw-word WinRT downcalls require a 64-bit native address ABI."
+            }
+            return linker.downcallHandle(
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, *explicitParameterLayouts),
+            )
         }
-        return linker.downcallHandle(
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, *explicitParameterLayouts),
-        )
     }
 
     private fun createHResultHandle(vararg explicitParameterLayouts: MemoryLayout): MethodHandle =
         linker.downcallHandle(
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, *explicitParameterLayouts),
         )
-
-
 }

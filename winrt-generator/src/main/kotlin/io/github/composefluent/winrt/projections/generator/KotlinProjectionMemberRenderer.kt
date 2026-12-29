@@ -2,110 +2,51 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerSlotDescriptor
-import io.github.composefluent.winrt.metadata.WinRTCustomMappedMemberOutputDescriptor
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
-import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTFundamentalType
-import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
-import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
-import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTNamespace
-import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
+import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
-import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
-import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeRef
-import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
-import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
-import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
 import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
 import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
-import io.github.composefluent.winrt.metadata.requireValidForProjection
-import io.github.composefluent.winrt.metadata.semanticHelpers
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
-import io.github.composefluent.winrt.runtime.ActivationFactory
-import io.github.composefluent.winrt.runtime.ComObjectReference
-import io.github.composefluent.winrt.runtime.ComVtableInvoker
-import io.github.composefluent.winrt.runtime.Guid
-import io.github.composefluent.winrt.runtime.HResult
-import io.github.composefluent.winrt.runtime.HString
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.IWinRTObject
-import io.github.composefluent.winrt.runtime.Marshaler
-import io.github.composefluent.winrt.runtime.PlatformAbi
-import io.github.composefluent.winrt.runtime.RawAddress
-import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
-import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
-import io.github.composefluent.winrt.runtime.NativeStructLayout
-import io.github.composefluent.winrt.runtime.NativeStructScalarKind
-import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
-import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTListProjection
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyListProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceArrayProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTPlatformApi
-import io.github.composefluent.winrt.runtime.WinRTTypeSignature
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
-import io.github.composefluent.winrt.runtime.WinRTDelegateBridge
-import io.github.composefluent.winrt.runtime.WinRTDelegateDescriptor
-import io.github.composefluent.winrt.runtime.WinRTDelegateReference
-import io.github.composefluent.winrt.runtime.WinRTDelegateValueKind
-import io.github.composefluent.winrt.runtime.WinRTEvent
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
-import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
-import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Duration
-import java.time.OffsetDateTime
-import kotlin.collections.AbstractList
-import kotlin.collections.AbstractMap
-import kotlin.LazyThreadSafetyMode
-import kotlin.io.path.extension
+
+private val winRTMetadataType = ClassName("io.github.composefluent.winrt.runtime", "WinRTMetadataType")
+
+internal fun TypeSpec.Builder.addWinRTMetadataIdentity(type: WinRTTypeDefinition) {
+    if (type.kind == WinRTTypeKind.Unknown) return
+    // WinRTMetadataLoader splits the backtick suffix from the definition name.
+    val arity = type.genericParameterCount
+    val metadataName = if (arity == 0) type.qualifiedName else "${type.qualifiedName}`$arity"
+    addAnnotation(
+        AnnotationSpec.builder(winRTMetadataType)
+            .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+            .addMember("name = %S", metadataName)
+            .addMember("kind = %T.Kind.%L", winRTMetadataType, type.kind.name)
+            .build(),
+    )
+}
 
 internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     builder: TypeSpec.Builder,
@@ -114,6 +55,7 @@ internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     emitKotlinSealed: Boolean = true,
 ) {
     builder.addModifiers(renderVisibility(plan.visibility))
+    builder.addWinRTMetadataIdentity(plan.type)
     // Keep closed WinMD signatures available across separate projection compilations.
     // Generic delegate IID construction needs the signature even for types that do not
     // participate in this module's projection-registration table.
@@ -392,8 +334,8 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
 ): FunSpec? {
     val (binding, callPlan) = prepareBoundMethodCall(plan, method) ?: return null
     val objectShape = runtimeObjectMethodShape(method)
-    val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
-    val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
+    val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan, plan.fusesReceiver(binding.ownerCachePropertyName))
+    val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
     // Expose WinMD call facts before external Native inline lowering. Fresh SAM
     // analysis belongs to the caller compiler, not to runtime cache inspection.
     val usesPrimaryReceiver = binding.ownerCachePropertyName == "_defaultInterface" &&
@@ -409,21 +351,20 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     val directPlan = if (directDelegateCall) {
         composeTypedProjectionCallSite(callPlan, modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()).plan
     } else null
-    val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers)
+    val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     return FunSpec.builder(functionName)
         .addProjectedAttributeAnnotations(binding.projectedAttributes)
         .addMethodGenericParameters(method, objectShape)
         .addModifiers(modifiers)
         .apply {
-            if (callPlan.returnBinding.kind == KotlinProjectionAbiValueKind.MappedAsyncAction &&
-                callPlan.parameterSlots.isEmpty() && !callPlan.suppressHResultCheck &&
-                method.genericParameterCount == 0 && method.genericParameters.isEmpty() &&
-                plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
-                usesPrimaryReceiver && binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
-                binding.slot != null && binding.slot >= 6) {
-                addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod::class)
-                    .addMember("slot = %L", binding.slot).build())
+            if (objectShape == null && usesPrimaryReceiver && method.genericParameterCount == 0) {
+                pointerInputContract(plan, binding)?.let { addAnnotation(it) }
             }
+            ownedResultMarker(plan, binding, callPlan.returnBinding, getter = false,
+                primaryReceiver = usesPrimaryReceiver && method.genericParameterCount == 0 && method.genericParameters.isEmpty(),
+                parameters = callPlan.parameterSlots,
+                checked = !callPlan.suppressHResultCheck,
+            )?.forEach { addAnnotation(it) }
             directPlan?.let {
                 addAnnotation(it.callSiteAnnotationSpec().toBuilder()
                     .addMember("sourceGenerated = true")
@@ -468,9 +409,12 @@ internal fun KotlinProjectionRenderer.matchingMethodBinding(
     } ?: candidates.firstOrNull()
 }
 
+internal typealias ProjectionProducerLookup = (String) -> WinRTMetadataModel?
+
 internal fun WinRTMethodDefinition.projectedRuntimeClassMethodName(
     plan: KotlinTypeProjectionPlan,
     modifiers: List<KModifier>,
+    producerForType: ProjectionProducerLookup? = null,
 ): String {
     val functionName = projectedMethodName()
     if (KModifier.OVERRIDE in modifiers ||
@@ -482,35 +426,32 @@ internal fun WinRTMethodDefinition.projectedRuntimeClassMethodName(
     ) {
         return functionName
     }
-    if (!plan.hasRuntimeClassPropertySetterJvmSignature(functionName)) {
+    // Trimming an unused subclass must not change an already compiled method name.
+    val owner = plan.type.qualifiedName
+    val types = producerForType?.invoke(owner)?.typesByQualifiedName ?: plan.typesByQualifiedName
+    if (!types.hasRuntimeClassPropertySetterJvmSignature(owner, functionName)) {
         return functionName
     }
     return "winrt${functionName.replaceFirstChar(Char::uppercase)}"
 }
 
-private fun KotlinTypeProjectionPlan.hasRuntimeClassPropertySetterJvmSignature(setterName: String): Boolean =
-    typesByQualifiedName.values
-        .filter { candidate ->
-            candidate.kind == WinRTTypeKind.RuntimeClass &&
-                (candidate.qualifiedName == type.qualifiedName ||
-                    candidate.hasRuntimeClassBase(type.qualifiedName, typesByQualifiedName))
-        }
-        .flatMap { it.properties }
-        .any { property -> property.setterJvmName() == setterName }
-
-private fun WinRTTypeDefinition.hasRuntimeClassBase(
-    baseQualifiedName: String,
-    typesByQualifiedName: Map<String, WinRTTypeDefinition>,
+private fun Map<String, WinRTTypeDefinition>.hasRuntimeClassPropertySetterJvmSignature(
+    owner: String,
+    setterName: String,
 ): Boolean {
-    var currentBaseName = baseTypeName
-    while (currentBaseName != null && !isWinRTObjectTypeName(currentBaseName)) {
-        if (currentBaseName == baseQualifiedName) {
-            return true
+    val visited = hashSetOf<String>()
+    for ((name, candidate) in this) {
+        if (candidate.kind != WinRTTypeKind.RuntimeClass || candidate.properties.none { it.setterJvmName() == setterName }) continue
+        // Only a class declaring a matching accessor can introduce the collision.
+        // Shared base chains and malformed cycles need at most one visit per name.
+        var current = name
+        while (visited.add(current)) {
+            if (current == owner) return true
+            val declaration = this[current] ?: break
+            val base = declaration.baseTypeName ?: break
+            if (isWinRTObjectTypeName(base)) break
+            current = resolveProjectionTypeName(base, declaration.namespace, this)
         }
-        val currentBase = typesByQualifiedName[currentBaseName]
-            ?: typesByQualifiedName.values.firstOrNull { it.name == currentBaseName || it.qualifiedName == currentBaseName }
-            ?: return false
-        currentBaseName = currentBase.baseTypeName
     }
     return false
 }
@@ -633,6 +574,52 @@ internal fun KotlinProjectionRenderer.prepareBoundPropertyCalls(
     return calls
 }
 
+// The inherited metadata wrapper still normalizes its input and publishes identity.
+// Only an agile, sealed activation can supply the typed wrapper before publication.
+private fun KotlinTypeProjectionPlan.hasAgileDefaultActivation(): Boolean =
+    KotlinProjectionCompanionKind.ActivationFactory in companionKinds && composableFactoryBindings.isEmpty() &&
+        activationMarshalingType == io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType.Agile &&
+        usesInnerForDefaultInterface()
+
+internal fun KotlinTypeProjectionPlan.supportsScopedFastAbiActivation(): Boolean =
+    fastAbiClassDescriptor != null && type.isSealedType && type.genericParameterCount == 0 &&
+        defaultInterfaceIid != null && runtimeClassBaseTypeName?.let(typesByQualifiedName::get)?.isFastAbi == true &&
+        KotlinProjectionCompanionKind.ComposableFactory !in companionKinds && hasAgileDefaultActivation()
+
+internal fun KotlinTypeProjectionPlan.supportsScopedActivation(binding: KotlinProjectionInstanceMemberBinding): Boolean =
+    binding.bindingName.endsWith("_GETTER_SLOT") && binding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
+        binding.ownerCachePropertyName == "_defaultInterface" && binding.ownerInterfaceQualifiedName == defaultInterfaceName &&
+        binding.slotInterfaceQualifiedName == defaultInterfaceName && binding.slot != null && binding.slot >= 6 &&
+        binding.parameterBindings.isEmpty() && !binding.suppressHResultCheck &&
+        (supportsScopedFastAbiActivation() ||
+            (fastAbiClassDescriptor == null && usesUnpublishedSealedRuntimeClassFactory() && hasAgileDefaultActivation()))
+
+private fun pointerInputContract(
+    plan: KotlinTypeProjectionPlan,
+    binding: KotlinProjectionInstanceMemberBinding,
+): AnnotationSpec? {
+    val slot = binding.slot ?: return null
+    if (slot < 6 || !plan.type.isSealedType || binding.ownerCachePropertyName != "_defaultInterface" ||
+        binding.ownerInterfaceQualifiedName != binding.slotInterfaceQualifiedName || binding.suppressHResultCheck ||
+        binding.returnBinding.kind != KotlinProjectionAbiValueKind.Unit) return null
+    val parameter = binding.parameterBindings.singleOrNull() ?: return null
+    if (parameter.category != WinRTMetadataParameterCategory.In) return null
+    val input = parameter.typeBinding
+    val marker = abiContract("default", slot)
+    if (customStructAbi(input)?.borrowedSetterFunctionName == "putBorrowedTypeName") {
+        return marker.addMember("input = %S", "typeName").build()
+    }
+    return when (input.kind) {
+        KotlinProjectionAbiValueKind.Object -> marker.addMember("input = %S", "inspectable").build()
+        KotlinProjectionAbiValueKind.ProjectedInterface, KotlinProjectionAbiValueKind.ProjectedRuntimeClass -> {
+            val iid = input.interfaceId ?: return null
+            if (input.typeArguments.isNotEmpty()) return null
+            marker.addMember("input = %S, iidLow = %LL, iidHigh = %LL", "interface", iid.abiLowBits, iid.abiHighBits).build()
+        }
+        else -> null
+    }
+}
+
 internal fun KotlinProjectionRenderer.renderBoundProperty(
     plan: KotlinTypeProjectionPlan,
     property: WinRTPropertyDefinition,
@@ -641,6 +628,38 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val (getterBinding, getterPlan) = calls.firstOrNull() ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val getter = FunSpec.getterBuilder()
+    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
+        plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
+        getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Object &&
+        getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
+        getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        getter.addAnnotation(abiContract("inspectable", getterBinding.slot).build())
+    }
+    if (plan.fastAbiClassDescriptor != null && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
+        getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
+        getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        val index = plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.singleOrNull {
+            it.isDefaultInterface && it.usesDefaultInterfaceObjRef && !it.usesInner
+        }?.defaultInterfaceHierarchyIndex ?: plan.fastAbiClassDescriptor.interfaceSlots
+            .firstOrNull { it.isDefault }?.hierarchyOffsetAfterDefault
+        if (index != null) {
+            getter.addAnnotation(abiContract("fast", getterBinding.slot).addMember("hierarchyIndex = %L", index).build())
+            getter.addAnnotation(AnnotationSpec.builder(WINRT_FAST_ABI_INT32_GETTER_CLASS_NAME)
+                .addMember("hierarchyIndex = %L, slot = %L", index, getterBinding.slot).build())
+        }
+    }
+    if (retainsFactories(plan) && plan.supportsScopedActivation(getterBinding)) {
+        if (plan.fastAbiClassDescriptor == null) {
+            getter.addAnnotation(abiContract("default", checkNotNull(getterBinding.slot)).build())
+        }
+        getter.addAnnotation(
+            AnnotationSpec.builder(WINRT_ACTIVATION_INT32_GETTER_CLASS_NAME)
+                .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+                .build(),
+        )
+    }
     if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
         getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
         getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
@@ -651,41 +670,40 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
             it.qualifiedName == getterBinding.ownerInterfaceQualifiedName && '<' !in it.qualifiedName
         }?.iid
         if (iid != null) {
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTSecondaryInt32Getter::class)
+            getter.addAnnotation(abiContract("secondary", getterBinding.slot)
+                .addMember("iidLow = %LL, iidHigh = %LL", iid.abiLowBits, iid.abiHighBits).build())
+            getter.addAnnotation(AnnotationSpec.builder(WINRT_SECONDARY_INT32_GETTER_CLASS_NAME)
                 .addMember("iid = %S, slot = %L", iid.value, getterBinding.slot).build())
         }
     }
-    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
-        plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
-        getterBinding.parameterBindings.isEmpty() &&
-        !getterBinding.suppressHResultCheck && getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
-        getterBinding.slot != null && getterBinding.slot >= 6) {
-        val binding = getterBinding.returnBinding
-        if (binding.kind == KotlinProjectionAbiValueKind.Delegate) {
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter::class)
-                .addMember("slot = %L", getterBinding.slot)
-                .build())
-        }
-        vectorSizeReaderProvider(binding)?.let { provider ->
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter::class)
-                .addMember("slot = %L, view = %L, readerProvider = %S", getterBinding.slot,
-                    binding.kind == KotlinProjectionAbiValueKind.MappedVectorView, provider)
-                .build())
-        }
-    }
+    ownedResultMarker(plan, getterBinding, getterBinding.returnBinding, getter = true,
+        primaryReceiver = plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface",
+        parameters = emptyList(), checked = !getterBinding.suppressHResultCheck && getterBinding.parameterBindings.isEmpty(),
+    )?.forEach { getter.addAnnotation(it) }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
-        .addModifiers(runtimeClassMemberModifiers(plan, getterBinding))
+        .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
         .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
+            plan.fusesReceiver(getterBinding.ownerCachePropertyName),
         )).build())
     if (!property.isReadOnly) {
         val setterInvocation = calls.getOrNull(1)?.let { (binding, callPlan) ->
-            renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
+            renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan, plan.fusesReceiver(binding.ownerCachePropertyName))
         } ?: missingAbiBindingError("property ${property.name} setter")
-        builder.setter(FunSpec.setterBuilder().addParameter("value", resolveValueTypeName(propertyTypeName))
-            .addCode("%L\n", setterInvocation).build())
+        val setter = FunSpec.setterBuilder().addParameter("value", resolveValueTypeName(propertyTypeName))
+        calls.getOrNull(1)?.first?.let { binding ->
+            if (plan.usesInnerForDefaultInterface()) pointerInputContract(plan, binding)?.let { setter.addAnnotation(it) }
+            if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() && plan.usesInnerForDefaultInterface() &&
+                binding.ownerCachePropertyName == "_defaultInterface" && !binding.suppressHResultCheck &&
+                binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
+                binding.parameterBindings.singleOrNull()?.typeBinding?.kind == KotlinProjectionAbiValueKind.String &&
+                binding.slot != null && binding.slot >= 6) {
+                setter.addAnnotation(abiContract("stringSetter", binding.slot).build())
+            }
+        }
+        builder.setter(setter.addCode("%L\n", setterInvocation).build())
     }
     return builder.build()
 }
@@ -727,29 +745,56 @@ internal fun KotlinProjectionInstanceMemberBinding.slotCodeBlock(): CodeBlock =
 internal fun KotlinProjectionInstanceMemberBinding.slotExpressionString(): String =
     slot?.toString() ?: "Metadata.$bindingName"
 
-internal fun runtimeClassMemberModifiers(
-    plan: KotlinTypeProjectionPlan,
-    binding: KotlinProjectionInstanceMemberBinding,
-): List<KModifier> {
-    return runtimeClassInterfaceMemberModifiers(plan, binding.ownerInterfaceQualifiedName)
-}
+internal fun KotlinTypeProjectionPlan.methodModifiers(owner: String, method: WinRTMethodDefinition) =
+    runtimeClassInterfaceMemberModifiers(owner) { candidate ->
+        candidate.methods.any { !it.isStatic && it.matchesMethodSignature(method) }
+    }
 
-internal fun runtimeClassInterfaceMemberModifiers(
-    plan: KotlinTypeProjectionPlan,
+internal fun KotlinTypeProjectionPlan.propertyModifiers(owner: String, property: WinRTPropertyDefinition) =
+    runtimeClassInterfaceMemberModifiers(owner) { candidate ->
+        candidate.properties.any { !it.isStatic && it.name == property.name }
+    }
+
+internal fun KotlinTypeProjectionPlan.eventModifiers(owner: String, event: WinRTEventDefinition) =
+    runtimeClassInterfaceMemberModifiers(owner) { candidate ->
+        candidate.events.any { !it.isStatic && it.name == event.name }
+    }
+
+private fun KotlinTypeProjectionPlan.runtimeClassInterfaceMemberModifiers(
     interfaceName: String,
+    declares: (WinRTTypeDefinition) -> Boolean,
 ): List<KModifier> {
     val ownerInterfaceName = interfaceName.substringBefore('<')
-    val descriptor = plan.classMemberMergeDescriptor
+    val descriptor = classMemberMergeDescriptor
         ?.interfaceDescriptors
         ?.firstOrNull { it.interfaceTypeName == ownerInterfaceName }
     return when {
-        descriptor?.isOverridableInterface == true && !plan.type.isSealedType ->
+        descriptor?.isOverridableInterface == true && !type.isSealedType ->
             listOf(KModifier.PROTECTED, KModifier.OPEN)
         descriptor?.isOverridableInterface == true || descriptor?.isProtectedInterface == true ->
             listOf(KModifier.PROTECTED)
+        ownerInterfaceName in omittedInterfaces -> when {
+            inheritsMember(declares) -> listOf(KModifier.OVERRIDE)
+            openShell -> listOf(KModifier.PUBLIC, KModifier.OPEN)
+            else -> listOf(KModifier.PUBLIC)
+        }
         descriptor?.isAccessibleInProjection == false -> listOf(KModifier.PUBLIC)
         else -> listOf(KModifier.OVERRIDE)
     }
+}
+
+private fun KotlinTypeProjectionPlan.inheritsMember(declares: (WinRTTypeDefinition) -> Boolean): Boolean {
+    val visited = mutableSetOf<String>()
+    fun inherited(name: String): Boolean {
+        val raw = name.substringBefore('<')
+        if (!visited.add(raw)) return false
+        val candidate = typesByQualifiedName[raw] ?: return false
+        return declares(candidate) || candidate.implementedInterfaces.any { inherited(it.interfaceName) } ||
+            candidate.baseTypeName?.let(::inherited) == true
+    }
+    return runtimeClassBaseTypeName?.let(::inherited) == true ||
+        defaultInterfaceName?.let { isPublicRuntimeClassInterface(it) && inherited(it) } == true ||
+        type.implementedInterfaces.any { isPublicRuntimeClassInterface(it.interfaceName) && inherited(it.interfaceName) }
 }
 
 internal fun authoringInvokeBridgeName(method: WinRTMethodDefinition): String =
@@ -769,20 +814,6 @@ internal fun KotlinProjectionRenderer.prepareBoundInvocation(
         suppressHResultCheck = binding.suppressHResultCheck,
     )
 
-internal fun KotlinProjectionRenderer.renderBoundInvocation(
-    binding: KotlinProjectionInstanceMemberBinding,
-    returnBinding: KotlinProjectionAbiTypeBinding = binding.returnBinding,
-    parameterBindings: List<KotlinProjectionAbiParameterBinding> = binding.parameterBindings,
-    marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor? = binding.marshalerPlanDescriptor,
-): CodeBlock {
-    val callPlan = prepareBoundInvocation(binding, returnBinding, parameterBindings, marshalerPlanDescriptor)
-    return renderInlineAbiInvocation(
-        invokeTargetExpression = binding.ownerCachePropertyName,
-        slotExpression = binding.slotExpressionString(),
-        callPlan = callPlan,
-    ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
-}
-
 internal fun KotlinProjectionRenderer.prepareBoundStaticInvocation(
     binding: KotlinProjectionStaticMemberBinding,
 ): KotlinProjectionAbiCallPlan =
@@ -799,26 +830,10 @@ internal fun KotlinProjectionRenderer.renderBoundStaticInvocation(
 ): CodeBlock {
     val callPlan = prepareBoundStaticInvocation(binding)
     return renderInlineAbiInvocation(
-        invokeTargetExpression = "StaticInterfaces.${binding.ownerAccessorName}()",
+        invokeTargetExpression = "Metadata.${binding.ownerAccessorName}()",
         slotExpression = writeTimeSlotCodeBlock(binding),
         callPlan = callPlan,
     ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
-}
-
-internal fun KotlinProjectionRenderer.renderBoundStaticInvocationOrNull(
-    binding: KotlinProjectionStaticMemberBinding,
-): CodeBlock? {
-    val callPlan = buildAbiCallPlan(
-        returnBinding = binding.returnBinding,
-        parameterBindings = binding.parameterBindings,
-        marshalerPlanDescriptor = binding.marshalerPlanDescriptor,
-        suppressHResultCheck = binding.suppressHResultCheck,
-    ) ?: return null
-    return renderInlineAbiInvocation(
-        invokeTargetExpression = "StaticInterfaces.${binding.ownerAccessorName}()",
-        slotExpression = writeTimeSlotCodeBlock(binding),
-        callPlan = callPlan,
-    )
 }
 
 private fun KotlinProjectionRenderer.writeTimeSlotCodeBlock(
@@ -830,21 +845,24 @@ private fun KotlinProjectionRenderer.writeTimeSlotCodeBlock(
         CodeBlock.of("%L", binding.bindingName)
     }
 
-internal fun KotlinProjectionRenderer.renderRequiredInterfaceForwardMembers(
+internal fun KotlinProjectionRenderer.addRequiredInterfaceForwardMembers(
+    builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
-): List<Any> = buildList {
-    visitRequiredInterfaceForwardMembers(plan, suppressedMemberNames,
-        methodConsumer = { owner, type, method -> renderRequiredForwardMethod(plan, owner, type, method)?.let(::add) },
-        propertyConsumer = { property -> renderRequiredForwardProperty(plan, property)?.let(::add) },
+) {
+    visitRequiredInterfaceForwardMembers(plan, interfaces, suppressedMemberNames,
+        methodConsumer = { owner, type, method -> renderRequiredForwardMethod(plan, owner, type, method)?.let(builder::addFunction) },
+        propertyConsumer = { property -> renderRequiredForwardProperty(plan, property)?.let(builder::addProperty) },
     )
 }
 
 internal fun KotlinProjectionRenderer.collectRequiredInterfaceForwardCallSites(
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
 ) {
-    visitRequiredInterfaceForwardMembers(plan, suppressedMemberNames,
+    visitRequiredInterfaceForwardMembers(plan, interfaces, suppressedMemberNames,
         methodConsumer = { _, type, method -> prepareRequiredForwardMethodCall(plan, type, method)?.let(::collectCallSite) },
         propertyConsumer = { property ->
             property.getter?.let { prepareRequiredForwardPropertyCall(plan, it, setter = false)?.let(::collectCallSite) }
@@ -855,120 +873,73 @@ internal fun KotlinProjectionRenderer.collectRequiredInterfaceForwardCallSites(
 
 private fun KotlinProjectionRenderer.visitRequiredInterfaceForwardMembers(
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
     methodConsumer: (String, WinRTTypeDefinition, WinRTMethodDefinition) -> Unit,
     propertyConsumer: (RequiredForwardProperty) -> Unit,
 ) {
-    if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-        return
-    }
+    if (interfaces.isEmpty()) return
     val existingMethodNames = plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).mapTo(mutableSetOf(), WinRTMethodDefinition::name)
     val existingPropertyNames = plan.type.properties.filterNot(WinRTPropertyDefinition::isStatic).mapTo(mutableSetOf()) {
         it.name.replaceFirstChar(Char::lowercase)
     }
     val emittedMethods = mutableSetOf<String>()
     val propertyForwards = linkedMapOf<String, RequiredForwardProperty>()
-    plan.type.implementedInterfaces.forEach { implemented ->
-        if (isRuntimeClassDelegatedInterface(plan, implemented.interfaceName)) {
+    interfaces.forEach { requiredInterface ->
+        if (isRuntimeOwnedMappedTypeName(requiredInterface.interfaceName)) {
             return@forEach
         }
-        val ownerInterface = implemented.interfaceName
-        collectRequiredForwardInterfaceTypes(ownerInterface, plan, mutableSetOf()).forEach { requiredInterface ->
-            if (isRuntimeOwnedMappedTypeName(requiredInterface.interfaceName)) {
-                return@forEach
+        val interfaceType = requiredInterface.type
+        interfaceType.methods
+            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
+            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
+            .filterNot {
+                requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
+                    it.name in existingMethodNames
             }
-            val interfaceType = requiredInterface.type
-            interfaceType.methods
-                .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-                .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
-                .filterNot {
-                    requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
-                        it.name in existingMethodNames
+            .forEach { method ->
+                val substitutedMethod = requiredInterface.substitute(method)
+                val key = "${substitutedMethod.name}:${substitutedMethod.parameters.joinToString(",") { it.typeName }}"
+                if (emittedMethods.add(key)) {
+                    methodConsumer(requiredInterface.interfaceName, interfaceType, substitutedMethod)
                 }
-                .forEach { method ->
-                    val substitutedMethod = requiredInterface.substitute(method)
-                    val key = "${substitutedMethod.name}:${substitutedMethod.parameters.joinToString(",") { it.typeName }}"
-                    if (emittedMethods.add(key)) {
-                        methodConsumer(requiredInterface.interfaceName, interfaceType, substitutedMethod)
-                    }
-                }
-            interfaceType.properties
-                .filterNot(WinRTPropertyDefinition::isStatic)
-                .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
-                .filterNot {
-                    requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
-                        it.name.replaceFirstChar(Char::lowercase) in existingPropertyNames
-                }
-                .forEach { property ->
-                    val substitutedProperty = requiredInterface.substitute(property)
-                    val propertyName = property.name.replaceFirstChar(Char::lowercase)
-                    val propertyTypeName = substitutedProperty.projectedPropertyTypeName(requiredInterface.interfaceName, plan.typesByQualifiedName)
-                    propertyForwards[propertyName] = propertyForwards[propertyName]
-                        ?.merge(requiredInterface.interfaceName, interfaceType, substitutedProperty, plan.typesByQualifiedName)
-                        ?: RequiredForwardProperty(
-                            propertyName = propertyName,
-                            propertyTypeName = propertyTypeName,
-                            getter = substitutedProperty.takeIf { it.hasNativeProjectionGetterAccessor() }?.let {
-                                RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
-                            },
-                            setter = substitutedProperty.takeIf { !it.isReadOnly && it.hasNativeProjectionSetterAccessor() }?.let {
-                                RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
-                            },
-                        )
-                }
-        }
+            }
+        interfaceType.properties
+            .filterNot(WinRTPropertyDefinition::isStatic)
+            .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
+            .filterNot {
+                requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
+                    it.name.replaceFirstChar(Char::lowercase) in existingPropertyNames
+            }
+            .forEach { property ->
+                val substitutedProperty = requiredInterface.substitute(property)
+                val propertyName = property.name.replaceFirstChar(Char::lowercase)
+                val propertyTypeName = substitutedProperty.projectedPropertyTypeName(requiredInterface.interfaceName, plan.typesByQualifiedName)
+                propertyForwards[propertyName] = propertyForwards[propertyName]
+                    ?.merge(requiredInterface.interfaceName, interfaceType, substitutedProperty, plan.typesByQualifiedName)
+                    ?: RequiredForwardProperty(
+                        propertyName = propertyName,
+                        propertyTypeName = propertyTypeName,
+                        getter = substitutedProperty.takeIf { it.hasNativeProjectionGetterAccessor() }?.let {
+                            RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
+                        },
+                        setter = substitutedProperty.takeIf { !it.isReadOnly && it.hasNativeProjectionSetterAccessor() }?.let {
+                            RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
+                        },
+                    )
+            }
     }
     propertyForwards.values.forEach(propertyConsumer)
 }
 
 private val RequiredForwardInterfaceType.isMappedCollectionOrIteratorInterface: Boolean
-    get() = mappedTypeByAbiName(interfaceName.substringBefore('<').removeSuffix("?"))?.let { mappedType ->
-        mappedType.readOnlyCollectionKind != null ||
-            mappedType.mutableCollectionKind != null ||
-            mappedType.descriptionName == "Iterator"
-    } == true
+    get() = mappedTypeByAbiName(interfaceName.substringBefore('<').removeSuffix("?"))?.isCollectionOrIterator == true
 
 private data class RequiredForwardPropertyAccessor(
     val ownerInterfaceName: String,
     val slotInterfaceType: WinRTTypeDefinition,
     val property: WinRTPropertyDefinition,
 )
-
-internal data class RequiredForwardInterfaceType(
-    val interfaceName: String,
-    val type: WinRTTypeDefinition,
-    val genericArguments: List<WinRTTypeRef>,
-) {
-    fun substitute(method: WinRTMethodDefinition): WinRTMethodDefinition =
-        if (genericArguments.isEmpty()) {
-            method
-        } else {
-            val substitutedReturnType = method.returnType.substituteTypeParameters(genericArguments).normalized()
-            method.copy(
-                returnTypeName = substitutedReturnType.typeName,
-                returnTypeSignature = substitutedReturnType,
-                parameters = method.parameters.map { parameter ->
-                    val substitutedType = parameter.type.substituteTypeParameters(genericArguments).normalized()
-                    parameter.copy(
-                        typeName = substitutedType.typeName,
-                        typeSignature = substitutedType,
-                        typeIsByRef = substitutedType.isByRef,
-                    )
-                },
-            )
-        }
-
-    fun substitute(property: WinRTPropertyDefinition): WinRTPropertyDefinition =
-        if (genericArguments.isEmpty()) {
-            property
-        } else {
-            val substitutedType = property.type.substituteTypeParameters(genericArguments).normalized()
-            property.copy(
-                typeName = substitutedType.typeName,
-                typeSignature = substitutedType,
-            )
-        }
-}
 
 private data class RequiredForwardProperty(
     val propertyName: String,
@@ -995,60 +966,6 @@ private data class RequiredForwardProperty(
             },
         )
     }
-}
-
-internal fun KotlinProjectionRenderer.collectRequiredForwardInterfaceTypes(
-    interfaceName: String,
-    plan: KotlinTypeProjectionPlan,
-    visiting: MutableSet<String>,
-    currentNamespace: String = plan.type.namespace,
-): List<RequiredForwardInterfaceType> {
-    val rawName = interfaceName.substringBefore('<').removeSuffix("?")
-    val resolvedRawName = resolveRequiredForwardInterfaceRawName(rawName, currentNamespace, plan.typesByQualifiedName)
-    val resolvedInterfaceName = interfaceName.replacePrefix(rawName, resolvedRawName)
-    val interfaceType = plan.typesByQualifiedName[resolvedRawName] ?: return emptyList()
-    val genericArguments = genericArgumentTypeRefs(resolvedInterfaceName)
-    if (!visiting.add(resolvedInterfaceName)) {
-        return emptyList()
-    }
-    return try {
-        buildList {
-            add(RequiredForwardInterfaceType(resolvedInterfaceName, interfaceType, genericArguments))
-            interfaceType.implementedInterfaces.forEach { implemented ->
-                val substitutedInterfaceName = implemented.interfaceType
-                    .substituteTypeParameters(genericArguments)
-                    .normalized()
-                    .typeName
-                addAll(collectRequiredForwardInterfaceTypes(substitutedInterfaceName, plan, visiting, interfaceType.namespace))
-            }
-        }
-    } finally {
-        visiting.remove(resolvedInterfaceName)
-    }
-}
-
-private fun String.replacePrefix(oldPrefix: String, newPrefix: String): String =
-    if (startsWith(oldPrefix)) newPrefix + removePrefix(oldPrefix) else this
-
-private fun resolveRequiredForwardInterfaceRawName(
-    rawName: String,
-    currentNamespace: String,
-    typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-): String {
-    if (rawName in typesByQualifiedName || '.' in rawName) {
-        return rawName
-    }
-    val qualifiedName = "$currentNamespace.$rawName"
-    return if (qualifiedName in typesByQualifiedName) qualifiedName else rawName
-}
-
-private fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
-    val trimmed = typeName.trim()
-    if ('<' !in trimmed || !trimmed.endsWith('>')) {
-        return emptyList()
-    }
-    return splitGenericArguments(trimmed.substringAfter('<').substringBeforeLast('>'))
-        .map(WinRTTypeRef::fromDisplayName)
 }
 
 private fun KotlinProjectionRenderer.prepareRequiredForwardMethodCall(
@@ -1081,7 +998,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
                     .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute),
             )
             .addMethodGenericParameters(method)
-            .addModifiers(runtimeClassInterfaceMemberModifiers(plan, ownerInterfaceName))
+            .addModifiers(plan.methodModifiers(ownerInterfaceName, method))
             .returns(resolveValueTypeName(method.projectedKotlinReturnTypeName()))
             .addParameters(
                 method.projectedKotlinParameters().map { parameter ->
@@ -1093,7 +1010,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     }
     val callPlan = prepareRequiredForwardMethodCall(plan, slotInterfaceType, method) ?: return null
     val slotConstantName = method.abiSlotConstantName(slotInterfaceType.methods)
-    val referenceExpression = requiredForwardOwnerCache(ownerInterfaceName, plan.defaultInterfaceName)
+    val referenceExpression = plan.ownerCachePropertyName(ownerInterfaceName)
     val slotExpression = metadataSlotExpression(slotInterfaceType, slotConstantName)
     val invocation = renderInlineAbiInvocation(
         invokeTargetExpression = referenceExpression,
@@ -1106,7 +1023,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addProjectedAttributeAnnotations(projectedAttributes)
         .addMethodGenericParameters(method, objectShape)
-        .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else runtimeClassInterfaceMemberModifiers(plan, ownerInterfaceName))
+        .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else plan.methodModifiers(ownerInterfaceName, method))
         .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
         .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
         .addCode("%L\n", invocation)
@@ -1164,7 +1081,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
             ?.isAccessibleInProjection != false
     } ?: property.getter ?: requireNotNull(property.setter)
     val builder = PropertySpec.builder(property.propertyName, propertyType)
-        .addModifiers(runtimeClassInterfaceMemberModifiers(plan, accessor.ownerInterfaceName))
+        .addModifiers(plan.propertyModifiers(accessor.ownerInterfaceName, accessor.property))
         .mutable(property.setter != null)
     val projectedAttributes = (property.getter?.slotInterfaceType ?: property.setter?.slotInterfaceType)
         ?.projectedAttributes()
@@ -1174,7 +1091,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     property.getter?.let { getter ->
         val callPlan = prepareRequiredForwardPropertyCall(plan, getter, setter = false) ?: return null
         val invocation = renderInlineAbiInvocation(
-            invokeTargetExpression = requiredForwardOwnerCache(getter.ownerInterfaceName, plan.defaultInterfaceName),
+            invokeTargetExpression = plan.ownerCachePropertyName(getter.ownerInterfaceName),
             slotExpression = metadataSlotExpression(getter.slotInterfaceType.qualifiedName, "${getter.property.name.uppercase()}_GETTER_SLOT"),
             callPlan = callPlan,
         ) ?: return null
@@ -1185,7 +1102,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
         )
     }
     property.setter?.let { setter ->
-        val referenceExpression = requiredForwardOwnerCache(setter.ownerInterfaceName, plan.defaultInterfaceName)
+        val referenceExpression = plan.ownerCachePropertyName(setter.ownerInterfaceName)
         val slotExpression = metadataSlotExpression(setter.slotInterfaceType.qualifiedName, "${setter.property.name.uppercase()}_SETTER_SLOT")
         val invocation = renderInlineAbiInvocation(
             invokeTargetExpression = referenceExpression,
@@ -1202,15 +1119,9 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     return builder.build()
 }
 
-internal fun requiredForwardOwnerCache(
-    ownerInterfaceName: String,
-    defaultInterfaceName: String?,
-): String =
-    if (ownerInterfaceName == defaultInterfaceName) {
-        "_defaultInterface"
-    } else {
-        "_${ownerInterfaceName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
-    }
-
 internal fun WinRTMethodDefinition.projectedMethodName(): String =
     name.replaceFirstChar(Char::lowercase)
+
+
+private fun KotlinTypeProjectionPlan.fusesReceiver(property: String): Boolean =
+    property == "_defaultInterface" && usesFusedOwner() && usesInnerForDefaultInterface()

@@ -2,9 +2,57 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class WinRTTypeIdTest {
+    @Test
+    fun late_registration_and_replacement_are_visible_through_all_type_lookups() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = SampleRuntimeClass::class
+        val name = "Contoso.Late"
+        val alias = "Contoso.LateAlias"
+        try {
+            assertFalse(Projections.isTypeWindowsRuntimeType(type))
+            assertNull(TypeNameSupport.findRcwKClassByNameCached(name))
+            WinRTTypeRegistry.register(WinRTTypeId(type, name, helperType = FirstHelper::class,
+                vftblType = FirstHelper::class, isWindowsRuntimeType = true))
+            assertTrue(Projections.isTypeWindowsRuntimeType(type))
+            assertEquals(type, TypeNameSupport.findRcwKClassByNameCached(name))
+            assertEquals(FirstHelper::class, TypeExtensions.findHelperType(type))
+            assertEquals(FirstHelper::class, TypeExtensions.findVftblType(type))
+            assertNull(TypeNameSupport.findKClassByNameCached(alias))
+            WinRTTypeRegistry.registerAlias(type, alias)
+            assertEquals(type, TypeNameSupport.findKClassByNameCached(alias))
+
+            WinRTTypeRegistry.update(type) {
+                requireNotNull(it).copy(aliases = emptySet(), helperType = SecondHelper::class,
+                    vftblType = SecondHelper::class, isWindowsRuntimeType = false)
+            }
+            assertNull(TypeNameSupport.findKClassByNameCached(alias))
+            assertEquals(SecondHelper::class, TypeExtensions.findHelperType(type))
+            assertEquals(SecondHelper::class, TypeExtensions.findVftblType(type))
+            assertFalse(Projections.isTypeWindowsRuntimeType(type))
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun reentrant_registration_retries_an_invalidated_miss() {
+        lateinit var cache: TypeNameLookupCache
+        var resolutions = 0
+        cache = TypeNameLookupCache {
+            if (++resolutions == 1) {
+                cache.clear()
+                null
+            } else SampleRuntimeClass::class
+        }
+        repeat(2) { assertEquals(SampleRuntimeClass::class, cache.get("Contoso.Late")) }
+        assertEquals(2, resolutions)
+    }
+
     @Test
     fun registry_registers_and_resolves_by_kclass_and_name() {
         WinRTTypeRegistry.clearForTests()
@@ -60,4 +108,6 @@ class WinRTTypeIdTest {
     }
 
     private class SampleRuntimeClass
+    private class FirstHelper
+    private class SecondHelper
 }

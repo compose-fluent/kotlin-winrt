@@ -5,7 +5,14 @@ internal enum class ComOwnershipMode {
     Borrowed,
 }
 
+/** The first close owns the return, even if a lease, tracker walk or STA delays execution. */
+internal enum class ComReleaseOrigin {
+    Explicit,
+    Finalizer,
+}
+
 /** Releases an owned ABI reference in the caller's COM context. A null pointer represents an empty field. */
+@InternalWinRTApi
 fun disposeComAbi(pointer: RawAddress) {
     if (!PlatformAbi.isNull(pointer)) {
         WinRTPlatformApi.releaseRaw(pointer)
@@ -20,15 +27,21 @@ internal sealed class ComPtr private constructor(
 ) : ComPtrRegistrationOwner(initialSupport, registration), WinRTObjectReferenceOwner, AutoCloseable {
     init {
         if (!PlatformAbi.isNull(referenceTrackerPointer)) {
-            checkNotNull(initialSupport).attachReferenceTracker(
-                trackerPointer = referenceTrackerPointer,
-                trackerSource = getOrCreateTrackerSourceReference(),
-                addRefForObjectReference = false,
-                releaseTrackerSourceOnDispose = true,
-                retainTrackerPointer = ::invokeIUnknownAddRefOnPointer,
-                addRefFromTrackerSourceCallback = ::invokeReferenceTrackerAddRefOnPointer,
-            )
+            attachTracker(referenceTrackerPointer, TrackerObjectReference.Inherit)
         }
+    }
+
+    @kotlin.concurrent.Volatile
+    @PublishedApi internal var preferHasKey = false
+
+    private fun attachTracker(tracker: RawComPtr, objectReference: TrackerObjectReference) {
+        support.attachReferenceTracker(
+            trackerPointer = tracker,
+            trackerSource = getOrCreateTrackerSourceReference(),
+            objectReference = objectReference,
+            retainTrackerPointer = ::invokeIUnknownAddRefOnPointer,
+            addRefFromTrackerSourceCallback = ::invokeReferenceTrackerAddRefOnPointer,
+        )
     }
 
     // A typed reference shares its generated Guid. Closed callback inputs keep
@@ -51,6 +64,17 @@ internal sealed class ComPtr private constructor(
         @PublishedApi internal abstract fun beginPointerCall()
         @PublishedApi internal abstract fun endPointerCall()
         internal abstract fun establishCallSupport(): RawComObjectReferenceSupport
+    }
+
+    // Only called when eagerSupport is null. The counter lives on the registration,
+    // so the uncontended path needs no owner downcast. Nested calls, promotion and
+    // close use the full lease protocol on the agile owner.
+    @PublishedApi internal fun beginCompactCall() {
+        if (!changeCompactLeases(0, 1)) (this as AgilePointerOwner).beginPointerCall()
+    }
+
+    @PublishedApi internal fun endCompactCall() {
+        if (!changeCompactLeases(1, 0)) (this as AgilePointerOwner).endPointerCall()
     }
 
     private class Typed(
@@ -105,11 +129,11 @@ internal sealed class ComPtr private constructor(
     internal inline fun <T> withReservedCallPointer(block: (RawComPtr) -> T): T {
         val state = eagerSupport
         try {
-            if (state != null) state.beginCall() else (this as AgilePointerOwner).beginPointerCall()
+            if (state != null) state.beginCall() else beginCompactCall()
             try {
                 return block(pointerForActiveCall())
             } finally {
-                if (state != null) state.endCall() else (this as AgilePointerOwner).endPointerCall()
+                if (state != null) state.endCall() else endCompactCall()
             }
         } finally {
             winRTKeepAlive(this)
@@ -161,7 +185,7 @@ internal sealed class ComPtr private constructor(
             return state.canFinalizeOwnedPointer
         }
 
-    private val callsAreFreeThreaded: Boolean
+    internal val callsAreFreeThreaded: Boolean
         get() {
             val state = installedSupport ?: return true
             return state.callsAreFreeThreaded
@@ -190,49 +214,37 @@ internal sealed class ComPtr private constructor(
             "Known COM object reference cannot wrap a null pointer."
         }
 
-        val tracker = referenceTrackerHandle
-        WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
-        if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerAddRefOnPointer(tracker)
-        try {
-            return create(
-                raw = pointer,
-                interfaceId = interfaceId,
-                ownershipMode =
-                    if (isAggregated) {
-                        ComOwnershipMode.Borrowed
-                    } else {
-                        ComOwnershipMode.Owned
-                    },
-                referenceTrackerPointer = tracker,
-                isAggregated = isAggregated,
-                nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
-                knownFreeThreaded = callsAreFreeThreaded,
-            )
-        } catch (error: Throwable) {
-            if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerReleaseOnPointer(tracker)
-            WinRTPlatformApi.releaseRaw(activePointer.asRawAddress())
-            throw error
-        }
+        // Aggregated aliases borrow the inner through its shared native lifetime.
+        // Retaining the delegating pointer here would root the outer indefinitely.
+        val borrowed = isAggregated
+        if (!borrowed) WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
+        return consumeDerivedInterface(pointer, interfaceId, referenceTrackerHandle, borrowed)
     }
 
     fun tryQueryInterface(requestedInterfaceId: Guid): ComPtr? =
         try {
-            support.tryQueryInterface(
-                requestedInterfaceId,
-                ::invokeReferenceTrackerAddRefOnPointer,
-                ::wrapQueriedReference,
-            )
+            support.tryQueryInterface(requestedInterfaceId, ::consumeDerivedInterface)
+        } finally {
+            winRTKeepAlive(this)
+        }
+
+    internal fun queryInterfaceReference(iid: Guid): IUnknownReference =
+        try {
+            val state = support
+            state.queryInterface(iid) { pointer, id, tracker, aggregated ->
+                // Decide under the QI lease, after any reentrant tracker attachment.
+                if (!aggregated && PlatformAbi.isNull(tracker) && state.canFinalizeOwnedPointer &&
+                    state.nativeObjectLifetime == null
+                ) IUnknownReference(id, pointer)
+                else IUnknownReference(consumeDerivedInterface(pointer, id, tracker, aggregated))
+            }.getOrThrow()
         } finally {
             winRTKeepAlive(this)
         }
 
     fun queryInterface(requestedInterfaceId: Guid): Result<ComPtr> =
         try {
-            support.queryInterface(
-                requestedInterfaceId,
-                ::invokeReferenceTrackerAddRefOnPointer,
-                ::wrapQueriedReference,
-            )
+            support.queryInterface(requestedInterfaceId, ::consumeDerivedInterface)
         } finally {
             winRTKeepAlive(this)
         }
@@ -250,26 +262,7 @@ internal sealed class ComPtr private constructor(
     internal inline fun <T> tryWithQueryInterfacePointer(
         activePointer: RawComPtr, interfaceId: Guid, block: (RawComPtr) -> T,
     ): T? =
-        withQueryInterfaceResult(activePointer.asRawAddress(), interfaceId) { hResult, pointer ->
-            if (hResult != KnownHResults.S_OK.value || PlatformAbi.isNull(pointer)) return null
-            val aggregated = isAggregated
-            if (aggregated) WinRTPlatformApi.releaseRaw(pointer)
-            val tracker = referenceTrackerHandle
-            var trackerSourceAdded = false
-            try {
-                if (!PlatformAbi.isNull(tracker)) {
-                    invokeReferenceTrackerAddRefOnPointer(tracker)
-                    trackerSourceAdded = true
-                }
-                block(pointer.asRawComPtr())
-            } finally {
-                try {
-                    if (trackerSourceAdded) invokeReferenceTrackerReleaseOnPointer(tracker)
-                } finally {
-                    if (!aggregated) WinRTPlatformApi.releaseRaw(pointer)
-                }
-            }
-        }
+        tryWithLeasedQueryInterface(activePointer, interfaceId, { isAggregated }, { referenceTrackerHandle }, block)
 
     /**
      * CsWinRT CreateMarshaler2/AsValue(Guid) for an explicitly free-threaded, untracked parent.
@@ -277,37 +270,49 @@ internal sealed class ComPtr private constructor(
      * Non-agile, tracked, aggregated, or context-unclassified references keep their ComPtr path.
      */
     internal fun tryAcquireScopedQueryInterfaceLease(interfaceId: Guid): AbiReferenceLease<AutoCloseable>? {
-        return withCallPointer { activePointer ->
-            if (!canUseScopedQueryInterfaceLease) return null
+        if (eagerSupport != null) return acquireExternalScopedLease(interfaceId)
+        try {
+            beginCompactCall()
             try {
-                val scopedPointer = queryScopedInterfaceAbi(activePointer, interfaceId)
-                var cleanup: ScopedComReferenceCleanup? = null
-                var transferred = false
-                try {
-                    val releaseState = ScopedComReferenceCleanup(scopedPointer)
-                    cleanup = releaseState
-                    var registration: AutoCloseable? = null
-                    val lease = AbiReferenceLeaseSupport.create<AutoCloseable>(
-                        abi = scopedPointer,
-                        cleanup = {
-                            try {
-                                registration?.close() ?: releaseState.close()
-                            } finally {
-                                winRTKeepAlive(this)
-                            }
-                        },
-                    )
-                    // The Cleaner action owns only releaseState, never its lease target/registration.
-                    registration = scopedReferenceFinalizationHook.create(releaseState::close)
-                    transferred = true
-                    return lease
-                } finally {
-                    if (!transferred) {
-                        cleanup?.close() ?: WinRTPlatformApi.releaseRaw(scopedPointer)
-                    }
-                }
+                return acquireActiveScopedLease(pointerForActiveCall(), interfaceId)
             } finally {
-                winRTKeepAlive(this)
+                endCompactCall()
+            }
+        } finally {
+            winRTKeepAlive(this)
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun acquireExternalScopedLease(interfaceId: Guid): AbiReferenceLease<AutoCloseable>? =
+        withCallPointer { acquireActiveScopedLease(it, interfaceId) }
+
+    private fun acquireActiveScopedLease(activePointer: RawComPtr, interfaceId: Guid): AbiReferenceLease<AutoCloseable>? {
+        if (!canUseScopedQueryInterfaceLease) return null
+        val scopedPointer = queryScopedInterfaceAbi(activePointer, interfaceId)
+        var cleanup: ScopedComReferenceCleanup? = null
+        var transferred = false
+        try {
+            val releaseState = ScopedComReferenceCleanup(scopedPointer)
+            cleanup = releaseState
+            var registration: AutoCloseable? = null
+            val lease = AbiReferenceLeaseSupport.create<AutoCloseable>(
+                abi = scopedPointer,
+                cleanup = {
+                    try {
+                        registration?.close() ?: releaseState.close()
+                    } finally {
+                        winRTKeepAlive(this)
+                    }
+                },
+            )
+            // The Cleaner action owns only releaseState, never its lease target/registration.
+            registration = scopedReferenceFinalizationHook.create(releaseState::close)
+            transferred = true
+            return lease
+        } finally {
+            if (!transferred) {
+                cleanup?.close() ?: WinRTPlatformApi.releaseRaw(scopedPointer)
             }
         }
     }
@@ -322,17 +327,19 @@ internal sealed class ComPtr private constructor(
             }
         }
 
-    private fun queryScopedInterfaceAbi(activePointer: RawComPtr, interfaceId: Guid): RawAddress {
-        val result = queryObjectReferenceInterface(activePointer.asRawAddress(), interfaceId)
-        val pointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(pointer)) {
-            throw WinRTUnsupportedOperationException(
-                "QueryInterface failed for $interfaceId with " + KnownHResults.E_NOINTERFACE,
-                KnownHResults.E_NOINTERFACE,
-            )
+    private fun queryScopedInterfaceAbi(activePointer: RawComPtr, interfaceId: Guid): RawAddress =
+        tryQueryOwnedInterface(activePointer.asRawAddress(), interfaceId).also {
+            if (PlatformAbi.isNull(it)) throwNoInterface(interfaceId)
         }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
-        return pointer
+
+    // A successful optional query transfers one tracker reference. Only this
+    // branch needs the full owner and a source for the reference graph.
+    internal fun consumeActivationTracker(tracker: RawAddress) {
+        try {
+            attachTracker(tracker.asRawComPtr(), TrackerObjectReference.Register)
+        } finally {
+            WinRTPlatformApi.releaseRaw(tracker)
+        }
     }
 
     fun tryInitializeReferenceTracker(addRefFromTrackerSource: Boolean = true): Boolean =
@@ -368,30 +375,35 @@ internal sealed class ComPtr private constructor(
     }
 
     override fun close() {
+        bumpRcwInvalidationEpoch()
         closeRegistration(support)
     }
 
-    private fun wrapQueriedReference(
-        queriedPointer: RawComPtr,
-        queriedInterfaceId: Guid,
-        trackerHandle: RawComPtr,
-        queriedPreventReleaseOnDispose: Boolean,
-        queriedIsAggregated: Boolean,
-    ): ComPtr =
-        create(
-            raw = queriedPointer,
-            interfaceId = queriedInterfaceId,
-            ownershipMode =
-                if (queriedPreventReleaseOnDispose) {
-                    ComOwnershipMode.Borrowed
-                } else {
-                    ComOwnershipMode.Owned
-                },
-            referenceTrackerPointer = trackerHandle,
-            isAggregated = queriedIsAggregated,
-            nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
-            knownFreeThreaded = callsAreFreeThreaded,
-        )
+    // QI and fast ABI transfer the same obligation. Install the cleanup owner before
+    // reporting either reference to XAML. A failed reconnect can then close the owner
+    // once, even when the platform already registered a cleaner for the new wrapper.
+    internal fun consumeDerivedInterface(
+        pointer: RawComPtr,
+        interfaceId: Guid,
+        tracker: RawComPtr,
+        aggregated: Boolean,
+    ): ComPtr = withNewSupport(
+        raw = pointer,
+        interfaceIdLowBits = interfaceId.abiLowBits,
+        interfaceIdHighBits = interfaceId.abiHighBits,
+        knownInterfaceId = interfaceId,
+        ownershipMode = if (aggregated) ComOwnershipMode.Borrowed else ComOwnershipMode.Owned,
+        isAggregated = aggregated,
+        trackContext = true,
+        managedCcwReleaseIdentity = RawAddress.Null,
+        nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
+        consumeOnFailure = true,
+        knownFreeThreaded = callsAreFreeThreaded,
+    ) { support ->
+        val result: ComPtr = Typed(interfaceId, PlatformAbi.nullComPtr, support)
+        if (!PlatformAbi.isNull(tracker)) result.attachTracker(tracker, TrackerObjectReference.Register)
+        result
+    }
 
     companion object {
         // FinalizationHook owns a JVM Cleaner; share it across all scoped ABI leases.
@@ -515,7 +527,9 @@ internal sealed class ComPtr private constructor(
                         val support = createdSupport
                         if (support == null) {
                             // Construction has not published a support/cleaner owner yet.
-                            if (consumeOnFailure) WinRTPlatformApi.releaseRaw(raw.asRawAddress())
+                            if (consumeOnFailure && ownershipMode == ComOwnershipMode.Owned) {
+                                WinRTPlatformApi.releaseRaw(raw.asRawAddress())
+                            }
                         } else {
                             // The constructor may already have registered its cleaner. Both
                             // paths share support's dispose-once guard, so do not raw-Release.
@@ -539,18 +553,18 @@ internal object ComPtrTrackerSourceInitialization {
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 private class ScopedComReferenceCleanup(
     private val pointer: RawAddress,
-) : AutoCloseable {
+) : AutoCloseable, FinalizerRelease {
     private val closed = kotlin.concurrent.atomics.AtomicInt(0)
 
     override fun close() {
         // Also guards a register() failure after a Cleaner was already created.
         if (!closed.compareAndSet(0, 1)) return
         // The owned QI +1 alone keeps the native object alive until this release runs.
-        val release: () -> Unit = { WinRTPlatformApi.releaseRaw(pointer) }
-        // Preserve the existing ComPtr cleanup rule during a XAML reference-tracker walk.
-        if (!ReferenceTrackerManager.deferFinalizerRelease(release)) {
-            release()
-        }
+        if (!ReferenceTrackerManager.deferFinalizerRelease(this)) releaseAfterBarrier()
+    }
+
+    override fun releaseAfterBarrier() {
+        WinRTPlatformApi.releaseRaw(pointer)
     }
 }
 
@@ -559,15 +573,11 @@ internal fun closeComPtrSupport(support: RawComObjectReferenceSupport) {
 }
 
 internal fun closeComPtrSupportFromFinalizer(support: RawComObjectReferenceSupport) {
-    if (ReferenceTrackerManager.deferFinalizerRelease { closeComPtrSupportFromFinalizer(support) }) {
-        return
-    }
+    if (ReferenceTrackerManager.deferFinalizerRelease(support)) return
     // A context-bound support already posts its release to the owner. Holding it
     // for the last global GC waiter could strand it past a different STA's exit.
-    if (support.objectContext == null && WaitedFinalizerReleases.defer { closeComPtrSupportFromFinalizer(support) }) {
-        return
-    }
-    support.close(deferContextRelease = true)
+    if (support.objectContext == null && WaitedFinalizerReleases.defer(support)) return
+    support.close(ComReleaseOrigin.Finalizer)
 }
 
 private fun invokeIUnknownAddRefOnPointer(targetPointer: RawComPtr): UInt =
@@ -586,6 +596,37 @@ internal fun invokeIUnknownReleaseOnPointer(targetPointer: RawComPtr): UInt =
         instance = targetPointer,
         slot = IUnknownVftblSlots.Release,
     ).toUInt()
+
+// The caller holds the parent lease. Read tracker state after QI, which can reenter.
+internal inline fun <T> tryWithLeasedQueryInterface(
+    activePointer: RawComPtr,
+    interfaceId: Guid,
+    isAggregated: () -> Boolean,
+    referenceTrackerHandle: () -> RawComPtr,
+    block: (RawComPtr) -> T,
+): T? =
+    withQueryInterfaceResult(activePointer.asRawAddress(), interfaceId) { hResult, pointer ->
+        if (hResult != KnownHResults.S_OK.value || PlatformAbi.isNull(pointer)) return null
+        // A distinct tear-off may disappear on Release. Only the parent's own
+        // pointer is protected by its active call for the entire callback.
+        val borrowed = isAggregated() && pointer == activePointer.asRawAddress()
+        if (borrowed) WinRTPlatformApi.releaseRaw(pointer)
+        val tracker = referenceTrackerHandle()
+        var trackerSourceAdded = false
+        try {
+            if (!PlatformAbi.isNull(tracker)) {
+                invokeReferenceTrackerAddRefOnPointer(tracker)
+                trackerSourceAdded = true
+            }
+            block(pointer.asRawComPtr())
+        } finally {
+            try {
+                if (trackerSourceAdded) invokeReferenceTrackerReleaseOnPointer(tracker)
+            } finally {
+                if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
+            }
+        }
+    }
 
 private fun invokeReferenceTrackerAddRefOnPointer(targetPointer: RawComPtr): UInt =
     ComVtableInvoker.invoke(

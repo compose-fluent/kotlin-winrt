@@ -17,6 +17,34 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class ValueBoxingTest {
+    @Test
+    fun built_in_boxing_resolves_one_codec_per_descriptor_on_demand() {
+        val descriptors = BuiltInValueTypes.descriptors
+        val before = descriptors.map { it.builtInAdapter }
+        for (type in PropertyType.entries) ValueBoxingInterop.fixedPropertyScalarReader(type)
+        for (descriptor in descriptors) {
+            assertSame(descriptor, BuiltInValueTypes.byClass[descriptor.projectedClass])
+            assertSame(descriptor, BuiltInValueTypes.byNullableIid[requireNotNull(descriptor.nullableInterfaceId)])
+            assertSame(descriptor, BuiltInValueTypes.byArrayIid[requireNotNull(descriptor.referenceArrayInterfaceId)])
+            descriptor.propertyType?.let { assertSame(descriptor, BuiltInValueTypes.scalarProperty(it)) }
+            descriptor.propertyTypeArray?.let { assertSame(descriptor, BuiltInValueTypes.arrayProperty(it)) }
+        }
+        for ((index, descriptor) in descriptors.withIndex()) {
+            assertSame(before[index], descriptor.builtInAdapter)
+            val adapter = assertNotNull(ValueBoxingInterop.adapterForReferenceInterface(requireNotNull(descriptor.nullableInterfaceId)))
+            assertSame(descriptor, adapter.descriptor)
+            assertSame(adapter, descriptor.builtInAdapter)
+            assertSame(adapter, ValueBoxingInterop.adapterForReferenceArrayInterface(requireNotNull(descriptor.referenceArrayInterfaceId)))
+            descriptor.propertyType?.let {
+                assertSame(adapter, ValueBoxingInterop.adapterForPropertyType(it))
+                val reader = ValueBoxingInterop.fixedPropertyScalarReader(it)
+                assertSame(adapter.queriedScalarReader, reader)
+                if (reader != null) assertEquals(descriptor.projectedClass, reader.fromBits(0L)::class)
+            }
+            descriptor.propertyTypeArray?.let { assertSame(adapter, ValueBoxingInterop.adapterForPropertyTypeArray(it)) }
+        }
+    }
+
     @OptIn(ExperimentalUnsignedTypes::class)
     @Test
     fun primitive_property_and_reference_arrays_preserve_their_exact_abi_values() {
@@ -162,19 +190,24 @@ class ValueBoxingTest {
         // Its elements also use the UInt8 reader for IReference and delegate returns.
         val reader = WinRTScalarReaders.uint8
         PlatformAbi.confinedScope().use { scope ->
-            for (stride in listOf(1L, 2L)) {
-                val data = PlatformAbi.allocateBytes(scope, 256 * stride)
-                for (i in 0..255) {
-                    val slot = PlatformAbi.slice(data, i * stride, 1)
-                    PlatformAbi.writeInt8(slot, i.toByte())
-                    assertEquals(i.toUByte(), reader.read(slot))
-                    assertEquals(i.toUByte(), reader.fromBits(i.toByte().toLong()))
-                    assertEquals(i.toUByte(), reader.fromArgument(i.toByte()))
-                }
-                val first = reader.readArray(256, data, stride)
-                val second = reader.readArray(256, data, stride)
+            val data = PlatformAbi.allocateBytes(scope, 256L)
+            for (i in 0..255) PlatformAbi.writeInt8(PlatformAbi.slice(data, i.toLong(), 1), i.toByte())
+
+            // Check every table entry once. Scalar conversions share the table and have no stride.
+            val all = reader.readArray(256, data, 1L)
+            assertEquals((0..255).map { it.toUByte() }, all.toList())
+            for (i in intArrayOf(0, 127, 128, 255)) {
+                assertEquals(i.toUByte(), reader.read(PlatformAbi.slice(data, i.toLong(), 1)))
+                assertEquals(i.toUByte(), reader.fromBits(i.toByte().toLong()))
+                assertEquals(i.toUByte(), reader.fromArgument(i.toByte()))
+            }
+
+            val acrossSignBit = PlatformAbi.slice(data, 126L, 6L)
+            for (stride in 1L..2L) {
+                val first = reader.readArray(3, acrossSignBit, stride)
+                val second = reader.readArray(3, acrossSignBit, stride)
                 first.fill(null)
-                assertEquals((0..255).map { it.toUByte() }, second.toList())
+                assertEquals(List(3) { (126 + it * stride).toUByte() }, second.toList())
             }
         }
     }
@@ -221,7 +254,7 @@ class ValueBoxingTest {
         // ownership from the earlier elements when a later conversion fails.
         val released = mutableListOf<Int>()
         val adapter = directValueAdapter(
-            Int::class, null, null, null, null, NativeAbiLayout.INT32,
+            WinRTValueTypeMetadata(Int::class, null, null, null, null), NativeAbiLayout.INT32,
             exactUnbox = { it as Int },
             propertyValueCoerce = { (it as String).toInt() },
             readOwnedValue = { PlatformAbi.readInt32(it) },
@@ -315,7 +348,7 @@ class ValueBoxingTest {
         // As in the CsWinRT object reference marshaler, an owned QI result lasts until
         // the synchronous ABI read finishes, even when the first getter reenters Dispose.
         var cleanups = 0
-        lateinit var owner: WinRTPropertyValueReference
+        lateinit var owner: IUnknownReference
         val def = createPropertyValueInterfaceDefinition(87654)
         val methods = def.methods.toMutableList()
         methods[0] = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args: List<Any?> ->
@@ -326,8 +359,8 @@ class ValueBoxingTest {
         val host = WinRTInspectableComObject(listOf(def.copy(methods = methods)), defaultInterfaceId = IID.IPropertyValue,
             cleanupAction = { cleanups++ })
         val pointer = try { host.createReference(IID.IPropertyValue).useAndGetRef() } finally { host.close() }
-        owner = WinRTPropertyValueReference(pointer)
-        owner.use { assertEquals(87654, it.getValue()) }
+        owner = IUnknownReference(pointer.asRawComPtr(), IID.IPropertyValue)
+        owner.use { assertEquals(87654, WinRTPropertyValueProjection.tryFromBorrowedAbi(it.pointer.asRawAddress())) }
         assertEquals(1, cleanups)
 
         val bad = def.methods.toMutableList()
@@ -379,6 +412,25 @@ class ValueBoxingTest {
         }
         assertEquals(RawAddress.Null, WinRTPropertyValueProjection.fromManaged(Any()))
         assertNull(WinRTPropertyValueProjection.createMarshaler(null))
+
+        val values = arrayOf<Any?>(1, 2)
+        fun checkArray(pointer: RawAddress, type: PropertyType, name: String) {
+            assertEquals(type, ValueBoxingInterop.readPropertyType(pointer.asRawComPtr()))
+            IInspectableReference(pointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).use {
+                assertEquals(WinRTReferenceTypeNames.boxedReferenceArray(name), it.getRuntimeClassName())
+            }
+        }
+        val numbers = WinRTPropertyValueProjection.fromManaged(values)
+        assertTrue(!PlatformAbi.isNull(numbers))
+        try {
+            checkArray(numbers, PropertyType.Int32Array, "Int32")
+        } finally {
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(numbers))
+        }
+        values[1] = "two"
+        assertNotNull(WinRTPropertyValueProjection.createMarshaler(values)).use {
+            checkArray(it.abi, PropertyType.InspectableArray, "Object")
+        }
     }
 
     @Test
@@ -498,7 +550,7 @@ class ValueBoxingTest {
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, 2), Any::class))
         assertEquals(IID.IReferenceArrayOfInt32, referenceArrayIid(arrayOf(1, 2), Int::class))
         assertEquals(IID.IReferenceArrayOfInt32, referenceArrayIid(arrayOf<Any?>(1, 2), null))
-        assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, "text"), null))
+        assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, null, 2, "text"), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(emptyArray<Any?>(), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(null, null), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf(UnknownReferenceArrayElement), null))
@@ -655,8 +707,7 @@ class ValueBoxingTest {
             inspectable.queryInterface(expectedInterfaceId).getOrThrow().close()
             assertTrue(inspectable.queryInterface(unexpectedInterfaceId).isFailure)
             inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                assertEquals(expectedPropertyType, projected.type())
+                assertEquals(expectedPropertyType, ValueBoxingInterop.readPropertyType(propertyValue.pointer))
             }
         }
     }
@@ -668,14 +719,18 @@ class ValueBoxingTest {
         val expected = arrayOf("one", "two")
         val pointer = WinRTReferenceArrayProjection.fromManaged(expected, IID.IReferenceArrayOfObject)
         try {
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
             IInspectableReference(pointer.asRawComPtr(), IID.IReferenceArrayOfObject, preventReleaseOnDispose = true).use { inspectable ->
+                inspectable.queryInterface(IID.IUnknown).getOrThrow().use { identity ->
+                    assertEquals(pointer.asRawComPtr(), identity.pointer)
+                }
                 assertEquals("Windows.Foundation.IReferenceArray`1<Object>", inspectable.getRuntimeClassName())
                 inspectable.queryInterface(IID.IReferenceArrayOfObject).getOrThrow().close()
                 assertTrue(inspectable.queryInterface(IID.IReferenceArrayOfString).isFailure)
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(PropertyType.InspectableArray, projected.type())
-                    assertEquals(expected.toList(), (projected.getValue() as Array<*>).toList())
+                    assertEquals(PropertyType.InspectableArray, ValueBoxingInterop.readPropertyType(propertyValue.pointer))
+                    val value = ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress())
+                    assertEquals(expected.toList(), (value as Array<*>).toList())
                 }
             }
 
@@ -683,7 +738,7 @@ class ValueBoxingTest {
                 ?: error("Projected object array should not be null.")
             assertEquals(expected.toList(), actual.toList())
         } finally {
-            IUnknownReference(pointer.asRawComPtr(), IID.IReferenceArrayOfObject).close()
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
         }
     }
 
@@ -770,7 +825,18 @@ class ValueBoxingTest {
             registerProjectedPointBoxing()
             val values = arrayOf(ProjectedPoint(1f, 2f))
             fun host() = requireNotNull(createSyntheticValueCcwDefinition(values, ProjectedPoint::class))
+            fun property() = ValueBoxingMetadata.arrayHostDefinition(
+                ValueBoxingMetadata.classifyReferenceArray(values), propertyOnly = true,
+            )
             val first = host()
+            val firstProperty = property()
+            fun explicit() = ValueBoxingMetadata.explicitArrayHostDefinition(IID.IReferenceArrayOfPoint)
+            val firstExplicit = explicit()
+            assertEquals(IID.IReferenceArrayOfPoint, firstExplicit.defaultInterfaceId)
+            assertEquals(first.runtimeClassName, firstExplicit.runtimeClassName)
+            kotlin.test.assertNotSame(first, firstProperty)
+            assertEquals(first.runtimeClassName, firstProperty.runtimeClassName)
+            assertEquals(listOf(IID.IPropertyValue), firstProperty.interfaceDefinitions.map { it.interfaceId })
             assertEquals(WinRTReferenceTypeNames.boxedReferenceArray("Windows.Foundation.Point"), first.runtimeClassName)
             val previous = requireNotNull(WinRTTypeRegistry.findByClass(ProjectedPoint::class))
             WinRTTypeRegistry.register(previous.copy(projectedTypeName = "Tests.RenamedPoint"))
@@ -778,6 +844,12 @@ class ValueBoxingTest {
             assertEquals(WinRTReferenceTypeNames.boxedReferenceArray("Tests.RenamedPoint"), remapped.runtimeClassName)
             assertEquals(first.defaultInterfaceId, remapped.defaultInterfaceId)
             assertSame(remapped, host())
+            val renamed = property()
+            kotlin.test.assertNotSame(firstProperty, renamed)
+            assertEquals(remapped.runtimeClassName, renamed.runtimeClassName)
+            assertSame(renamed, property())
+            assertEquals(remapped.runtimeClassName, explicit().runtimeClassName)
+            assertSame(explicit(), explicit())
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }
@@ -1225,6 +1297,84 @@ class ValueBoxingTest {
     }
 
     @Test
+    fun changing_a_struct_iid_retires_the_previous_writer_and_array_and_property_indexes() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val previous = IID.IReferenceOfPoint
+        try {
+            registerProjectedPointBoxing()
+            val pointer = retainStructArgument(previous)
+            try {
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateBytes(scope, 8, 4)
+                    fun read() = ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), 6, out)
+                    assertEquals(KnownHResults.S_OK.value, read())
+                    assertEquals(ProjectedPoint(3f, -7f), ProjectedPoint.Metadata.read(out))
+                    val current = moveProjectedPoint()
+                    assertNull(ValueBoxingInterop.adapterForReferenceInterface(previous))
+                    assertNull(ValueBoxingInterop.adapterForReferenceArrayInterface(IID.IReferenceArrayOfPoint))
+                    assertNull(ValueBoxingInterop.adapterForPropertyType(PropertyType.Point))
+                    assertNull(ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.PointArray))
+                    PlatformAbi.writeInt64(out, 123L)
+                    assertEquals(TYPE_E_TYPEMISMATCH, read())
+                    assertEquals(123L, PlatformAbi.readInt64(out))
+                    val point = ProjectedPoint(17f, 2f)
+                    WinRTReferenceProjection.createStructArgument(point, current).use { argument ->
+                        assertEquals(point, WinRTReferenceProjection.fromAbi(argument.abi, current))
+                    }
+                    registerProjectedPointBoxing()
+                    assertEquals(KnownHResults.S_OK.value, read())
+                    assertEquals(ProjectedPoint(3f, -7f), ProjectedPoint.Metadata.read(out))
+                }
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun moving_one_struct_keeps_the_newer_alias_of_its_previous_iid() {
+        if (!PlatformRuntime.isWindows) return
+        data class Alias(val point: ProjectedPoint)
+        val adapter = object : NativeStructAdapter<Alias> {
+            override val layout = ProjectedPoint.Metadata.layout
+            override fun read(source: RawAddress) = Alias(ProjectedPoint.Metadata.read(source))
+            override fun write(value: Alias, destination: RawAddress) = ProjectedPoint.Metadata.write(value.point, destination)
+        }
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            registerProjectedPointBoxing()
+            WinRTValueBoxingRegistration.registerStruct(
+                Alias::class, "Windows.Foundation.Point", "struct(Windows.Foundation.Point;f4;f4)", adapter,
+            )
+            val iid = IID.IReferenceOfPoint
+            val owner = assertNotNull(ValueBoxingInterop.adapterForReferenceInterface(iid))
+            val alias = Alias(ProjectedPoint(4f, -1f))
+            WinRTReferenceProjection.createStructArgument(alias, iid).use { argument ->
+                moveProjectedPoint()
+                assertSame(owner, ValueBoxingInterop.adapterForReferenceInterface(iid))
+                assertSame(owner, ValueBoxingInterop.adapterForReferenceArrayInterface(IID.IReferenceArrayOfPoint))
+                assertSame(owner, ValueBoxingInterop.adapterForPropertyType(PropertyType.Point))
+                assertSame(owner, ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.PointArray))
+                assertEquals(Alias::class, ValueBoxingMetadata.descriptorForProjectedTypeName("Windows.Foundation.Point")?.projectedClass)
+                assertEquals(alias, WinRTReferenceProjection.fromAbi(argument.abi, iid))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    private fun moveProjectedPoint(): Guid {
+        WinRTValueBoxingRegistration.registerStruct(
+            ProjectedPoint::class, "Test.MovedPoint", "struct(Test.MovedPoint;f4;f4)",
+            ProjectedPoint.Metadata, emptyArray<ProjectedPoint>()::class,
+        )
+        return requireNotNull(ValueBoxingMetadata.descriptorForClass(ProjectedPoint::class)?.nullableInterfaceId)
+    }
+
+    @Test
     fun retained_reference_writer_replacement_and_clear_are_visible_on_the_same_box() {
         checkRetainedWriterReplacement { it() }
     }
@@ -1315,7 +1465,7 @@ class ValueBoxingTest {
         val value = 2.seconds
         var shadowCalls = 0
         val shadow = directValueAdapter(
-            kotlin.time.Duration::class, iid, null, null, null, NativeAbiLayout.INT64,
+            WinRTValueTypeMetadata(kotlin.time.Duration::class, iid, null, null, null), NativeAbiLayout.INT64,
             exactUnbox = { it as kotlin.time.Duration },
             readOwnedValue = { TimeSpanProjection.fromAbi(PlatformAbi.readInt64(it)) },
             writeTransferredValue = { _, out ->
@@ -1371,7 +1521,7 @@ class ValueBoxingTest {
                     assertEquals(KnownHResults.S_OK.value, get())
                     assertEquals(2, PlatformAbi.readInt32(out))
                     val writer = directValueAdapter(
-                        TestPriority::class, iid, null, null, null, NativeAbiLayout.INT32,
+                        WinRTValueTypeMetadata(TestPriority::class, iid, null, null, null), NativeAbiLayout.INT32,
                         exactUnbox = { it as TestPriority },
                         readOwnedValue = { TestPriority.High },
                         writeTransferredValue = { v, p -> PlatformAbi.writeInt32(p, v.abiValue + 100) },
@@ -1442,12 +1592,23 @@ class ValueBoxingTest {
                 }
             }
             assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-            val actual = WinRTReferenceArrayProjection.fromAbi(pointer, IID.IReferenceArrayOfString)
-            assertEquals(expected.toList(), actual?.toList())
+            WinRTPlatformApi.addRefRaw(pointer)
+            WinRTPlatformApi.addRefRaw(pointer)
         } finally {
             marshaler.close()
         }
-        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        // Keep two external owners so a second close can be checked without
+        // probing a freed address even if it incorrectly consumes one of them.
+        marshaler.close()
+        val remaining = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+        try {
+            assertEquals(2u, remaining)
+            val actual = WinRTReferenceArrayProjection.fromAbi(pointer, IID.IReferenceArrayOfString)
+            assertEquals(expected.toList(), actual?.toList())
+        } finally {
+            if (remaining == 2u) WinRTPlatformApi.releaseRaw(pointer)
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
     }
 
     @Test
@@ -1581,8 +1742,7 @@ class ValueBoxingTest {
             IUnknownReference(priorityPointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).asInspectable().use { inspectable ->
                 inspectable.queryInterface(priorityNullableIid()).getOrThrow().close()
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(2, projected.getValue())
+                    assertEquals(2, ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress()))
                 }
             }
             assertEquals(TestPriority.High, ComWrappersSupport.createRcwForComObject(priorityPointer))
@@ -1596,8 +1756,7 @@ class ValueBoxingTest {
             IUnknownReference(visibilityPointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).asInspectable().use { inspectable ->
                 inspectable.queryInterface(visibilityNullableIid()).getOrThrow().close()
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(1u, projected.getValue())
+                    assertEquals(1u, ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress()))
                 }
             }
             assertEquals(TestVisibility.Visible, ComWrappersSupport.createRcwForComObject(visibilityPointer))
@@ -1751,6 +1910,345 @@ class ValueBoxingTest {
             }
         } finally {
             handle.close()
+        }
+    }
+
+    @Test
+    fun compact_scalar_exposes_the_complete_inspectable_and_property_surface() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val iid = IID.NullableInt
+        val pointer = WinRTReferenceProjection.fromManaged(12345, iid)
+        IInspectableReference(pointer.asRawComPtr(), iid).use { reference ->
+            if (PlatformValueBox.available && !FeatureSwitches.traceCcw) assertEquals(1u, probeValueBox(pointer))
+            else assertNull(probeValueBox(pointer))
+            assertEquals(12345, ComWrappersSupport.findObject<Int>(pointer))
+            assertEquals(12345, WinRTObjectMarshaller.fromAbi(pointer))
+            assertEquals(WinRTValueBoxing.boxedRuntimeClassNameForReferenceInterface(iid), reference.getRuntimeClassName())
+            val ids = listOf(IID.IPropertyValue, iid, IID.IStringable, IID.ICustomPropertyProvider,
+                IID.IWeakReferenceSource, IID.IMarshal, IID.IAgileObject, IID.IInspectable, IID.IUnknown)
+            assertInspectableGetIids(pointer, iid, ids)
+            for (id in ids + IID.IReferenceTrackerTarget + IID.IReferenceTrackerExtension) {
+                reference.queryInterface(id).getOrThrow().use { assertTrue(it.sameIdentity(reference)) }
+            }
+            PlatformAbi.confinedScope().use { scope ->
+                val out = PlatformAbi.allocateBytes(scope, 16, 8)
+                PlatformAbi.writeInt32(out, -1)
+                assertEquals(0, ComVtableInvoker.invokeArgs(reference.pointer, 5, out))
+                assertEquals(0, PlatformAbi.readInt32(out))
+                reference.queryInterface(IID.IStringable).getOrThrow().use {
+                    assertEquals(0, ComVtableInvoker.invokeArgs(it.pointer, 6, out))
+                    HString.fromHandle(PlatformAbi.readPointer(out), owner = true).use { text ->
+                        assertEquals("12345", text.toKString())
+                    }
+                }
+                reference.queryInterface(IID.IPropertyValue).getOrThrow().use {
+                    fun get(slot: Int) = ComVtableInvoker.invokeArgs(it.pointer, slot, out)
+                    assertEquals(0, get(6))
+                    assertEquals(PropertyType.Int32.code, PlatformAbi.readInt32(out))
+                    assertEquals(0, get(7))
+                    assertEquals(1.toByte(), PlatformAbi.readInt8(out))
+                    assertEquals(0, get(11))
+                    assertEquals(12345, PlatformAbi.readInt32(out))
+                    assertEquals(0, get(13))
+                    assertEquals(12345L, PlatformAbi.readInt64(out))
+                    assertEquals(TYPE_E_TYPEMISMATCH, get(18))
+                    assertEquals(TYPE_E_TYPEMISMATCH, ComVtableInvoker.invokeArgs(it.pointer, 44, out, out))
+                    assertEquals(KnownHResults.E_POINTER.value, ComVtableInvoker.invokeArgs(it.pointer, 11, RawAddress.Null))
+                    assertEquals(12345, WinRTObjectMarshaller.fromAbi(it.pointer.asRawAddress()))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun retained_arguments_survive_overlapping_checkouts_and_overflow() {
+        if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return
+        val factory = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt)
+        val retained = mutableListOf<RawAddress>()
+        try {
+            repeat(3) { value ->
+                factory.create(value).use {
+                    WinRTPlatformApi.addRefRaw(it.abi)
+                    retained.add(it.abi)
+                }
+            }
+            repeat(8) { factory.create(42).close() }
+            retained.forEachIndexed { value, pointer ->
+                assertEquals(1u, probeValueBox(pointer))
+                assertEquals(value, WinRTReferenceProjection.fromAbi(pointer, IID.NullableInt))
+            }
+        } finally {
+            retained.forEach { WinRTPlatformApi.releaseRaw(it) }
+        }
+        retained.forEach { assertNull(probeValueBox(it)) }
+    }
+
+    @Test
+    fun expired_weak_and_copied_argument_cannot_reach_a_reused_box() {
+        if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return
+        val factory = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt)
+        val first = factory.create(123)
+        val stale = first
+        val initial = first.abi
+        val weak = IUnknownReference(initial.asRawComPtr(), IID.NullableInt, preventReleaseOnDispose = true).use {
+            assertNotNull(it.tryGetWeakReference())
+        }
+        weak.use {
+            assertNotNull(it.resolve(IID.NullableInt)).use { resolved ->
+                assertEquals(initial, resolved.pointer.asRawAddress())
+            }
+            first.close()
+            repeat(512) { index ->
+                factory.create(index).use { next ->
+                    assertEquals(initial, next.abi)
+                    stale.close()
+                    assertNull(it.resolve(IID.NullableInt))
+                    assertEquals(index, WinRTReferenceProjection.fromAbi(next.abi, IID.NullableInt))
+                }
+            }
+        }
+        val burst = List(32) { factory.create(it) }
+        try {
+            burst.forEachIndexed { index, box -> assertEquals(index, WinRTObjectMarshaller.fromAbi(box.abi)) }
+        } finally {
+            burst.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun retained_box_keeps_its_layout_after_descriptor_eviction() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = IID.IReferenceOfPoint
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            WinRTValueBoxingRegistration.registerPackedStruct(ProjectedPoint::class, "Windows.Foundation.Point",
+                "struct(Windows.Foundation.Point;f4;f4)", ProjectedPoint.Metadata, emptyArray<ProjectedPoint>()::class)
+            val point = ProjectedPoint(3f, -7f)
+            val p = WinRTReferenceProjection.createStructArgument(point, iid).use {
+                WinRTPlatformApi.addRefRaw(it.abi)
+                it.abi
+            }
+            try {
+                if (PlatformValueBox.available && !FeatureSwitches.traceCcw) {
+                    assertEquals(1u, probeValueBox(p))
+                    ComWrappersSupport.clearRegistriesForTests()
+                    PlatformFinalization.drain()
+                    assertEquals(point, WinRTObjectMarshaller.fromAbi(p))
+                }
+                assertEquals(point, WinRTReferenceProjection.fromAbi(p, 8, 4, ProjectedPoint.Metadata::read))
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(p))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun compact_boxes_preserve_scalar_bits_guids_and_registered_enums() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            registerEnumDescriptors()
+            val values = listOf(
+                IID.NullableSByte to (-120).toByte(), IID.NullableByte to UByte.MAX_VALUE,
+                IID.NullableShort to Short.MIN_VALUE, IID.NullableUShort to UShort.MAX_VALUE,
+                IID.NullableUInt to UInt.MAX_VALUE, IID.NullableLong to Long.MIN_VALUE,
+                IID.NullableULong to ULong.MAX_VALUE, IID.NullableFloat to -0.0f,
+                IID.NullableDouble to Double.fromBits(0x7ff8000000000012L), IID.NullableChar to 'Ω',
+                IID.NullableBool to true, IID.NullableGuid to IID.IReferenceOfPoint,
+                IID.NullableDateTimeOffset to Instant.fromEpochSeconds(1234567),
+                IID.NullableTimeSpan to (-3).seconds, priorityNullableIid() to TestPriority.High,
+            )
+            for ((iid, value) in values) {
+                val pointer = WinRTReferenceProjection.fromManaged(value, iid)
+                try {
+                    if (PlatformValueBox.available && !FeatureSwitches.traceCcw) assertEquals(1u, probeValueBox(pointer), iid.toString())
+                    val result = WinRTObjectMarshaller.fromAbi(pointer)
+                    assertEquals(value, result)
+                    if (value is Double) assertEquals(value.toRawBits(), (result as Double).toRawBits())
+                    if (value !is TestPriority) assertEquals(value, WinRTReferenceProjection.fromAbi(pointer, iid))
+                } finally {
+                    WinRTPlatformApi.releaseRaw(pointer)
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun concurrent_argument_scopes_keep_their_own_values() = runBlocking {
+        if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return@runBlocking
+        val factory = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt)
+        val tasks = List(4) { worker ->
+            async(Dispatchers.Default) {
+                repeat(256) { iteration ->
+                    val value = worker * 1000 + iteration
+                    val argument = factory.create(value)
+                    val p = argument.abi
+                    WinRTPlatformApi.addRefRaw(p)
+                    argument.close()
+                    try {
+                        assertEquals(value, WinRTReferenceProjection.fromAbi(p, IID.NullableInt))
+                    } finally {
+                        assertEquals(0u, WinRTPlatformApi.releaseRaw(p))
+                    }
+                }
+            }
+        }
+        tasks.forEach { it.await() }
+    }
+
+    private data class StringPair(val left: String, val number: Int, val right: String)
+
+    @Test
+    fun string_slots_survive_independent_reads_and_pool_reuse() {
+        if (!PlatformRuntime.isWindows) return
+        val adapter = object : NativeStructAdapter<StringPair> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("left", NativeStructScalarKind.ADDRESS),
+                NativeScalarFieldSpec("number", NativeStructScalarKind.INT32),
+                NativeScalarFieldSpec("right", NativeStructScalarKind.ADDRESS),
+            )
+            override fun read(source: RawAddress) = StringPair(
+                NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)),
+                PlatformAbi.readInt32(PlatformAbi.slice(source, 8, 4)),
+                NativeStringMarshaller.fromAbi(PlatformAbi.readPointerAt(source, 2)),
+            )
+            override fun write(value: StringPair, destination: RawAddress) {
+                PlatformAbi.zeroBytes(destination, layout.sizeBytes)
+                writeOwnedHString(destination, value.left)
+                try {
+                    PlatformAbi.writeInt32(PlatformAbi.slice(destination, 8, 4), value.number)
+                    writeOwnedHString(PlatformAbi.slice(destination, 16, 8), value.right)
+                } catch (failure: Throwable) {
+                    disposeAbi(destination)
+                    throw failure
+                }
+            }
+            override fun disposeAbi(source: RawAddress) {
+                NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(source))
+                NativeStringMarshaller.disposeAbi(PlatformAbi.readPointerAt(source, 2))
+            }
+        }
+        try {
+            WinRTValueBoxingRegistration.registerHStringStruct(StringPair::class, "Test.StringPair",
+                "struct(Test.StringPair;string;i4;string)", adapter, emptyArray<StringPair>()::class, 5)
+            val iid = assertNotNull(ValueBoxingMetadata.referenceInterfaceIdForValue(StringPair("", 0, "")))
+            val factory = WinRTReferenceProjection.prepareStructArgument<StringPair>(iid)
+            val compact = PlatformValueBox.available && !FeatureSwitches.traceCcw
+            var previous: RawAddress? = null
+            PlatformAbi.confinedScope().use { scope ->
+                val out = PlatformAbi.allocateBytes(scope, 24, 8)
+                repeat(80) { i ->
+                    val value = StringPair(if (i % 2 == 0) "" else "left$i", i, if (i % 3 == 0) "" else "right$i")
+                    val weak = factory.create(value).use { argument ->
+                        val p = argument.abi
+                        if (compact) {
+                            assertEquals(1u, probeValueBox(p))
+                            previous?.let { assertEquals(it, p) }
+                        } else assertNull(probeValueBox(p))
+                        previous = p
+                        repeat(2) {
+                            assertEquals(0, ComVtableInvoker.invokeArgs(p.asRawComPtr(), 6, out))
+                            try {
+                                assertEquals(value, adapter.read(out))
+                                assertEquals(value.left.isEmpty(), PlatformAbi.readPointer(out) == RawAddress.Null)
+                            } finally {
+                                adapter.disposeAbi(out)
+                            }
+                        }
+                        assertEquals(value, WinRTReferenceProjection.fromAbi(p, iid))
+                        IUnknownReference(p.asRawComPtr(), iid, preventReleaseOnDispose = true).use { ref ->
+                            for ((id, slot) in listOf(IID.IStringable to 6, IID.ICustomPropertyProvider to 8)) {
+                                ref.queryInterface(id).getOrThrow().use { face ->
+                                    assertEquals(0, ComVtableInvoker.invokeArgs(face.pointer, slot, out))
+                                    HString.fromHandle(PlatformAbi.readPointer(out), owner = true).use {
+                                        assertEquals(value.toString(), it.toKString())
+                                    }
+                                }
+                            }
+                            assertNotNull(ref.tryGetWeakReference())
+                        }
+                    }
+                    weak.use { if (compact) assertNull(it.resolve(iid)) }
+                    assertNull(probeValueBox(assertNotNull(previous)))
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun checked_out_boxes_keep_the_type_alive_after_descriptor_release() {
+        if (!PlatformValueBox.available) return
+        PlatformAbi.confinedScope().use { scope ->
+            val ids = PlatformAbi.allocateBytes(scope, 12 * 16L, 8)
+            val type = PlatformValueBox.prepare(ids.value, 0, 8, 0, -1, 8)
+            assertTrue(type != 0L)
+            val data = PlatformAbi.allocatePointerSlot(scope)
+            val boxes = List(40) { i ->
+                writeOwnedHString(data, "value$i")
+                RawAddress(PlatformValueBox.bytes(type, data.value)).also { assertTrue(it != RawAddress.Null) }
+            }
+            PlatformValueBox.release(type)
+            for ((i, box) in boxes.withIndex()) {
+                try {
+                    assertEquals(0, ComVtableInvoker.invokeArgs(box.asRawComPtr(), 6, data))
+                    assertEquals("value$i", consumeOwnedHString(PlatformAbi.readPointer(data)))
+                } finally {
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(box))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun compact_box_rejects_masks_extending_past_the_payload() {
+        if (!PlatformValueBox.available) return
+        PlatformAbi.confinedScope().use { scope ->
+            val ids = PlatformAbi.allocateBytes(scope, 12 * 16L, 8)
+            for (slot in 0..3) {
+                val flags = 8 shl slot
+                val size = (slot + 1) * 8
+                assertEquals(0L, PlatformValueBox.prepare(ids.value, 0, size - 1, 0, -1, flags))
+                val type = PlatformValueBox.prepare(ids.value, 0, size, 0, -1, flags)
+                assertTrue(type != 0L)
+                try {
+                    assertEquals(0L, PlatformValueBox.scalar(type, 0))
+                } finally {
+                    PlatformValueBox.release(type)
+                }
+            }
+        }
+    }
+
+    private data class NonBlittable(val text: String)
+
+    @Test
+    fun structs_owning_hstrings_transfer_a_fresh_string_on_each_read() {
+        if (!PlatformRuntime.isWindows) return
+        val adapter = object : NativeStructAdapter<NonBlittable> {
+            override val layout = NativeStructLayout.sequential(NativeScalarFieldSpec("text", NativeStructScalarKind.ADDRESS))
+            override fun read(source: RawAddress) = NonBlittable(NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)))
+            override fun write(value: NonBlittable, destination: RawAddress) =
+                PlatformAbi.writePointer(destination, NativeStringMarshaller.toOwnedAbi(value.text))
+            override fun disposeAbi(source: RawAddress) = NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(source))
+        }
+        try {
+            WinRTValueBoxingRegistration.registerStruct(NonBlittable::class, "Test.NonBlittable",
+                "struct(Test.NonBlittable;string)", adapter)
+            val value = NonBlittable("owned")
+            val iid = assertNotNull(ValueBoxingMetadata.referenceInterfaceIdForValue(value))
+            WinRTReferenceProjection.prepareStructArgument<NonBlittable>(iid).create(value).use { argument ->
+                assertNull(probeValueBox(argument.abi))
+                repeat(2) { assertEquals(value, WinRTReferenceProjection.fromAbi(argument.abi, iid)) }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
         }
     }
 

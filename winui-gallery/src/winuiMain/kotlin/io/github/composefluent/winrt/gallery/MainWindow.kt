@@ -1,9 +1,11 @@
 package io.github.composefluent.winrt.gallery
 
+import io.github.composefluent.winrt.runtime.WinUIXamlContentHost
 import io.github.composefluent.winrt.runtime.asWinRT
 
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
+import microsoft.ui.xaml.media.CompositionTarget
 import microsoft.ui.xaml.media.imaging.BitmapImage
 import microsoft.ui.xaml.input.KeyboardAccelerator
 import windows.foundation.Uri
@@ -21,6 +23,20 @@ internal class MainWindow : UserControl() {
     private val navigation: NavigationView get() = NavigationViewControl
     private val search: AutoSuggestBox get() = controlsSearchBox
     private val host: Frame get() = rootFrame
+    private val contentHost = WinUIXamlContentHost<UIElement>(
+        readContent = { host.content },
+        install = { host.content = it },
+        enqueue = { release -> host.galleryDispatcher.tryEnqueue { release() } },
+        rendering = CompositionTarget.rendering,
+        observeUnload = { element, signal ->
+            val root = element.asWinRT<FrameworkElement>()
+            if (!root.isLoaded) null else {
+                val event = root.unloaded
+                val token = event.addUnscoped { _, _ -> signal() }
+                AutoCloseable { event.remove(token) }
+            }
+        },
+    )
     private val history = mutableListOf<String>()
     private val focusTargets = mutableMapOf<String, String>()
     private val pageIds = GalleryCatalog.pages.mapTo(mutableSetOf()) { it.id }
@@ -39,6 +55,7 @@ internal class MainWindow : UserControl() {
         super.initializeComponent()
 // #if WINUI3
         GalleryWindows.track(checkNotNull(window))
+        checkNotNull(window).closed.add { _, _ -> contentHost.close() }
         title = checkNotNull(GalleryTitle)
 // #endif
         GalleryNavigationHost.navigate = ::navigate
@@ -100,9 +117,9 @@ internal class MainWindow : UserControl() {
         }
 // #if WINUI3
         titleBar.paneToggleRequested.add { _, _ -> navigation.isPaneOpen = !navigation.isPaneOpen }
-        titleBar.backRequested.add { _, _ -> if (history.isNotEmpty()) show(history.removeAt(history.lastIndex)) }
+        titleBar.backRequested.add { _, _ -> goBack() }
 // #else
-        UWPBackButton.click.add { _, _ -> if (history.isNotEmpty()) show(history.removeAt(history.lastIndex)) }
+        UWPBackButton.click.add { _, _ -> goBack() }
         UWPPaneToggleButton.click.add { _, _ -> navigation.isPaneOpen = !navigation.isPaneOpen }
 // #endif
         // The accelerator belongs to the page-wide Grid for key routing, but
@@ -110,12 +127,10 @@ internal class MainWindow : UserControl() {
         root.keyboardAcceleratorPlacementMode = microsoft.ui.xaml.input.KeyboardAcceleratorPlacementMode.Hidden
         root.keyboardAccelerators!!.add(KeyboardAccelerator().apply {
             key = VirtualKey.Left; modifiers = VirtualKeyModifiers.Menu
-            invoked.add { _, args -> if (history.isNotEmpty()) { show(history.removeAt(history.lastIndex)); args!!.handled = true } }
+            invoked.add { _, args -> if (goBack()) args!!.handled = true }
         })
         root.pointerPressed.add { _, args ->
-            if (args!!.getCurrentPoint(root)!!.properties?.isXButton1Pressed == true && history.isNotEmpty()) {
-                show(history.removeAt(history.lastIndex)); args.handled = true
-            }
+            if (args!!.getCurrentPoint(root)!!.properties?.isXButton1Pressed == true && goBack()) args.handled = true
         }
         search.textChanged.add { _, args ->
             if (args!!.reason != AutoSuggestionBoxTextChangeReason.UserInput) return@add
@@ -188,6 +203,7 @@ internal class MainWindow : UserControl() {
             UWPTitleBarBrand.opacity = if (args?.windowActivationState == windows.ui.core.CoreWindowActivationState.Deactivated) 0.6 else 1.0
         }
         window.closed.add { _, _ ->
+            contentHost.close()
             coreTitleBar.layoutMetricsChanged.remove(metricsToken)
             coreTitleBar.isVisibleChanged.remove(visibleToken)
         }
@@ -238,6 +254,7 @@ internal class MainWindow : UserControl() {
     }
 
     private fun updateJumpList() {
+        if (GalleryXamlValidation.frames != null) return
         tasks.launch {
             // Shell integration is best effort, as in WinUI Gallery's JumpListHelper.
             try { updateGalleryJumpList() }
@@ -284,23 +301,44 @@ internal class MainWindow : UserControl() {
             updateNavigationSelection(canonical)
             return
         }
-        val previous = current
         try {
             show(canonical)
-            if (GalleryCatalog.pages.any { it.id == canonical }) focusTargets[previous] = canonical
-            history += previous
-// #if WINUI3
-            titleBar.isBackButtonVisible = history.isNotEmpty()
-// #else
-            updateUWPTitleBarNavigation()
-// #endif
         } catch (error: Throwable) {
             println("Kotlin WinUI Gallery: navigation failed for $canonical\n${error.stackTraceToString()}")
-            current = previous
         }
     }
 
-    private fun show(route: String) {
+    private fun goBack(): Boolean {
+        val route = history.lastOrNull() ?: return false
+        show(route, back = true)
+        return true
+    }
+
+    private fun show(route: String, back: Boolean = false) {
+        val previous = contentHost.content
+        val content = try {
+            contentHost.replace { createContent(route) }
+        } finally {
+            // The setter can commit before a synchronous callback throws.
+            if (contentHost.content != null && contentHost.content !== previous) {
+                if (back) history.removeAt(history.lastIndex)
+                else if (previous != null) {
+                    if (GalleryCatalog.pages.any { it.id == route }) focusTargets[current] = route
+                    history += current
+                }
+                current = route
+            }
+        }
+// #if WINUI3
+        titleBar.isBackButtonVisible = history.isNotEmpty()
+// #else
+        updateUWPTitleBarNavigation()
+// #endif
+        updateNavigationSelection(route)
+        GalleryXamlValidation.frames?.displayed(route, content)
+    }
+
+    private fun createContent(route: String): UIElement {
         val content = when {
             route == "Home" -> io.github.composefluent.winrt.gallery.pages.HomePage()
             route == "All" -> index("All controls", GalleryCatalog.pages.sortedBy { it.title })
@@ -313,18 +351,7 @@ internal class MainWindow : UserControl() {
                 ?: error("Unknown Gallery route: $route")
         }
         (content as? io.github.composefluent.winrt.gallery.pages.ItemsPageBase)?.FocusItemId = focusTargets[route]
-        current = route
-// #if WINUI3
-        titleBar.isBackButtonVisible = history.isNotEmpty()
-// #else
-        updateUWPTitleBarNavigation()
-// #endif
-        // The projected Frame navigation overload requires a generated Page
-        // type and can leave the old Page visible when the parameter is a
-        // code-only UIElement.  Assigning the projected content directly keeps
-        // the same single host while making every sample route deterministic.
-        host.content = content
-        updateNavigationSelection(route)
+        return content
     }
 
     private fun index(title: String,pages: List<GalleryPageInfo>): UIElement = io.github.composefluent.winrt.gallery.pages.AllControlsPage(title,pages)

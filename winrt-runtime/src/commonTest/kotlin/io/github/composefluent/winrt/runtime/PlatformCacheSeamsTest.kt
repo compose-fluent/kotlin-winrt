@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -49,6 +51,24 @@ class PlatformCacheSeamsTest {
         assertEquals(holder, weakValues["key"])
         assertEquals("state", weakKeys.getOrPut(holder) { "state" })
         assertEquals("state", weakKeys[holder])
+    }
+
+    @Test
+    @OptIn(ExperimentalAtomicApi::class)
+    fun weak_publication_keeps_the_current_winner_until_it_is_removed() {
+        val values = WeakValueCache<Int, Holder>().also { it.enableGcReclamation() }
+        val hot = AtomicReference<WeakValueCacheReference<Int, Holder>?>(null)
+        val first = Holder("first")
+        val second = Holder("second")
+        assertNull(values.publishIfAbsent(1, first, hot))
+        assertSame(first, hot.load()?.get())
+        assertSame(first, values.publishIfAbsent(1, second, hot))
+        assertSame(first, values[1])
+        assertTrue(values.removeIfSame(1, first))
+        assertNull(values.publishIfAbsent(1, second, hot))
+        assertSame(second, hot.load()?.get())
+        assertTrue(!values.removeIfSame(1, first))
+        assertSame(second, values[1])
     }
 
     @Test

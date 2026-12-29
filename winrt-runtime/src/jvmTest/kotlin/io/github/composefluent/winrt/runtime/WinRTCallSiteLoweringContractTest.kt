@@ -101,6 +101,10 @@ private object Task3CallSiteLoweringFixture {
         TODO("Task 3 ordinary return fixture")
 
     @WinRTProjectionCallSite
+    fun writeInt(reference: ComObjectReference, slot: Int, value: Int): Unit =
+        TODO("Task 3 scalar setter fixture")
+
+    @WinRTProjectionCallSite
     fun receiveArray(reference: ComObjectReference, slot: Int): Array<Int> =
         TODO("Task 3 receive array fixture")
 }
@@ -417,10 +421,12 @@ class WinRTCallSiteLoweringContractTest {
 
         val bytecode = methodBody("DirectDelegateCallSiteTestKt", "passDirectDelegate(")
         assertTrue(bytecode.contains("MarshalDelegate"), bytecode)
+        assertTrue("releaseFallbackCallAbi-" in bytecode, bytecode)
+        val fallback = methodBody("MarshalDelegate", "releaseFallbackCallAbi-")
         // Follow the shared owned-pointer cleanup if it survives JVM inlining.
-        val release = if ("ComCoreKt.\"disposeComAbi-" in bytecode) {
+        val release = if ("ComCoreKt.\"disposeComAbi-" in fallback) {
             methodBody("ComCoreKt", "disposeComAbi-")
-        } else bytecode
+        } else fallback
         assertTrue(Regex("""iconst_2\s+\d+:\s+invokevirtual[^\n]*invokeUnknownRefCountMethod""")
             .containsMatchIn(release), release)
         assertFalse(bytecode.contains("WinRTDelegateArgumentMarshaler"), bytecode)
@@ -504,7 +510,7 @@ class WinRTCallSiteLoweringContractTest {
         // The pointer-specialized map now owns its platform lookup; the cache
         // passes the primitive key through even when the hot entry misses.
         assertFalse(get.contains("java/lang/Long.valueOf"), get)
-        assertTrue(get.contains("RcwIdentityMap.readValue:(J"), get)
+        assertTrue(get.lineSequence().any { "RcwIdentityMap." in it && ":(J" in it }, get)
     }
 
     @Test
@@ -620,17 +626,44 @@ class WinRTCallSiteLoweringContractTest {
 
         val nonNull = bytecode.methodBytecode("consumeInterface")
         assertTrue(nonNull.contains("Metadata.getTYPE_HANDLE"), nonNull)
-        assertTrue(nonNull.contains("WinRTManagedProjectionStateAccess.winRTManagedProjectionState"), nonNull)
-        assertFalse(nonNull.contains("WinRTManagedProjectionStateOwner"), nonNull)
-        assertTrue(nonNull.contains("WinRTManagedProjectionAbiSource.tryAcquireCallLease"), nonNull)
-        assertTrue(nonNull.contains("WinRTManagedProjectionAbiSource.\"tryBorrowAbi-"), nonNull)
-        assertTrue(nonNull.contains("ComWrappersSupport.tryAcquireCachedCCWCallLease"), nonNull)
-        assertTrue(nonNull.contains("PlatformManagedComReferenceCounter.load"), nonNull)
-        assertTrue(nonNull.contains("ManagedComHostState.completeBorrowedCallStateTransition"), nonNull)
+        assertTrue(nonNull.contains("WinRTProjectionInteropKt.beginNonOwnerManagedProjectionCall:"), nonNull)
+        assertTrue(nonNull.contains("WinRTProjectionInteropKt.tryBorrowManagedProjectionAbiCold:"), nonNull)
+        assertFalse(nonNull.contains("WinRTManagedProjectionStateAccess.winRTManagedProjectionState"), nonNull)
+        val interop = javap("io.github.composefluent.winrt.runtime.WinRTProjectionInteropKt")
+        val acquireCold = interop.methodBytecode("beginNonOwnerManagedProjectionCall(").substringBefore("\n  public static final ")
+        val borrowCold = interop.methodBytecode("tryBorrowManagedProjectionAbiCold(").substringBefore("\n  public static final ")
+        assertTrue(acquireCold.contains("WinRTManagedProjectionStateAccess.winRTManagedProjectionState"), acquireCold)
+        assertTrue(borrowCold.contains("WinRTManagedProjectionStateAccess.winRTManagedProjectionState"), borrowCold)
+        assertFalse(nonNull.contains("WinRTManagedProjectionStateOwner.winRTManagedProjectionState"), nonNull)
+        assertTrue(nonNull.contains("WinRTManagedProjectionLifetimeOwner.winRTReadManagedProjectionBinding:"), nonNull)
+        assertFalse(nonNull.contains("WinRTManagedProjectionState.\"tryBorrowAbi-"), nonNull)
+        assertTrue(borrowCold.contains("WinRTManagedProjectionState.\"tryBorrowAbi-"), borrowCold)
+        val state = javap(WinRTManagedProjectionState::class.java.name)
+        val acquire = state.methodBytecode("tryAcquireCallLease(")
+        val borrow = state.methodBytecode("tryBorrowAbi-")
+        assertTrue(acquire.contains("WinRTManagedProjectionAbiSource.tryAcquireCallLease"), acquire)
+        assertTrue(borrow.contains("WinRTManagedProjectionAbiSource.\"tryBorrowAbi-"), borrow)
+        assertTrue(acquire.contains("AtomicReferenceFieldUpdater.compareAndSet"), acquire)
+        assertTrue(borrow.contains("AtomicReferenceFieldUpdater.compareAndSet"), borrow)
+        assertFalse(state.contains("java/util/concurrent/atomic/AtomicReference;"), state)
+        assertEquals(2, nonNull.countOccurrences("ComCallLifetime_jvmKt.endProjectedInterfaceCallJvm:"), nonNull)
+        val cleanup = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
+            .methodBytecode("endProjectedInterfaceCallJvm(")
+        assertTrue(cleanup.contains("WinRTProjectionMarshaler.getManagedCallHost"), cleanup)
+        assertTrue(cleanup.contains("WinRTInspectableComObject.endStaticCallLease:"), cleanup)
+        assertTrue(cleanup.contains("endManagedProjectionCall:"), cleanup)
+        assertTrue(cleanup.contains("WinRTProjectionMarshaler.close"), cleanup)
+        assertTrue(cleanup.contains("endComCallJvm:"), cleanup)
+        assertFalse(nonNull.contains("PlatformManagedComReferenceCounter.load"), nonNull)
+        assertFalse(nonNull.contains("ManagedComHostState.completeBorrowedCallStateTransition"), nonNull)
+        val release = javap(WinRTInspectableComObject::class.java.name).methodBytecode("endStaticCallLease(")
+        assertTrue(release.contains("PlatformManagedComReferenceCounter.load"), release)
+        assertTrue(release.contains("ManagedComHostState.completeBorrowedCallStateTransition"), release)
+        assertFalse(release.contains("ManagedComHostState.endBorrowedCall"), release)
         assertFalse(nonNull.contains("ManagedComHostState.endBorrowedCall"), nonNull)
-        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nonNull)
+        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.beginComCall:"), nonNull)
         assertTrue(nonNull.contains("ComCallLifetime_jvmKt.endComCallJvm"), nonNull)
-        assertTrue(nonNull.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nonNull)
+        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.pointerForActiveComCall:"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.beginCall"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.endCall"), nonNull)
         assertFalse(nonNull.contains("ComPtr.\"getPointer-"), nonNull)
@@ -640,9 +673,9 @@ class WinRTCallSiteLoweringContractTest {
 
         val nullable = bytecode.methodBytecode("consumeNullableRuntimeClass")
         assertTrue(nullable.contains("Metadata.getTYPE_HANDLE"), nullable)
-        assertTrue(nullable.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nullable)
+        assertTrue(nullable.contains("ComCallLifetime_jvmKt.beginComCall:"), nullable)
         assertTrue(nullable.contains("ComCallLifetime_jvmKt.endComCallJvm"), nullable)
-        assertTrue(nullable.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nullable)
+        assertTrue(nullable.contains("ComCallLifetime_jvmKt.pointerForActiveComCall:"), nullable)
         assertFalse(nullable.contains("ComObjectReference.beginCall"), nullable)
         assertFalse(nullable.contains("ComObjectReference.endCall"), nullable)
         assertFalse(nullable.contains("ComPtr.\"getPointer-"), nullable)
@@ -658,7 +691,7 @@ class WinRTCallSiteLoweringContractTest {
         val nullableInterface = bytecode.methodBytecode("consumeNullableInterface")
         assertTrue(nullableInterface.contains("Metadata.getTYPE_HANDLE"), nullableInterface)
         assertTrue(nullableInterface.contains("ifnonnull") || nullableInterface.contains("ifnull"), nullableInterface)
-        assertEquals(1, nullableInterface.countOccurrences("kotlinWinRTAbiInvoke_"), nullableInterface)
+        assertEquals(1, nullableInterface.countOccurrences("winRTJvmInvokePtr"), nullableInterface)
         assertFalse(nullableInterface.contains("codec_toAbi_"), nullableInterface)
     }
 
@@ -679,12 +712,12 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(bytecode.contains("managed inspectable object input fixture"), bytecode)
 
         val consume = bytecode.methodBytecode("consume")
-        assertEquals(1, consume.countOccurrences("kotlinWinRTAbiInvoke_"), consume)
+        assertEquals(1, consume.countOccurrences("winRTJvmInvokePtr"), consume)
         val three = bytecode.methodBytecode("consumeThree")
         assertEquals(1, three.countOccurrences("kotlinWinRTAbiInvoke_"), three)
         assertEquals(3, three.countOccurrences("BorrowedObjectCodec.createMarshaler"), three)
 
-        val stateBorrow = consume.indexOf("WinRTManagedProjectionAbiSource.\"tryBorrowAbi-")
+        val stateBorrow = consume.indexOf("WinRTManagedProjectionLifetimeOwner.winRTReadManagedProjectionBinding:")
         val ownedFallback = consume.indexOf("BorrowedObjectCodec.createMarshaler")
         assertTrue(stateBorrow >= 0, consume)
         assertTrue(ownedFallback > stateBorrow, consume)
@@ -727,9 +760,14 @@ class WinRTCallSiteLoweringContractTest {
         assertEquals(1, method.countOccurrences("kotlinWinRTAbiInvoke_"), method)
         assertTrue(sharedAbiBytecode(method).contains("MethodHandle.invokeExact:(Ljava/lang/foreign/MemorySegment;JJJJ)I"))
         assertEquals(0, method.countOccurrences("MemorySegment.ofAddress:(J)"))
-        val cleanupLocals = method.readPointerFrameLocals().takeLast(4).distinct()
-        assertEquals(2, cleanupLocals.size)
-        assertTrue(cleanupLocals[0] > cleanupLocals[1], cleanupLocals.toString())
+        // The success path reads both fields in ABI order. Failure disposal reads
+        // the same scratch frames in reverse, independent of JVM local numbering.
+        val constructor = "WinRTComposableFactoryResult.\"<init>\""
+        val resultLocals = method.substringBefore(constructor).readPointerFrameLocals()
+        val cleanupLocals = method.substringAfter(constructor).readPointerFrameLocals()
+        assertEquals(2, resultLocals.size, method)
+        assertEquals(2, resultLocals.distinct().size, method)
+        assertEquals(resultLocals.asReversed(), cleanupLocals, method)
         assertTrue(
             Regex("""composableOutputs-[^(]+\([^)]*ComObjectReference, int, long\);""")
                 .containsMatchIn(bytecode),
@@ -743,8 +781,23 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(bytecode.contains("Task 3 receive array fixture"))
 
         val ordinaryReturn = bytecode.methodBytecode("ordinaryReturn")
-        assertTrue(ordinaryReturn.contains("acquireNativeScalarScratchFrame"))
-        assertTrue(ordinaryReturn.contains("readInt32"))
+        assertEquals(1, ordinaryReturn.countOccurrences("winRTJvmReadPacked32"), ordinaryReturn)
+        assertFalse(ordinaryReturn.contains("acquireNativeScalarScratchFrame"))
+        assertFalse(ordinaryReturn.contains("JvmNativeBridge.INSTANCE"))
+        assertFalse(ordinaryReturn.contains("beginComCall"))
+        assertFalse(ordinaryReturn.contains("endComCallJvm"))
+        val leases = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
+        leases.methodBytecode("checkedPacked32").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmPackedGetter", "throwCallFailure")
+        val write = bytecode.methodBytecode("writeInt")
+        assertEquals(1, write.countOccurrences("winRTJvmWriteI32"), write)
+        assertFalse(write.contains("beginComCall"))
+        leases.methodBytecode("checkedWriteI32").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmInvokeI32", "throwCallFailure")
+        leases.methodBytecode("checkedNoArgs").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmInvokeVoid", "throwCallFailure")
+        assertTrue(leases.methodBytecode("throwCallFailure").substringBefore("  private static final ")
+            .contains("ExceptionHelpers.throwExceptionForHR"))
 
         val receiveArray = bytecode.methodBytecode("receiveArray")
         assertTrue(receiveArray.countOccurrences("acquireNativeScalarScratchFrame") >= 2)
@@ -754,7 +807,7 @@ class WinRTCallSiteLoweringContractTest {
         assertEquals(1, receiveArray.countOccurrences("kotlinWinRTAbiInvoke_"), receiveArray)
         assertTrue(sharedAbiBytecode(receiveArray).contains("MethodHandle.invokeExact:(Ljava/lang/foreign/MemorySegment;JJJ)I"))
         assertEquals(0, receiveArray.countOccurrences("MemorySegment.ofAddress:(J)"))
-        receiveArray.assertOrderedAfter("throwHResultFailure", "aload_3", "aload         4", "decodeIntArray")
+        receiveArray.assertOrderedAfter("ExceptionHelpers.throwExceptionForHR", "aload_3", "aload         4", "decodeIntArray")
         assertTrue(receiveArray.indexOf("disposeIntArray") > receiveArray.indexOf("kotlinWinRTAbiInvoke_"))
     }
 
@@ -866,22 +919,28 @@ class WinRTCallSiteLoweringContractTest {
         val method = bytecode.substring(methodStart, methodEnd)
         val downcall = method.indexOf("kotlinWinRTAbiInvoke_")
         val firstFence = method.indexOf("java/lang/ref/Reference.reachabilityFence:(Ljava/lang/Object;)V")
-        val successBranch = method.indexOf("ifge", firstFence)
-        val failureTranslation = method.indexOf("HResultKt.\"throwHResultFailure")
+        val check = javap(ExceptionHelpers::class.java.name).methodBytecode("throwExceptionForHR(")
+        val failureTranslation = method.indexOf("ExceptionHelpers.throwExceptionForHR")
         assertTrue(downcall >= 0 && firstFence > downcall, method)
-        assertTrue(successBranch > firstFence, method)
-        assertTrue(failureTranslation > successBranch, method)
+        assertTrue(failureTranslation > firstFence, method)
+        check.assertOrderedAfter("ifge", "exceptionFor", "athrow")
         // CsWinRT 3 AddRefUnsafe/ReleaseUnsafe: both leases are released on normal
         // and exceptional exits. JVM keeps the transitions in small JIT helpers.
         assertEquals(1, method.countOccurrences("java/lang/ref/Reference.reachabilityFence:(Ljava/lang/Object;)V"))
-        assertEquals(2, method.countOccurrences("ComCallLifetime_jvmKt.beginComCallJvm"))
+        assertEquals(2, method.countOccurrences("ComCallLifetime_jvmKt.beginComCall:"))
         assertEquals(4, method.countOccurrences("ComCallLifetime_jvmKt.endComCallJvm"))
         assertTrue(method.indexOf("ComCallLifetime_jvmKt.endComCallJvm") > failureTranslation, method)
         assertFalse(method.contains("ComObjectReference.beginCall"), method)
         assertFalse(method.contains("ComObjectReference.endCall"), method)
         val leases = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
         assertTrue(leases.methodBytecode("beginComCallJvm").contains("RawComObjectReferenceSupport.compareAndSetLifetime"), leases)
-        val release = leases.methodBytecode("endComCallJvm")
+        // javap includes static top-level methods and their call sites. Count
+        // the receiver fences independently of the projected argument helper.
+        val release = leases.methodBytecode("endComCallJvm(").substringBefore("  public static final ")
+        val projected = leases.methodBytecode("endProjectedInterfaceCallJvm(").substringBefore("  public static final ")
+        assertEquals(2, projected.countOccurrences("reachabilityFence"), projected)
+        val compactRelease = javap(CompactCallOwner::class.java.name).methodBytecode("endCall(")
+        assertTrue(compactRelease.contains("reachabilityFence"), compactRelease)
         assertTrue(release.contains("RawComObjectReferenceSupport.decrementLifetime"), release)
         // The packed CsWinRT-style lease state is now an atomic field, not a
         // separately allocated AtomicInteger. Verify the helpers retain atomics.
@@ -902,7 +961,7 @@ class WinRTCallSiteLoweringContractTest {
     fun mixed_carriers_use_a_compiler_synthesized_static_exact_handle() {
         val bytecode = javap(Task2CallSiteLoweringFixture::class.java.name)
         val fieldOwner = sharedAbiBytecode(bytecode.methodBytecode("mixedCarriers"))
-        assertTrue(fieldOwner.contains("public static final java.lang.invoke.MethodHandle kotlinWinRTExactHResultHandle_int8_float32_float64"))
+        assertTrue(fieldOwner.contains("private static final java.lang.invoke.MethodHandle kotlinWinRTExactHResultHandle_int8_float32_float64"))
         assertFalse(bytecode.contains("hResult:(Ljava/lang/String;)"))
     }
 
@@ -931,7 +990,7 @@ class WinRTCallSiteLoweringContractTest {
 
     private fun sharedAbiBytecode(caller: String): String {
         val owner = requireNotNull(Regex(
-            "Method (io/github/composefluent/winrt/generated/abi/[^. ]+)\\.\"?kotlinWinRTAbiInvoke_"
+            "Method (io/github/composefluent/winrt/generated/abi/[^. ]+)\\.\"?(?:access[$])?kotlinWinRTAbiInvoke_"
         ).find(caller)) { caller }.groupValues[1]
         return javap(owner.replace('/', '.'))
     }

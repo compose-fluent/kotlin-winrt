@@ -2,11 +2,111 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
+@PublishedApi
+@OptIn(InternalWinRTApi::class)
+internal inline fun borrowOwnedInspectable(value: WinRTManagedProjectionLifetimeOwner): RawAddress {
+    val slot = value.winRTReadManagedProjectionBinding()
+    if (slot is CompactCallOwner) return slot.borrowInspectable()
+    return borrowOtherInspectable(value, slot)
+}
+
+@PublishedApi
+@NoNativeInline
+internal fun borrowOtherInspectable(value: WinRTManagedProjectionLifetimeOwner, slot: Any?): RawAddress {
+    if (value is IWinRTObject || value is WinRTComposableObject || value is WinRTProjectedDelegate) return RawAddress.Null
+    return when (slot) {
+        is ComWrappersSupport.CachedCcwHosts -> slot.borrowInspectable()
+        is WinRTManagedProjectionState -> slot.tryBorrowInspectableAbi()
+        else -> RawAddress.Null
+    }
+}
+
+@InternalWinRTApi
 interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
 
+@PublishedApi
+internal fun beginProjectedObjectInput(value: Any?): Any? {
+    if (value == null) return null
+    borrowDefaultPointerForMarshaling(value, null)?.let { return it }
+    val reference = (value as IWinRTObject).nativeObject
+    reference.beginCall()
+    return reference
+}
+
+@PublishedApi
+internal fun projectedObjectInputPointer(owner: Any?): RawAddress = when (owner) {
+    is WinRTObjectBase<*> -> RawAddress(owner.embeddedPointerBits)
+    is ComObjectReference -> owner.pointerForActiveCall().asRawAddress()
+    else -> RawAddress.Null
+}
+
+@PublishedApi
+internal fun endProjectedObjectInput(owner: Any?) {
+    if (owner is ComObjectReference) owner.endCall() else endInspectableInput(owner)
+}
+
+// A typed input can reuse the default vtable only when no explicit cache
+// entry overrides it. Managed, composable and secondary views use normal lookup.
+@PublishedApi
+internal fun borrowDefaultPointerForMarshaling(value: Any?, type: WinRTTypeHandle?): Any? {
+    if (value !is WinRTObjectBase<*> || value.embeddedPointerBits == 0L ||
+        value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
+        value is WinRTComposableObject || !value.hasUnwrappableNativeObject
+    ) return null
+    if (type != null && (value.primaryTypeHandle?.interfaceId != type.interfaceId ||
+            value.cachedInterfaceForMarshaling(type) != null)) return null
+    value.beginFusedEmbeddedCall()
+    return value
+}
+
+// Keep the exact leased reference across reentrant close, owner promotion or wrapper mutation.
+// Only generated native inputs promise an inspectable ABI and a stable native identity.
+@PublishedApi
+@NoNativeInline
+internal fun tryBeginInspectableInput(value: Any?): Any? {
+    if (value is WinRTProjectedDelegate && value !is IWinRTObject) {
+        return ProjectedDelegateCcwCache.acquireCallReference(value)
+    }
+    if (value !is WinRTObjectBase<*> || value !is WinRTNativeProjectionInput ||
+        value is WinRTManagedProjectionStateOwner || value is WinRTComposableObject ||
+        value is WinRTProjectedDelegate || !value.hasUnwrappableNativeObject
+    ) return null
+    if (value.embeddedPointerBits != 0L) {
+        value.beginFusedEmbeddedCall()
+        return value
+    }
+    val reference = value.nativeObject as? InspectableReference ?: return null
+    if (!reference.hasEmbeddedOwner) return null
+    reference.beginEmbeddedCall()
+    return reference
+}
+
+@PublishedApi
+@NoNativeInline
+internal fun inspectableInputPointer(reference: Any?): RawAddress = when (reference) {
+    is WinRTObjectBase<*> -> RawAddress(reference.embeddedPointerBits)
+    is WinRTInspectableComObject -> reference.initialInspectableReference()
+    is ComObjectReference -> reference.embeddedCallPointer.asRawAddress()
+    else -> RawAddress.Null
+}
+
+@PublishedApi
+@NoNativeInline
+internal fun endInspectableInput(reference: Any?) {
+    if (reference == null) return
+    try {
+        if (reference is WinRTObjectBase<*>) reference.endFusedEmbeddedCall()
+        else if (reference is WinRTInspectableComObject) reference.releaseCallReference()
+        else (reference as ComObjectReference).endEmbeddedCall()
+    } finally {
+        winRTKeepAlive(reference)
+    }
+}
+
 /** The generated synchronous System.Object call owns this QI reference until its finally block. */
+@InternalWinRTApi
 fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
     if (value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
         value is WinRTComposableObject || value is WinRTProjectedDelegate || value is ComObjectReference ||
@@ -15,6 +115,7 @@ fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
     return value.nativeObject.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
 }
 
+@InternalWinRTApi
 fun releaseWinRTNativeInspectableInput(pointer: RawAddress, value: Any?) {
     try {
         disposeComAbi(pointer)
@@ -23,6 +124,7 @@ fun releaseWinRTNativeInspectableInput(pointer: RawAddress, value: Any?) {
     }
 }
 
+@InternalWinRTApi
 class WinRTObjectMarshaler internal constructor(
     val abi: RawAddress,
     private val owner: AutoCloseable?,
@@ -32,11 +134,13 @@ class WinRTObjectMarshaler internal constructor(
     // Keep the callback constructor available to existing compiled callers.
     internal constructor(abi: RawAddress, cleanup: () -> Unit = {}) : this(abi, AutoCloseable(cleanup))
 
+    @NoNativeInline
     override fun close() {
         owner?.close()
     }
 }
 
+@InternalWinRTApi
 object WinRTObjectMarshaller {
     fun createMarshaler(
         value: Any?,
@@ -44,40 +148,73 @@ object WinRTObjectMarshaller {
     ): WinRTObjectMarshaler = createMarshaler(value, declaredReferenceArrayElementType, scopedCall = false)
 
     /**
-     * Generated synchronous input only: the caller must close exactly once in its finally block.
-     * Like CsWinRT WindowsRuntimeObjectReferenceValue, an eligible RCW or managed delegate
-     * owns only a temporary COM reference, with no per-call Cleaner. Public createMarshaler
-     * keeps abandonment recovery.
+     * For generated synchronous calls only. The caller must close the result exactly once
+     * in a finally block. Explicit [ComObjectReference] inputs, eligible RCWs and managed
+     * delegates may hold temporary COM references without a per-call Cleaner.
+     * Use [createMarshaler] when the result can outlive the call or be abandoned.
      */
+    @NoNativeInline
     fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
-        createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
+        tryBorrowInput(value) ?: createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
 
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun createMarshaler(
+    private fun tryBorrowInput(value: Any?): WinRTObjectMarshaler? {
+        val reference = tryBeginInspectableInput(value) ?: return null
+        return try {
+            WinRTObjectMarshaler(inspectableInputPointer(reference)) { endInspectableInput(reference) }
+        } catch (failure: Throwable) {
+            endInspectableInput(reference)
+            throw failure
+        }
+    }
+
+    // Arrange cleanup of the owner before using the address. A cache hit is already a lease.
+    internal inline fun <R> handOffCallInput(value: Any, accept: (RawAddress, AutoCloseable) -> R): R {
+        val cached = tryAcquireManagedInspectableLease(value)
+        if (cached != null) return accept(cached.abi, cached)
+        val input = tryBorrowInput(value) ?: createUncachedMarshaler(value, null, scopedCall = false)
+        return accept(input.abi, input)
+    }
+
+    private fun createMarshaler(
         value: Any?,
+        declaredReferenceArrayElementType: KClass<*>?,
+        scopedCall: Boolean,
+    ): WinRTObjectMarshaler {
+        if (value == null) return WinRTObjectMarshaler(PlatformAbi.nullPointer)
+        val cached = tryAcquireManagedInspectableLease(value)
+        if (cached != null) return WinRTObjectMarshaler(cached.abi, cached)
+        return createUncachedMarshaler(value, declaredReferenceArrayElementType, scopedCall)
+    }
+
+    private fun createUncachedMarshaler(
+        value: Any,
         declaredReferenceArrayElementType: KClass<*>?,
         scopedCall: Boolean,
     ): WinRTObjectMarshaler =
         when (value) {
-            null -> WinRTObjectMarshaler(PlatformAbi.nullPointer)
             is WinRTProjectedDelegate -> if (value is IWinRTObject) {
-                WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let(::createInspectableMarshaler)
+                WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { createInspectableMarshaler(it) }
                     ?: createMarshalerCore(value, declaredReferenceArrayElementType, scopedCall)
             } else {
                 if (scopedCall) createDelegateInputMarshaler(value) else createDelegateMarshaler(value)
             }
             else -> tryCreateUnwrappedInspectableMarshaler(value, scopedCall)
-                ?: createManagedInspectableLeaseMarshaler(value)
                 ?: createMarshalerCore(value, declaredReferenceArrayElementType, scopedCall)
         }
 
     /** Uses the existing projected-object unwrap rules without creating temporary RCW wrappers. */
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun tryCreateUnwrappedInspectableMarshaler(value: Any, scopedCall: Boolean): WinRTObjectMarshaler? {
+    private fun tryCreateUnwrappedInspectableMarshaler(value: Any, scopedCall: Boolean): WinRTObjectMarshaler? {
         val reference = WinRTBorrowedReferenceSupport.tryGetReference(
             value = value,
             interfaceType = null,
         ) ?: return null
+        // Projected delegates have already selected their own marshaling path.
+        if (scopedCall && value is ComObjectReference) {
+            val copy = value.copyScopedInspectableInput()
+            return ComWrappersSupport.withProjectionFailureCleanup(owner = copy) {
+                WinRTObjectMarshaler(copy.pointerForCurrentContext().asRawAddress(), owner = copy)
+            }
+        }
         if (value is ComObjectReference || value is WinRTComposableObject) return createInspectableMarshaler(reference)
         if (scopedCall) {
             val pointer = reference.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
@@ -118,14 +255,11 @@ object WinRTObjectMarshaller {
      * object already owns a weak-cache CCW, its inspectable interface is stable for the duration
      * of the call and the cache can provide the same borrowed lease used by compiler-lowered
      * projected calls. Keep this probe limited to non-projected values; projected wrappers and
-     * delegates retain their existing unwrapping and identity rules above.
+     * delegates retain their existing unwrapping and identity rules.
      */
-    private fun createManagedInspectableLeaseMarshaler(value: Any): WinRTObjectMarshaler? {
-        if (value is IWinRTObject) return null
-        val lease = ComWrappersSupport.tryAcquireCachedCCWCallLease(value, IID.IInspectable)
-            ?: return null
-        return WinRTObjectMarshaler(lease.abi, lease)
-    }
+    private fun tryAcquireManagedInspectableLease(value: Any): WinRTProjectionMarshaler? =
+        if (value is IWinRTObject || value is ComObjectReference || value is WinRTProjectedDelegate) null
+        else ComWrappersSupport.tryAcquireCachedCCWCallLease(value, IID.IInspectable)
 
     private fun createMarshalerCore(
         value: Any,
@@ -359,19 +493,18 @@ internal object ProjectedDelegateCcwCache {
     private fun getOrCreate(value: WinRTProjectedDelegate): WinRTDelegateHandle {
         if (value !is WinRTManagedDelegateStorage) return handles.getOrPut(value) { createHandle(value) }
         val currentGeneration = generation
-        if (value.delegateCacheGeneration === currentGeneration) {
-            (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return it }
-        }
+        cachedHandle(value, currentGeneration)?.let { return it }
         return withObjectReferenceLock(value) {
-            if (value.delegateCacheGeneration === currentGeneration) {
-                (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return@withObjectReferenceLock it }
-            }
-            createHandle(value).also {
+            cachedHandle(value, currentGeneration) ?: createHandle(value, currentGeneration).also {
                 value.cachedDelegateCcw = it
-                value.delegateCacheGeneration = currentGeneration
             }
         }
     }
+
+    private fun cachedHandle(
+        value: WinRTManagedDelegateStorage,
+        current: Any,
+    ): WinRTDelegateHandle? = (value.cachedDelegateCcw as? WinRTDelegateHandle)?.takeIf { it.isCachedIn(current) }
 
     internal fun remove(value: WinRTProjectedDelegate, handle: WinRTDelegateHandle) {
         if (value is WinRTManagedDelegateStorage) {
@@ -381,10 +514,13 @@ internal object ProjectedDelegateCcwCache {
         }
     }
 
-    private fun createHandle(value: WinRTProjectedDelegate): WinRTDelegateHandle {
+    private fun createHandle(
+        value: WinRTProjectedDelegate,
+        current: Any? = null,
+    ): WinRTDelegateHandle {
         val handle = value.createWinRTDelegateHandle()
         try {
-            handle.registerCacheCleanup(value)
+            handle.registerCacheCleanup(value, current)
             return handle
         } catch (failure: Throwable) {
             handle.close()
@@ -398,5 +534,6 @@ internal object ProjectedDelegateCcwCache {
     }
 }
 
+@InternalWinRTApi
 fun winRTObjectMarshaler(value: Any?): WinRTObjectMarshaler =
     WinRTObjectMarshaller.createMarshaler(value)

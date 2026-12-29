@@ -139,7 +139,7 @@ private object JvmWindowsWait {
     )
 
     fun createAutoResetEvent(): MemorySegment {
-        val value = createEventW.invokeWithArguments(
+        val value = createEventW.invokeExact(
             MemorySegment.NULL,
             0,
             0,
@@ -150,28 +150,28 @@ private object JvmWindowsWait {
     }
 
     fun setEvent(value: MemorySegment) {
-        check((setEvent.invokeWithArguments(value) as Int) != 0) { "SetEvent failed." }
+        check((setEvent.invokeExact(value) as Int) != 0) { "SetEvent failed." }
     }
 
     fun resetEvent(value: MemorySegment) {
-        check((resetEvent.invokeWithArguments(value) as Int) != 0) { "ResetEvent failed." }
+        check((resetEvent.invokeExact(value) as Int) != 0) { "ResetEvent failed." }
     }
 
     fun waitForSingleObject(value: MemorySegment) {
-        check((waitForSingleObject.invokeWithArguments(value, infinite) as Int) == waitObject0) {
+        check((waitForSingleObject.invokeExact(value, infinite) as Int) == waitObject0) {
             "WaitForSingleObject failed."
         }
     }
 
     fun isSignaled(value: MemorySegment, timeoutMillis: Int): Boolean =
-        when (val result = waitForSingleObject.invokeWithArguments(value, timeoutMillis) as Int) {
+        when (val result = waitForSingleObject.invokeExact(value, timeoutMillis) as Int) {
             waitObject0 -> true
             waitTimeout -> false
             else -> error("WaitForSingleObject failed with result 0x${result.toUInt().toString(16)}.")
         }
 
     fun waitWithComDispatch(handles: MemorySegment, signaledIndex: MemorySegment) {
-        val result = coWaitForMultipleHandles.invokeWithArguments(
+        val result = coWaitForMultipleHandles.invokeExact(
             nonAgileWorkerWaitFlags,
             infinite,
             1,
@@ -187,7 +187,7 @@ private object JvmWindowsWait {
     }
 
     fun closeHandle(value: MemorySegment) {
-        check((closeHandle.invokeWithArguments(value) as Int) != 0) { "CloseHandle failed." }
+        check((closeHandle.invokeExact(value) as Int) != 0) { "CloseHandle failed." }
     }
 
     private fun downcall(lookup: SymbolLookup, name: String, descriptor: FunctionDescriptor): MethodHandle =

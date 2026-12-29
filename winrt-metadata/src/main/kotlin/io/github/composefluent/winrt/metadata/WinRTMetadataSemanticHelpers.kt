@@ -557,7 +557,7 @@ data class WinRTMetadataParityAuditEntry(
     val closed: Boolean,
 )
 
-class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
+class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
     private val normalizedModel = model.normalized()
     private val typesByQualifiedName = buildTypesByQualifiedName(normalizedModel)
     private val closureResolver = normalizedModel.closureResolver()
@@ -1043,12 +1043,36 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
         val closure = closureResolver.resolveRuntimeClass(type)
         val defaultInterface = closure.fastAbiInterfaces.firstOrNull { it.isDefault }
         val otherInterfaces = closure.fastAbiInterfaces.filterNot { it.isDefault }
+        var start = WinRTVtableLayout.FIRST_METHOD_SLOT
+        val properties = mutableListOf<WinRTFastAbiPropertySlot>()
+        val interfaces = closure.fastAbiInterfaces.mapIndexed { index, owner ->
+            val declaration = owner.definitionType
+            val layout = declaration?.let(::WinRTVtableLayout)
+            for (property in declaration?.properties.orEmpty()) {
+                properties += WinRTFastAbiPropertySlot(
+                    propertyName = property.name,
+                    getterMethodName = property.getterMethodName,
+                    setterMethodName = property.setterMethodName,
+                    vtableStartIndex = start,
+                    getterVtableIndex = layout?.accessorIndex(property.getterMethodName, property.getterMethodRowId)?.plus(start),
+                    setterVtableIndex = layout?.accessorIndex(property.setterMethodName, property.setterMethodRowId)?.plus(start),
+                )
+            }
+            WinRTFastAbiInterfaceSlot(
+                interfaceName = owner.interfaceName,
+                interfaceType = owner.interfaceType,
+                isDefault = owner.isDefault,
+                vtableStartIndex = start,
+                methodCount = layout?.methodCount ?: 0,
+                hierarchyOffsetAfterDefault = if (index == 0) closure.classHierarchyIndex else 0,
+            ).also { start = it.nextVtableStartIndex }
+        }
         return WinRTFastAbiClassDescriptor(
             classType = type,
             defaultInterface = defaultInterface,
             otherInterfaces = otherInterfaces,
-            interfaceSlots = fastAbiInterfaceSlots(closure),
-            propertySlots = fastAbiPropertySlots(closure),
+            interfaceSlots = interfaces,
+            propertySlots = properties,
         )
     }
 
@@ -1129,8 +1153,8 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
 
     fun genericTypeInstantiationInventory(context: WinRTMetadataProjectionContext): WinRTGenericTypeInstantiationInventory {
         val collector = GenericTypeInstantiationCollector()
-        normalizedModel.namespaces.flatMap(WinRTNamespace::types).forEach { type ->
-            collector.addGenericTypeReferencesInType(type)
+        normalizedModel.namespaces.forEach { namespace ->
+            namespace.types.forEach(collector::addGenericTypeReferencesInType)
         }
         return collector.toInventory(context)
     }
@@ -1169,24 +1193,17 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
     fun genericInstantiationWorklist(
         context: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
     ): WinRTGenericInstantiationWorklistDescriptor {
-        val discovered = linkedMapOf<String, WinRTGenericTypeInstantiationDescriptor>()
-        fun enqueue(instantiations: List<WinRTGenericTypeInstantiationDescriptor>) {
-            instantiations.forEach { instantiation ->
-                discovered.putIfAbsent(
-                    instantiation.instantiationClassName,
-                    instantiation.copy(
-                        implementsCcwInterface = instantiation.definitionType
-                            ?.let { definition -> doesAbiInterfaceImplementCcwInterface(definition, context) }
-                            ?: false,
-                    ),
-                )
-            }
+        // Inventory entries already carry this context's CCW decision. Keep first discovery
+        // order for traversal, with constant-time access as new dependencies are appended.
+        val names = hashSetOf<String>()
+        val pending = arrayListOf<WinRTGenericTypeInstantiationDescriptor>()
+        fun enqueue(inventory: WinRTGenericTypeInstantiationInventory) {
+            inventory.genericTypeInstantiations.filterTo(pending) { names.add(it.instantiationClassName) }
         }
-
-        enqueue(genericTypeInstantiationInventory(context).genericTypeInstantiations)
+        enqueue(genericTypeInstantiationInventory(context))
         var index = 0
-        while (index < discovered.size) {
-            val instantiation = discovered.values.elementAt(index++)
+        while (index < pending.size) {
+            val instantiation = pending[index++]
             val definition = instantiation.definitionType
             val currentNamespace = definition?.namespace
                 ?: instantiation.type.qualifiedName?.substringBeforeLast('.', "").orEmpty()
@@ -1234,21 +1251,12 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
                     definition?.namespace.orEmpty(),
                 )
             }
-            enqueue(dependencyCollector.toInventory(context).genericTypeInstantiations)
+            enqueue(dependencyCollector.toInventory(context))
         }
 
-        return WinRTGenericInstantiationWorklistDescriptor(
-            pending = discovered.values.sortedBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName),
-        )
+        pending.sortBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName)
+        return WinRTGenericInstantiationWorklistDescriptor(pending)
     }
-
-    private fun WinRTPropertyDefinition.getterMethod(methods: List<WinRTMethodDefinition>): WinRTMethodDefinition? =
-        getterMethodRowId?.let { rowId -> methods.firstOrNull { it.methodRowId == rowId } }
-            ?: getterMethodName?.let { name -> methods.firstOrNull { it.name == name } }
-
-    private fun WinRTPropertyDefinition.setterMethod(methods: List<WinRTMethodDefinition>): WinRTMethodDefinition? =
-        setterMethodRowId?.let { rowId -> methods.firstOrNull { it.methodRowId == rowId } }
-            ?: setterMethodName?.let { name -> methods.firstOrNull { it.name == name } }
 
     fun projectedMethodSignature(method: WinRTMethodDefinition): WinRTProjectedMethodSignatureDescriptor =
         WinRTProjectedMethodSignatureDescriptor(
@@ -1598,27 +1606,11 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
         )
     }
 
-    fun methodVtableDescriptors(type: WinRTTypeDefinition): List<WinRTMethodVtableDescriptor> {
-        val normalized = type.normalized()
-        return normalized.methods.map { method -> methodVtableDescriptor(normalized, method) }
-    }
+    fun methodVtableDescriptors(type: WinRTTypeDefinition): List<WinRTMethodVtableDescriptor> =
+        WinRTVtableLayout(type).descriptors()
 
-    fun methodVtableDescriptor(type: WinRTTypeDefinition, method: WinRTMethodDefinition): WinRTMethodVtableDescriptor {
-        val normalizedType = type.normalized()
-        val methodOrder = methodOrderByName(normalizedType)
-        val abiOrder = abiMemberOrderByRowId(normalizedType)
-        val vmethodIndex = method.methodRowId?.let(abiOrder::get)
-            ?: methodOrder[method.name]
-            ?: normalizedType.methods.indexOfFirst { it.signatureKey() == method.signatureKey() }.coerceAtLeast(0)
-        return WinRTMethodVtableDescriptor(
-            ownerTypeName = normalizedType.qualifiedName,
-            methodName = method.name,
-            methodRowId = method.methodRowId,
-            vmethodIndex = vmethodIndex,
-            vmethodName = "${method.name}_$vmethodIndex",
-            slotIndex = INSPECTABLE_METHOD_COUNT + vmethodIndex,
-        )
-    }
+    fun methodVtableDescriptor(type: WinRTTypeDefinition, method: WinRTMethodDefinition): WinRTMethodVtableDescriptor =
+        WinRTVtableLayout(type).descriptor(method)
 
     fun signatureWriterDescriptor(method: WinRTMethodDefinition): WinRTSignatureWriterDescriptor {
         val signature = methodSignature(method)
@@ -1762,13 +1754,15 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
     fun vtableWriterDescriptor(
         type: WinRTTypeDefinition,
         context: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
-    ): WinRTVtableWriterDescriptor =
-        WinRTVtableWriterDescriptor(
+    ): WinRTVtableWriterDescriptor {
+        val layout = WinRTVtableLayout(type)
+        return WinRTVtableWriterDescriptor(
             typeName = type.qualifiedName,
-            methods = methodVtableDescriptors(type),
-            delegateCacheNames = type.methods.map { method -> "_${methodVtableDescriptor(type, method).vmethodName}" },
+            methods = layout.descriptors(),
+            delegateCacheNames = type.methods.map { method -> "_${layout.vmethodName(method)}" },
             usesFunctionPointers = context.target != WinRTMetadataTarget.NetStandard20 && type.genericParameterCount == 0,
         )
+    }
 
     fun typeDeclarationDescriptor(
         type: WinRTTypeDefinition,
@@ -1894,26 +1888,9 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
         )
     }
 
-    private fun collectRequiredInterfaceClosure(type: WinRTTypeDefinition): List<String> {
-        val required = linkedSetOf<String>()
-        fun visit(interfaceRef: WinRTTypeRef, currentNamespace: String) {
-            val resolved = resolveTypeReference(interfaceRef, currentNamespace, typesByQualifiedName)
-            if (!required.add(resolved.displayName)) {
-                return
-            }
-            val definition = resolved.definitionQualifiedName?.let(typesByQualifiedName::get) ?: return
-            val genericArguments = resolved.type.typeArguments
-            definition.implementedInterfaces.forEach { implemented ->
-                visit(
-                    implemented.interfaceType.substituteTypeParameters(genericArguments).normalized(),
-                    definition.namespace,
-                )
-            }
-        }
-        type.implementedInterfaces.forEach { implemented ->
-            visit(implemented.interfaceType, type.namespace)
-        }
-        return required.sorted()
+    private fun collectRequiredInterfaceClosure(type: WinRTTypeDefinition): List<String> = buildList {
+        type.visitImplementedInterfaces(typesByQualifiedName) { base, _ -> add(base.displayName) }
+        sort()
     }
 
     private fun requiredMappedHelperPlan(interfaceName: String): WinRTRequiredMappedHelperPlanDescriptor? {
@@ -2137,94 +2114,6 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
             )
     }
 
-    private fun fastAbiInterfaceSlots(closure: WinRTRuntimeClassClosureDescriptor): List<WinRTFastAbiInterfaceSlot> {
-        var vtableStartIndex = 6
-        return closure.fastAbiInterfaces.mapIndexed { index, interfaceDescriptor ->
-            // MethodDef rows include property/event accessors in WinMD. The normalized model also
-            // exposes those accessors through properties/events and may omit them from `methods`,
-            // so count the merged ABI method order rather than only ordinary methods.
-            val methodCount = interfaceDescriptor.definitionType?.let(::methodOrderByName)?.size ?: 0
-            val slot = WinRTFastAbiInterfaceSlot(
-                interfaceName = interfaceDescriptor.interfaceName,
-                interfaceType = interfaceDescriptor.interfaceType,
-                isDefault = interfaceDescriptor.isDefault,
-                vtableStartIndex = vtableStartIndex,
-                methodCount = methodCount,
-                hierarchyOffsetAfterDefault = if (index == 0) closure.classHierarchyIndex else 0,
-            )
-            vtableStartIndex = slot.nextVtableStartIndex
-            slot
-        }
-    }
-
-    private fun fastAbiPropertySlots(closure: WinRTRuntimeClassClosureDescriptor): List<WinRTFastAbiPropertySlot> {
-        val slots = mutableListOf<WinRTFastAbiPropertySlot>()
-        fastAbiInterfaceSlots(closure).forEach { interfaceSlot ->
-            val interfaceDescriptor = closure.fastAbiInterfaces.first { it.interfaceName == interfaceSlot.interfaceName }
-            val interfaceType = interfaceDescriptor.definitionType
-            val methodOrder = interfaceType?.let(::methodOrderByName).orEmpty()
-            interfaceType?.properties.orEmpty().forEach { property ->
-                val getterOffset = property.getterMethodName?.let { methodOrder[it] }
-                val setterOffset = property.setterMethodName?.let { methodOrder[it] }
-                slots += WinRTFastAbiPropertySlot(
-                    propertyName = property.name,
-                    getterMethodName = property.getterMethodName,
-                    setterMethodName = property.setterMethodName,
-                    vtableStartIndex = interfaceSlot.vtableStartIndex,
-                    getterVtableIndex = getterOffset?.let { interfaceSlot.vtableStartIndex + it },
-                    setterVtableIndex = setterOffset?.let { interfaceSlot.vtableStartIndex + it },
-                )
-            }
-        }
-        return slots
-    }
-
-    private fun methodOrderByName(type: WinRTTypeDefinition): Map<String, Int> =
-        type.normalized().let { normalized ->
-            val members = buildList<Pair<String, Int?>> {
-                normalized.properties.forEach { property ->
-                    property.getterMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, property.getterMethodRowId)) }
-                    property.setterMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, property.setterMethodRowId)) }
-                }
-                normalized.events.forEach { event ->
-                    event.addMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, event.addMethodRowId)) }
-                    event.removeMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, event.removeMethodRowId)) }
-                }
-                normalized.methods.forEach { method ->
-                    add(method.name to method.methodRowId)
-                }
-            }
-            val rowIndex = members.mapNotNull { it.second }.distinct().sorted().mapIndexed { index, rowId -> rowId to index }.toMap()
-            var fallbackIndex = rowIndex.size
-            buildMap {
-                members.forEach { (name, rowId) ->
-                    if (!containsKey(name)) {
-                        put(name, rowId?.let(rowIndex::get) ?: fallbackIndex++)
-                    }
-                }
-            }
-        }
-
-    private fun abiMemberOrderByRowId(type: WinRTTypeDefinition): Map<Int, Int> {
-        val members = buildList {
-            type.properties.forEach { property ->
-                property.getterMethodName?.let { type.effectiveAccessorRowId(it, property.getterMethodRowId) }?.let(::add)
-                property.setterMethodName?.let { type.effectiveAccessorRowId(it, property.setterMethodRowId) }?.let(::add)
-            }
-            type.events.forEach { event ->
-                event.addMethodName?.let { type.effectiveAccessorRowId(it, event.addMethodRowId) }?.let(::add)
-                event.removeMethodName?.let { type.effectiveAccessorRowId(it, event.removeMethodRowId) }?.let(::add)
-            }
-            type.methods.forEach { method ->
-                method.methodRowId?.let(::add)
-            }
-        }.distinct().sorted()
-        return members.mapIndexed { index, rowId -> rowId to index }.toMap()
-    }
-
-    private fun WinRTTypeDefinition.effectiveAccessorRowId(accessorName: String, declaredRowId: Int?): Int? =
-        methods.firstOrNull { it.name == accessorName }?.methodRowId ?: declaredRowId
-
     private fun WinRTTypeRef.containsGenericTypeParameter(): Boolean {
         val normalized = normalized()
         return normalized.kind == WinRTTypeRefKind.GenericTypeParameter ||
@@ -2391,11 +2280,12 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
 
     private inner class GenericTypeInstantiationCollector {
         private val typeInstantiations = linkedMapOf<String, WinRTGenericTypeInstantiationDescriptor>()
+        private val visitedStructs = hashSetOf<String>()
 
         fun addGenericTypeReferencesInType(type: WinRTTypeDefinition) {
             when (type.kind) {
                 WinRTTypeKind.Delegate -> getDelegateInvoke(type)?.let { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
-                WinRTTypeKind.Interface -> addGenericTypeReferencesInInterfaceType(type)
+                WinRTTypeKind.Interface -> addMemberReferences(type)
                 WinRTTypeKind.RuntimeClass -> addGenericTypeReferencesInRuntimeClass(type)
                 else -> Unit
             }
@@ -2414,8 +2304,8 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
                     .sortedBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName),
             )
 
-        private fun addGenericTypeReferencesInInterfaceType(type: WinRTTypeDefinition) {
-            type.methods.filterNot(::isSpecial).forEach { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
+        private fun addMemberReferences(type: WinRTTypeDefinition) {
+            type.methods.forEach { method -> if (!isSpecial(method)) addGenericTypeReferencesInMethod(method, type.namespace) }
             type.properties.forEach { property -> addGenericTypeReference(property.type, type.namespace) }
             type.events.forEach { event -> addGenericTypeReference(event.delegateType, type.namespace) }
             type.implementedInterfaces.forEach { implemented ->
@@ -2424,17 +2314,12 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
         }
 
         private fun addGenericTypeReferencesInRuntimeClass(type: WinRTTypeDefinition) {
-            type.methods.filterNot(::isSpecial).forEach { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
-            type.properties.forEach { property -> addGenericTypeReference(property.type, type.namespace) }
-            type.events.forEach { event -> addGenericTypeReference(event.delegateType, type.namespace) }
-            type.implementedInterfaces.forEach { implemented ->
-                addGenericTypeReference(implemented.interfaceType, type.namespace)
-            }
+            addMemberReferences(type)
             type.activation.factories.forEach { factory ->
-                typesByQualifiedName[factory.interfaceName]?.let(::addGenericTypeReferencesInInterfaceType)
+                typesByQualifiedName[factory.interfaceName]?.let(::addMemberReferences)
             }
             type.activation.staticInterfaceNames.forEach { interfaceName ->
-                typesByQualifiedName[interfaceName]?.let(::addGenericTypeReferencesInInterfaceType)
+                typesByQualifiedName[interfaceName]?.let(::addMemberReferences)
             }
         }
 
@@ -2457,18 +2342,17 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
                     if (normalized.typeArguments.isNotEmpty() && !normalized.containsGenericTypeParameter()) {
                         val sourceType = resolved.type
                         val className = escapeTypeNameForIdentifier(sourceType.typeName)
-                        typeInstantiations.putIfAbsent(
-                            className,
-                            WinRTGenericTypeInstantiationDescriptor(
+                        if (className !in typeInstantiations) {
+                            typeInstantiations[className] = WinRTGenericTypeInstantiationDescriptor(
                                 type = sourceType,
                                 definitionType = definitionType,
                                 instantiationClassName = className,
                                 genericArguments = sourceType.typeArguments,
                                 implementsCcwInterface = false,
-                            ),
-                        )
+                            )
+                        }
                     }
-                    if (definitionType?.kind == WinRTTypeKind.Struct) {
+                    if (definitionType?.kind == WinRTTypeKind.Struct && visitedStructs.add(definitionType.qualifiedName)) {
                         definitionType.fields.forEach { field ->
                             addGenericTypeReference(field.type, definitionType.namespace)
                         }
@@ -2495,7 +2379,6 @@ class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
         )
         private const val SYSTEM_FLAGS_ATTRIBUTE = "System.FlagsAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_EXCLUSIVE_TO_ATTRIBUTE = "Windows.Foundation.Metadata.ExclusiveToAttribute"
-        private const val INSPECTABLE_METHOD_COUNT = 6
         private val PROJECTION_AFFECTING_AUXILIARY_TABLES = setOf("FieldMarshal", "ImplMap", "FieldRVA", "DeclSecurity", "ModuleRef")
         private val KOTLIN_KEYWORDS = setOf(
             "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface",

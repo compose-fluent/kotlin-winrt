@@ -2,10 +2,8 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerSlotDescriptor
 import io.github.composefluent.winrt.metadata.WinRTClassMemberMergeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTCustomMappedMemberOutputDescriptor
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFastAbiClassDescriptor
@@ -13,20 +11,14 @@ import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.blittableAbiSizeBytes
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
 import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
@@ -35,153 +27,60 @@ import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
-import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.requireValidForProjection
-import io.github.composefluent.winrt.metadata.semanticHelpers
 import io.github.composefluent.winrt.metadata.winRTMappedTypeForAbiName
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
-import io.github.composefluent.winrt.runtime.ActivationFactory
-import io.github.composefluent.winrt.runtime.ActivationFactoryReference
-import io.github.composefluent.winrt.runtime.ComAbiValueKind
-import io.github.composefluent.winrt.runtime.ComMethodSignature
-import io.github.composefluent.winrt.runtime.ComObjectReference
-import io.github.composefluent.winrt.runtime.ComWrappersSupport
-import io.github.composefluent.winrt.runtime.ComVtableInvoker
-import io.github.composefluent.winrt.runtime.DerivedComposed
-import io.github.composefluent.winrt.runtime.ExceptionHelpers
-import io.github.composefluent.winrt.runtime.EventSource
 import io.github.composefluent.winrt.runtime.Guid
-import io.github.composefluent.winrt.runtime.HResult
-import io.github.composefluent.winrt.runtime.HString
-import io.github.composefluent.winrt.runtime.IID
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.IWinRTObject
-import io.github.composefluent.winrt.runtime.WinRTObjectBase
-import io.github.composefluent.winrt.runtime.WinRTOut
-import io.github.composefluent.winrt.runtime.KnownHResults
-import io.github.composefluent.winrt.runtime.Marshaler
-import io.github.composefluent.winrt.runtime.MarshalDelegate
-import io.github.composefluent.winrt.runtime.NativeStringMarshaller
-import io.github.composefluent.winrt.runtime.PlatformAbi
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
-import io.github.composefluent.winrt.runtime.Projections
-import io.github.composefluent.winrt.runtime.RawAddress
-import io.github.composefluent.winrt.runtime.WinRTAbiArray
-import io.github.composefluent.winrt.runtime.NativeAbiLayout
-import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
-import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
-import io.github.composefluent.winrt.runtime.NativeStructAdapter
-import io.github.composefluent.winrt.runtime.NativeStructLayout
-import io.github.composefluent.winrt.runtime.NativeStructScalarKind
-import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
-import io.github.composefluent.winrt.runtime.WinRTClosedCollectionReader
-import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTIteratorProjection
-import io.github.composefluent.winrt.runtime.WinRTListProjection
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressVftblSlots
 import io.github.composefluent.winrt.runtime.WinRTAsyncInterfaceIds
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncProjectionInterop
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyListProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceArrayProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceProjectionInterop
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapters
-import io.github.composefluent.winrt.runtime.WinRTPropertyValueProjection
-import io.github.composefluent.winrt.runtime.WinRTGenericParameterProjection
-import io.github.composefluent.winrt.runtime.WinRTAuthoringSupportIntrinsic
-import io.github.composefluent.winrt.runtime.WinRTProjectionIntrinsic
-import io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic
-import io.github.composefluent.winrt.runtime.WinRTPlatformApi
-import io.github.composefluent.winrt.runtime.WinRTProjectedInterface
-import io.github.composefluent.winrt.runtime.WinRTSystemProjectionMarshalers
-import io.github.composefluent.winrt.runtime.WinRTTypeSignature
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
-import io.github.composefluent.winrt.runtime.WinRTValueBoxingRegistration
-import io.github.composefluent.winrt.runtime.WinRTDelegateBridge
-import io.github.composefluent.winrt.runtime.WinRTDelegateArgumentMarshaler
-import io.github.composefluent.winrt.runtime.WinRTDelegateDescriptor
-import io.github.composefluent.winrt.runtime.WinRTDelegateReference
-import io.github.composefluent.winrt.runtime.WinRTDelegateVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTDelegateValueKind
-import io.github.composefluent.winrt.runtime.WinRTEvent
-import io.github.composefluent.winrt.runtime.WinRTObjectMarshaller
-import io.github.composefluent.winrt.runtime.WinRTProjectedDelegate
-import io.github.composefluent.winrt.runtime.WinRTComposableObject
-import io.github.composefluent.winrt.runtime.WinRTComposableObjectReference
-import io.github.composefluent.winrt.runtime.WinRTComposableFactoryResult
-import io.github.composefluent.winrt.runtime.WinRTAttributeUsage
-import io.github.composefluent.winrt.runtime.WinRTActivationFactory
-import io.github.composefluent.winrt.runtime.WinRTCcwDefinition
-import io.github.composefluent.winrt.runtime.WinRTContractVersion
-import io.github.composefluent.winrt.runtime.WinRTDefaultOverload
-import io.github.composefluent.winrt.runtime.WinRTExperimental
-import io.github.composefluent.winrt.runtime.WinRTOverload
-import io.github.composefluent.winrt.runtime.WinRTSupportedOSPlatform
-import io.github.composefluent.winrt.runtime.WinRTInspectableInterfaceDefinition
-import io.github.composefluent.winrt.runtime.WinRTInspectableMethodDefinition
-import io.github.composefluent.winrt.runtime.WinRTProjectionInboundCallSite
-import io.github.composefluent.winrt.runtime.WinRTProjectionParameter
-import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
-import com.squareup.kotlinpoet.FunSpec
-import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.MemberName
-import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
-import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.STAR
 import com.squareup.kotlinpoet.TypeName
-import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
-import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.collections.AbstractList
-import kotlin.collections.AbstractMap
 import kotlin.LazyThreadSafetyMode
-import kotlin.io.path.extension
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmInline
 import kotlin.reflect.KClass
+import kotlin.reflect.KProperty0
 
-internal val ROOT_PACKAGE_SEGMENTS = emptyList<String>()
 internal val IREFERENCE_GENERIC_INTERFACE_ID = Guid("61C17706-2D65-11E0-9AE8-D48564015472")
 internal val IREFERENCE_ARRAY_GENERIC_INTERFACE_ID = Guid("61C17707-2D65-11E0-9AE8-D48564015472")
-internal val GUID_CLASS_NAME = Guid::class.asClassName()
-internal val ACTIVATION_FACTORY_CLASS_NAME = ActivationFactory::class.asClassName()
-internal val ACTIVATION_FACTORY_REFERENCE_CLASS_NAME = ActivationFactoryReference::class.asClassName()
-internal val COM_ABI_VALUE_KIND_CLASS_NAME = ComAbiValueKind::class.asClassName()
-internal val COM_METHOD_SIGNATURE_CLASS_NAME = ComMethodSignature::class.asClassName()
-internal val COM_OBJECT_REFERENCE_CLASS_NAME = ComObjectReference::class.asClassName()
-internal val COM_WRAPPERS_SUPPORT_CLASS_NAME = ComWrappersSupport::class.asClassName()
-internal val COM_VTABLE_INVOKER_CLASS_NAME = ComVtableInvoker::class.asClassName()
-internal val KOTLIN_ATOMIC_REFERENCE_CLASS_NAME =
-    ClassName("kotlin.concurrent.atomics", "AtomicReference")
+internal val WINRT_ABI_CONTRACT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAbiContract")
+internal val WINRT_ACTIVATION_INT32_GETTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTActivationInt32Getter")
+internal val WINRT_ASYNC_ACTION_RESULT_METHOD_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncActionResultMethod")
+internal val WINRT_DELEGATE_RESULT_GETTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateResultGetter")
+internal val WINRT_FAST_ABI_BASE_SLOTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTFastAbiBaseSlots")
+internal val WINRT_FAST_ABI_INT32_GETTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTFastAbiInt32Getter")
+internal val WINRT_INT32_ENUM_VALUE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTInt32EnumValue")
+internal val WINRT_MAPPED_VECTOR_RESULT_GETTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTMappedVectorResultGetter")
+internal val WINRT_NATIVE_PROJECTION_INPUT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTNativeProjectionInput")
+internal val WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectReferenceMarshalingType")
+internal val WINRT_OWNED_ASYNC_RESULT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTOwnedAsyncResult")
+internal val WINRT_SECONDARY_INT32_GETTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTSecondaryInt32Getter")
+internal val WINRT_UINT32_ENUM_VALUE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTUInt32EnumValue")
+internal val GUID_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "Guid")
+internal val ACTIVATION_FACTORY_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ActivationFactory")
+internal val ACTIVATION_FACTORY_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ActivationFactoryReference")
+internal val COM_ABI_VALUE_KIND_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ComAbiValueKind")
+internal val COM_METHOD_SIGNATURE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ComMethodSignature")
+internal val COM_OBJECT_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ComObjectReference")
+internal val COM_WRAPPERS_SUPPORT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ComWrappersSupport")
 internal val KOTLIN_VOLATILE_CLASS_NAME =
     ClassName("kotlin.concurrent", "Volatile")
-internal val DERIVED_COMPOSED_CLASS_NAME = DerivedComposed::class.asClassName()
-internal val WINRT_CCW_DEFINITION_CLASS_NAME = WinRTCcwDefinition::class.asClassName()
-internal val WINRT_INSPECTABLE_INTERFACE_DEFINITION_CLASS_NAME = WinRTInspectableInterfaceDefinition::class.asClassName()
-internal val WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME = WinRTInspectableMethodDefinition::class.asClassName()
-internal val WINRT_PROJECTION_INBOUND_CALL_SITE_CLASS_NAME = WinRTProjectionInboundCallSite::class.asClassName()
-internal val WINRT_PROJECTION_PARAMETER_CLASS_NAME = WinRTProjectionParameter::class.asClassName()
+internal val DERIVED_COMPOSED_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "DerivedComposed")
+internal val WINRT_CCW_DEFINITION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTCcwDefinition")
+internal val WINRT_INSPECTABLE_INTERFACE_DEFINITION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTInspectableInterfaceDefinition")
+internal val WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTInspectableMethodDefinition")
+internal val WINRT_PROJECTION_INBOUND_CALL_SITE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionInboundCallSite")
+internal val WINRT_PROJECTION_PARAMETER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionParameter")
 internal val WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "winRTProjectionInboundEntryPoint")
 internal val WINRT_AUTHORING_HOST_EXPORTS_CLASS_NAME =
@@ -255,58 +154,48 @@ private fun String.toKotlinSupportIdentifierSuffix(): String =
         }
 internal val JVM_INLINE_CLASS_NAME = JvmInline::class.asClassName()
 internal val JVM_FIELD_CLASS_NAME = JvmField::class.asClassName()
-internal val HRESULT_CLASS_NAME = HResult::class.asClassName()
-internal val HSTRING_CLASS_NAME = HString::class.asClassName()
-internal val IID_CLASS_NAME = IID::class.asClassName()
-internal val IUNKNOWN_REFERENCE_CLASS_NAME = IUnknownReference::class.asClassName()
+internal val IID_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IID")
+internal val IUNKNOWN_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IUnknownReference")
 internal val IINSPECTABLE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IInspectableReference")
-internal val IWINRT_OBJECT_CLASS_NAME = IWinRTObject::class.asClassName()
-internal val WINRT_OUT_CLASS_NAME = WinRTOut::class.asClassName()
-internal val KNOWN_HRESULTS_CLASS_NAME = KnownHResults::class.asClassName()
-internal val MARSHALER_CLASS_NAME = Marshaler::class.asClassName()
-internal val MARSHAL_DELEGATE_CLASS_NAME = MarshalDelegate::class.asClassName()
-internal val WINRT_ABI_ARRAY_CLASS_NAME = WinRTAbiArray::class.asClassName()
-internal val NATIVE_STRING_MARSHALER_CLASS_NAME = NativeStringMarshaller::class.asClassName()
-internal val PLATFORM_ABI_CLASS_NAME = PlatformAbi::class.asClassName()
-internal val PARAMETERIZED_INTERFACE_ID_CLASS_NAME = ParameterizedInterfaceId::class.asClassName()
-internal val PROJECTIONS_CLASS_NAME = Projections::class.asClassName()
-internal val WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME = WinRTBindableIterableProjection::class.asClassName()
-internal val WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME = WinRTBindableVectorProjection::class.asClassName()
-internal val WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME = WinRTBindableVectorViewProjection::class.asClassName()
-internal val WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME = WinRTCollectionInterfaceIds::class.asClassName()
-internal val WINRT_CLOSED_COLLECTION_READER_CLASS_NAME = WinRTClosedCollectionReader::class.asClassName()
-internal val WINRT_DICTIONARY_PROJECTION_CLASS_NAME = WinRTDictionaryProjection::class.asClassName()
-internal val WINRT_ITERABLE_PROJECTION_CLASS_NAME = WinRTIterableProjection::class.asClassName()
-internal val WINRT_ITERATOR_PROJECTION_CLASS_NAME = WinRTIteratorProjection::class.asClassName()
-internal val WINRT_LIST_PROJECTION_CLASS_NAME = WinRTListProjection::class.asClassName()
+internal val IWINRT_OBJECT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IWinRTObject")
+internal val WINRT_OUT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTOut")
+internal val KNOWN_HRESULTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "KnownHResults")
+internal val MARSHALER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "Marshaler")
+internal val WINRT_ABI_ARRAY_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAbiArray")
+internal val NATIVE_STRING_MARSHALER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeStringMarshaller")
+internal val PLATFORM_ABI_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "PlatformAbi")
+internal val PARAMETERIZED_INTERFACE_ID_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ParameterizedInterfaceId")
+internal val PROJECTIONS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "Projections")
+internal val WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTBindableIterableProjection")
+internal val WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTBindableVectorProjection")
+internal val WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTBindableVectorViewProjection")
+internal val WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTCollectionInterfaceIds")
+internal val WINRT_CLOSED_COLLECTION_READER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTClosedCollectionReader")
+internal val WINRT_DICTIONARY_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDictionaryProjection")
+internal val WINRT_ITERABLE_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTIterableProjection")
+internal val WINRT_ITERATOR_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTIteratorProjection")
+internal val WINRT_LIST_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTListProjection")
 internal val WINRT_LIST_PROJECTION_DESCRIPTOR_CLASS_NAME = WINRT_LIST_PROJECTION_CLASS_NAME.nestedClass("Descriptor")
-internal val WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME = WinRTAsyncActionReference::class.asClassName()
-internal val WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME = WinRTAsyncActionWithProgressReference::class.asClassName()
-internal val WINRT_ASYNC_ACTION_WITH_PROGRESS_VFTBL_SLOTS_CLASS_NAME = WinRTAsyncActionWithProgressVftblSlots::class.asClassName()
-internal val WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME = WinRTAsyncInterfaceIds::class.asClassName()
-internal val WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME = WinRTAsyncOperationReference::class.asClassName()
-internal val WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME = WinRTAsyncOperationWithProgressReference::class.asClassName()
-internal val WINRT_ASYNC_OPERATION_WITH_PROGRESS_VFTBL_SLOTS_CLASS_NAME = WinRTAsyncOperationWithProgressVftblSlots::class.asClassName()
-internal val WINRT_ASYNC_OPERATION_VFTBL_SLOTS_CLASS_NAME = WinRTAsyncOperationVftblSlots::class.asClassName()
-internal val WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME = WinRTAsyncProjectionInterop::class.asClassName()
-internal val WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME = WinRTReadOnlyDictionaryProjection::class.asClassName()
-internal val WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME = WinRTReadOnlyListProjection::class.asClassName()
-internal val WINRT_REFERENCE_ARRAY_PROJECTION_CLASS_NAME = WinRTReferenceArrayProjection::class.asClassName()
-internal val WINRT_REFERENCE_PROJECTION_CLASS_NAME = WinRTReferenceProjection::class.asClassName()
-internal val WINRT_REFERENCE_PROJECTION_INTEROP_CLASS_NAME = WinRTReferenceProjectionInterop::class.asClassName()
-internal val WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME = WinRTReferenceValueAdapter::class.asClassName()
-internal val WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME = WinRTReferenceValueAdapters::class.asClassName()
-internal val WINRT_PROPERTY_VALUE_PROJECTION_CLASS_NAME = WinRTPropertyValueProjection::class.asClassName()
-internal val WINRT_GENERIC_PARAMETER_PROJECTION_CLASS_NAME = WinRTGenericParameterProjection::class.asClassName()
-internal val WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME = WinRTAuthoringSupportIntrinsic::class.asClassName()
-internal val WINRT_PROJECTION_INTRINSIC_CLASS_NAME = WinRTProjectionIntrinsic::class.asClassName()
-internal val WINRT_PROJECTION_SUPPORT_INTRINSIC_CLASS_NAME = WinRTProjectionSupportIntrinsic::class.asClassName()
+internal val WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncActionReference")
+internal val WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncActionWithProgressReference")
+internal val WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncInterfaceIds")
+internal val WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncOperationReference")
+internal val WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncOperationWithProgressReference")
+internal val WINRT_ASYNC_OPERATION_WITH_PROGRESS_VFTBL_SLOTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncOperationWithProgressVftblSlots")
+internal val WINRT_ASYNC_OPERATION_VFTBL_SLOTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncOperationVftblSlots")
+internal val WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAsyncProjectionInterop")
+internal val WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReadOnlyDictionaryProjection")
+internal val WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReadOnlyListProjection")
+internal val WINRT_REFERENCE_ARRAY_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReferenceArrayProjection")
+internal val WINRT_REFERENCE_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReferenceProjection")
+internal val WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReferenceValueAdapter")
+internal val WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTReferenceValueAdapters")
+internal val WINRT_PROPERTY_VALUE_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTPropertyValueProjection")
+internal val WINRT_GENERIC_PARAMETER_PROJECTION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTGenericParameterProjection")
+internal val WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAuthoringSupportIntrinsic")
+internal val WINRT_PROJECTION_SUPPORT_INTRINSIC_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionSupportIntrinsic")
 internal val WINRT_KEY_VALUE_PAIR_ADAPTER_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "winRTKeyValuePairAdapter")
-internal val WINRT_OBJECT_MARSHALER_FUNCTION_NAME =
-    MemberName("io.github.composefluent.winrt.runtime", "winRTObjectMarshaler")
-internal val WINRT_PROJECTION_MARSHALER_FUNCTION_NAME =
-    MemberName("io.github.composefluent.winrt.runtime", "winRTProjectionMarshaler")
 internal val WINRT_AS_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "asWinRT")
 internal val ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME =
@@ -317,52 +206,39 @@ internal val ACQUIRE_BORROWED_INSPECTABLE_REFERENCE_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "acquireBorrowedInspectableReference")
 internal val WINRT_PROPERTY_CHANGED_EVENT_ARGS_FROM_ABI_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "winRTPropertyChangedEventArgsFromAbi")
-internal val GET_OR_CREATE_WINRT_OBJECT_REFERENCE_FUNCTION_NAME =
-    MemberName("io.github.composefluent.winrt.runtime", "getOrCreateWinRTObjectReference")
-internal val PUBLISH_WINRT_OBJECT_REFERENCE_FUNCTION_NAME =
-    MemberName("io.github.composefluent.winrt.runtime", "publishWinRTObjectReference")
 internal val PUBLISH_GENERATED_WINRT_OBJECT_REFERENCE_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "publishGeneratedWinRTObjectReference")
 internal val PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "publishGeneratedWinRTValue")
-internal val WINRT_PROJECTION_LAZY_FUNCTION_NAME =
-    MemberName("io.github.composefluent.winrt.runtime", "winRTProjectionLazy")
-internal val WINRT_PLATFORM_API_CLASS_NAME = WinRTPlatformApi::class.asClassName()
-internal val WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME = WinRTSystemProjectionMarshalers::class.asClassName()
-internal val WINRT_TYPE_SIGNATURE_CLASS_NAME = WinRTTypeSignature::class.asClassName()
-internal val WINRT_TYPE_HANDLE_CLASS_NAME = WinRTTypeHandle::class.asClassName()
-internal val WINRT_OBJECT_BASE_CLASS_NAME = WinRTObjectBase::class.asClassName()
+internal val WINRT_PLATFORM_API_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTPlatformApi")
+internal val WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTSystemProjectionMarshalers")
+internal val WINRT_TYPE_SIGNATURE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTTypeSignature")
+internal val WINRT_TYPE_HANDLE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTTypeHandle")
+internal val WINRT_OBJECT_BASE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectBase")
 internal val WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectReferenceOwner")
 internal val WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTGeneratedDelegateReference")
 internal val WINRT_BORROWED_DELEGATE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTBorrowedDelegateReference")
 internal val WINRT_PROJECTED_OBJECT_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectedObjectReference")
-internal val WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME = WinRTValueBoxingRegistration::class.asClassName()
-internal val WINRT_DELEGATE_BRIDGE_CLASS_NAME = WinRTDelegateBridge::class.asClassName()
-internal val WINRT_DELEGATE_ARGUMENT_MARSHALER_CLASS_NAME = WinRTDelegateArgumentMarshaler::class.asClassName()
-internal val WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME = WinRTDelegateDescriptor::class.asClassName()
-internal val WINRT_DELEGATE_REFERENCE_CLASS_NAME = WinRTDelegateReference::class.asClassName()
-internal val WINRT_DELEGATE_VFTBL_SLOTS_CLASS_NAME = WinRTDelegateVftblSlots::class.asClassName()
-internal val WINRT_DELEGATE_VALUE_KIND_CLASS_NAME = WinRTDelegateValueKind::class.asClassName()
-internal val WINRT_EVENT_CLASS_NAME = WinRTEvent::class.asClassName()
-internal val WINRT_OBJECT_MARSHALLER_CLASS_NAME = WinRTObjectMarshaller::class.asClassName()
-internal val WINRT_PROJECTED_DELEGATE_CLASS_NAME = WinRTProjectedDelegate::class.asClassName()
-internal val WINRT_EVENT_SOURCE_CLASS_NAME = EventSource::class.asClassName()
+internal val WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTValueBoxingRegistration")
+internal val WINRT_DELEGATE_BRIDGE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateBridge")
+internal val WINRT_DELEGATE_ARGUMENT_MARSHALER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateArgumentMarshaler")
+internal val WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateDescriptor")
+internal val WINRT_DELEGATE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateReference")
+internal val WINRT_DELEGATE_VFTBL_SLOTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateVftblSlots")
+internal val WINRT_DELEGATE_VALUE_KIND_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateValueKind")
+internal val WINRT_EVENT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTEvent")
+internal val WINRT_OBJECT_MARSHALLER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaller")
+internal val WINRT_PROJECTED_DELEGATE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectedDelegate")
 internal val WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.projections.support", "WinRTEventProjectionHelpers")
 internal val WINRT_CLOSABLE_OBJECT_CLASS_NAME = ClassName("windows.foundation", "WinRTClosableObject")
 
 // The IClosable reference of an interface native projection; owner caches use one underscore.
 internal const val NATIVE_PROJECTION_CLOSABLE_REFERENCE_NAME = "__iClosable"
-internal val WINRT_COMPOSABLE_OBJECT_CLASS_NAME = WinRTComposableObject::class.asClassName()
-internal val WINRT_COMPOSABLE_OBJECT_REFERENCE_CLASS_NAME = WinRTComposableObjectReference::class.asClassName()
-internal val WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME = WinRTComposableFactoryResult::class.asClassName()
-internal val WINRT_ACTIVATION_FACTORY_CLASS_NAME = WinRTActivationFactory::class.asClassName()
-internal val ATTRIBUTE_CLASS_NAME = Annotation::class.asClassName()
-internal val ABSTRACT_LIST_CLASS_NAME = AbstractList::class.asClassName()
-internal val ABSTRACT_MAP_CLASS_NAME = AbstractMap::class.asClassName()
-internal val ABSTRACT_MUTABLE_LIST_CLASS_NAME = ClassName("kotlin.collections", "AbstractMutableList")
-internal val ABSTRACT_MUTABLE_MAP_CLASS_NAME = ClassName("kotlin.collections", "AbstractMutableMap")
-internal val ABSTRACT_MUTABLE_SET_CLASS_NAME = ClassName("kotlin.collections", "AbstractMutableSet")
+internal val WINRT_COMPOSABLE_OBJECT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTComposableObject")
+internal val WINRT_COMPOSABLE_OBJECT_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTComposableObjectReference")
+internal val WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTComposableFactoryResult")
+internal val WINRT_ACTIVATION_FACTORY_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTActivationFactory")
 internal val KOTLIN_INSTANT_CLASS_NAME = ClassName.bestGuess(
     requireNotNull(winRTMappedTypeForAbiName("Windows.Foundation.DateTime")?.kotlinQualifiedName))
 internal val KOTLIN_DURATION_CLASS_NAME = ClassName.bestGuess(
@@ -371,26 +247,24 @@ internal val KOTLIN_DURATION_ALIAS_CLASS_NAME = ClassName("", "TimeDuration")
 internal val KCLASS_STAR_TYPE_NAME = KClass::class.asClassName().parameterizedBy(STAR)
 internal val AUTO_CLOSEABLE_CLASS_NAME = ClassName("kotlin", "AutoCloseable")
 internal val KOTLIN_PUBLISHED_API_CLASS_NAME = ClassName("kotlin", "PublishedApi")
-internal val ILLEGAL_STATE_EXCEPTION_CLASS_NAME = IllegalStateException::class.asClassName()
 internal val NO_SUCH_ELEMENT_EXCEPTION_CLASS_NAME = ClassName("kotlin", "NoSuchElementException")
 internal val LAZY_THREAD_SAFETY_MODE_CLASS_NAME = LazyThreadSafetyMode::class.asClassName()
-internal val LIST_CLASS_NAME = ClassName("kotlin.collections", "List")
 internal val MUTABLE_LIST_CLASS_NAME = ClassName("kotlin.collections", "MutableList")
 internal val MUTABLE_MAP_CLASS_NAME = ClassName("kotlin.collections", "MutableMap")
 internal val MUTABLE_COLLECTION_CLASS_NAME = ClassName("kotlin.collections", "MutableCollection")
 internal val MUTABLE_ITERATOR_CLASS_NAME = ClassName("kotlin.collections", "MutableIterator")
 internal val MUTABLE_LIST_ITERATOR_CLASS_NAME = ClassName("kotlin.collections", "MutableListIterator")
 internal val MUTABLE_SET_CLASS_NAME = ClassName("kotlin.collections", "MutableSet")
-internal val RAW_ADDRESS_CLASS_NAME = RawAddress::class.asClassName()
+internal val RAW_ADDRESS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "RawAddress")
 internal val RAW_COM_PTR_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "RawComPtr")
-internal val NATIVE_ABI_LAYOUT_CLASS_NAME = NativeAbiLayout::class.asClassName()
-internal val NATIVE_NESTED_STRUCT_FIELD_SPEC_CLASS_NAME = NativeNestedStructFieldSpec::class.asClassName()
-internal val NATIVE_SCALAR_FIELD_SPEC_CLASS_NAME = NativeScalarFieldSpec::class.asClassName()
-internal val NATIVE_STRUCT_ADAPTER_CLASS_NAME = NativeStructAdapter::class.asClassName()
-internal val NATIVE_STRUCT_LAYOUT_CLASS_NAME = NativeStructLayout::class.asClassName()
-internal val NATIVE_STRUCT_SCALAR_KIND_CLASS_NAME = NativeStructScalarKind::class.asClassName()
+internal val NATIVE_ABI_LAYOUT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeAbiLayout")
+internal val NATIVE_NESTED_STRUCT_FIELD_SPEC_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeNestedStructFieldSpec")
+internal val NATIVE_SCALAR_FIELD_SPEC_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeScalarFieldSpec")
+internal val NATIVE_STRUCT_ADAPTER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeStructAdapter")
+internal val NATIVE_STRUCT_LAYOUT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeStructLayout")
+internal val NATIVE_STRUCT_SCALAR_KIND_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "NativeStructScalarKind")
 internal val EVENT_REGISTRATION_TOKEN_CLASS_NAME = ClassName("windows.foundation", "EventRegistrationToken")
-internal val EXCEPTION_HELPERS_CLASS_NAME = ExceptionHelpers::class.asClassName()
+internal val EXCEPTION_HELPERS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "ExceptionHelpers")
 internal val EXCEPTION_CLASS_NAME = ClassName("kotlin", "Exception")
 internal val WINDOWS_FOUNDATION_EVENT_HANDLER_CLASS_NAME = ClassName("windows.foundation", "EventHandler")
 internal val MUX_COMMAND_CLASS_NAME = ClassName("microsoft.ui.xaml.input", "ICommand")
@@ -421,13 +295,13 @@ internal val MUX_DATA_ERRORS_CHANGED_HANDLER_CLASS_NAME = ClassName("microsoft.u
 internal val WUX_DATA_ERRORS_CHANGED_HANDLER_CLASS_NAME = ClassName("windows.ui.xaml.data", "DataErrorsChangedEventHandler")
 internal val MUX_SERVICE_PROVIDER_CLASS_NAME = ClassName("microsoft.ui.xaml", "IXamlServiceProvider")
 internal val WUX_SERVICE_PROVIDER_CLASS_NAME = ClassName("windows.ui.xaml", "IXamlServiceProvider")
-internal val WINRT_ATTRIBUTE_USAGE_CLASS_NAME = WinRTAttributeUsage::class.asClassName()
-internal val WINRT_CONTRACT_VERSION_CLASS_NAME = WinRTContractVersion::class.asClassName()
-internal val WINRT_DEFAULT_OVERLOAD_CLASS_NAME = WinRTDefaultOverload::class.asClassName()
-internal val WINRT_EXPERIMENTAL_CLASS_NAME = WinRTExperimental::class.asClassName()
-internal val WINRT_OVERLOAD_CLASS_NAME = WinRTOverload::class.asClassName()
-internal val WINRT_SUPPORTED_OS_PLATFORM_CLASS_NAME = WinRTSupportedOSPlatform::class.asClassName()
-internal val WINRT_PROJECTED_INTERFACE_CLASS_NAME = WinRTProjectedInterface::class.asClassName()
+internal val WINRT_ATTRIBUTE_USAGE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTAttributeUsage")
+internal val WINRT_CONTRACT_VERSION_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTContractVersion")
+internal val WINRT_DEFAULT_OVERLOAD_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTDefaultOverload")
+internal val WINRT_EXPERIMENTAL_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTExperimental")
+internal val WINRT_OVERLOAD_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTOverload")
+internal val WINRT_SUPPORTED_OS_PLATFORM_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTSupportedOSPlatform")
+internal val WINRT_PROJECTED_INTERFACE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectedInterface")
 internal val KOTLIN_UBYTE_CLASS_NAME = ClassName("kotlin", "UByte")
 internal val KOTLIN_UINT_CLASS_NAME = ClassName("kotlin", "UInt")
 internal val KOTLIN_ULONG_CLASS_NAME = ClassName("kotlin", "ULong")
@@ -527,7 +401,23 @@ data class KotlinTypeProjectionPlan(
     val projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
     val companionKinds: List<KotlinProjectionCompanionKind> = emptyList(),
     val useWinUIXamlTypeRedirects: Boolean = false,
-)
+    internal val omittedInterfaces: Set<String> = emptySet(),
+) {
+    internal val openShell by lazy(LazyThreadSafetyMode.PUBLICATION) { requiresOpenRuntimeClassShell() }
+    internal val omitted get() = type.qualifiedName in omittedInterfaces
+
+    // An exclusive default shares the runtime class's IID. Use the owner as
+    // the Kotlin identity token, retaining the WinMD name and signature separately.
+    internal fun defaultClassName(name: String) = if (name in omittedInterfaces) type.qualifiedName else name
+
+    internal val referenceNames = InterfaceReferenceNames(requiredInterfaceAugmentationDescriptor?.requiredInterfaceNames.orEmpty())
+    internal val staticMethods = indexStaticMethods()
+    internal val activationMethods = factoryMethods(activatableFactoryInterfaceName)
+    internal val composableMethods = if (composableFactoryBindings.isEmpty()) emptyList() else
+        composableFactoryBindings.flatMap { factoryMethods(it.qualifiedName, it) }
+
+    internal fun ownerCachePropertyName(owner: String) = referenceNames.property(owner, defaultInterfaceName)
+}
 
 data class KotlinProjectionInterfaceBinding(
     val qualifiedName: String,
@@ -671,6 +561,12 @@ internal data class KotlinProjectionMappedType(
             "Mapped type '$abiQualifiedName' cannot be both read-only and mutable."
         }
     }
+
+    val isIterator: Boolean
+        get() = closedGenericAdapter?.runtimeProjectionClassName == WINRT_ITERATOR_PROJECTION_CLASS_NAME
+
+    val isCollectionOrIterator: Boolean
+        get() = readOnlyCollectionKind != null || mutableCollectionKind != null || isIterator
 }
 
 internal data class KotlinProjectionCustomStructAbi(
@@ -713,12 +609,14 @@ internal data class KotlinProjectionCustomObjectAbi(
 
 private fun mappedCollectionCallSiteAdapter(
     owner: ClassName,
-    typeArgumentCount: Int,
+    iid: Guid,
+    signatureFactory: String,
+    vararg roles: String,
 ): KotlinProjectionMappedCallSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
     runtimeProjectionClassName = owner,
     fromAbiFunctionName = "fromAbi",
     createMarshalerFunctionName = "createMarshaler",
-    inputTypeArgumentAdapterCount = typeArgumentCount,
+    signature = MappedInterfaceSignature.Collection(iid, signatureFactory, roles.toList()),
     collectionReferenceAdapterFunction = "referenceAdapter",
     inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionMarshaler"),
     rejectNullInputFactory = true,
@@ -726,11 +624,13 @@ private fun mappedCollectionCallSiteAdapter(
 
 private fun mappedAsyncCallSiteAdapter(
     fromAbiFunctionName: String,
+    iid: KProperty0<Guid>,
+    vararg roles: String,
 ): KotlinProjectionMappedCallSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
     runtimeProjectionClassName = WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME,
     fromAbiFunctionName = fromAbiFunctionName,
     toAbiFunctionName = "toAbi",
-    outputUsesAsyncExpression = true,
+    signature = MappedInterfaceSignature.Async(iid, roles.toList()),
 )
 
 private fun mappedBindableCallSiteAdapter(
@@ -936,7 +836,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> Iterable::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedIterable,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.Iterable,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_ITERABLE_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_ITERABLE_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iIterable,
+            WinRTCollectionInterfaceIds::iterableSignature.name, "element",
+        ),
         descriptionName = "Iterable",
     ),
     KotlinProjectionMappedType(
@@ -955,7 +858,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> List::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedVectorView,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.VectorView,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iVectorView,
+            WinRTCollectionInterfaceIds::vectorViewSignature.name, "element",
+        ),
         descriptionName = "VectorView",
     ),
     KotlinProjectionMappedType(
@@ -963,7 +869,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> MUTABLE_LIST_CLASS_NAME.parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedVector,
         mutableCollectionKind = KotlinProjectionMutableCollectionKind.Vector,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_LIST_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_LIST_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iVector,
+            WinRTCollectionInterfaceIds::vectorSignature.name, "element",
+        ),
         descriptionName = "Vector",
     ),
     KotlinProjectionMappedType(
@@ -971,7 +880,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> Map::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedMapView,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.MapView,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, 2),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iMapView,
+            WinRTCollectionInterfaceIds::mapViewSignature.name, "key", "value",
+        ),
         descriptionName = "MapView",
     ),
     KotlinProjectionMappedType(
@@ -979,7 +891,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> MUTABLE_MAP_CLASS_NAME.parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedMap,
         mutableCollectionKind = KotlinProjectionMutableCollectionKind.Map,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_DICTIONARY_PROJECTION_CLASS_NAME, 2),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_DICTIONARY_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iMap,
+            WinRTCollectionInterfaceIds::mapSignature.name, "key", "value",
+        ),
         descriptionName = "Map",
     ),
     KotlinProjectionMappedType(
@@ -993,6 +908,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         },
         abiValueKind = KotlinProjectionAbiValueKind.MappedKeyValuePair,
         callSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
+            signature = MappedInterfaceSignature.Collection(
+                WinRTCollectionInterfaceIds.iKeyValuePair, WinRTCollectionInterfaceIds::keyValuePairSignature.name,
+                listOf("key", "value"),
+            ),
             fromAbiFunctionName = "fromAbi",
             inputUsesSelfReferenceAdapter = true,
             inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaler"),
@@ -1004,28 +923,36 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         "Windows.Foundation.IAsyncAction",
         { WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncAction,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("action"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "action", WinRTAsyncInterfaceIds::IAsyncAction,
+        ),
         descriptionName = "IAsyncAction",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncActionWithProgress",
         { arguments -> WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(arguments.single()) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("actionWithProgress"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "actionWithProgress", WinRTAsyncInterfaceIds::IAsyncActionWithProgressGeneric, "progress",
+        ),
         descriptionName = "IAsyncActionWithProgress",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncOperation",
         { arguments -> WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(arguments.single()) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("operation"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "operation", WinRTAsyncInterfaceIds::IAsyncOperationGeneric, "result",
+        ),
         descriptionName = "IAsyncOperation",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncOperationWithProgress",
         { arguments -> WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(arguments[0], arguments[1]) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("operationWithProgress"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "operationWithProgress", WinRTAsyncInterfaceIds::IAsyncOperationWithProgressGeneric, "result", "progress",
+        ),
         descriptionName = "IAsyncOperationWithProgress",
     ),
     KotlinProjectionMappedType("Microsoft.UI.Xaml.IXamlServiceProvider", { MUX_SERVICE_PROVIDER_CLASS_NAME }, abiValueKind = KotlinProjectionAbiValueKind.ProjectedInterface, customObjectAbi = KotlinProjectionCustomObjectAbi(Guid("68B3A2DF-8173-539F-B524-C8A2348F5AFB"), "microsoft.ui.xaml.IXamlServiceProvider"), runtimeOwnedPublicDeclaration = true, descriptionName = "IXamlServiceProvider"),
@@ -1348,15 +1275,6 @@ internal fun integralDelegateValueKindCode(type: WinRTIntegralType): CodeBlock =
 internal fun integralTypeSignatureCode(type: WinRTIntegralType): CodeBlock =
     CodeBlock.of("%T.%L()", WINRT_TYPE_SIGNATURE_CLASS_NAME, integralAbiDescriptor(type).typeSignatureFunctionName)
 
-internal fun integralProjectionIntrinsicShapeName(type: WinRTIntegralType): String? =
-    integralAbiDescriptor(type).projectionIntrinsicShapeName
-
-internal fun integralProjectionIntrinsicGetterName(type: WinRTIntegralType): String? =
-    integralAbiDescriptor(type).projectionIntrinsicGetterName
-
-internal fun integralProjectionIntrinsicSetterName(type: WinRTIntegralType): String? =
-    integralAbiDescriptor(type).projectionIntrinsicSetterName
-
 internal fun integralAbiSizeExpression(type: WinRTIntegralType): CodeBlock =
     CodeBlock.of("%L", integralAbiDescriptor(type).abiSizeBytes)
 
@@ -1394,15 +1312,6 @@ internal fun integralAbiCarrierExpression(type: WinRTIntegralType, expression: C
     val carrierExpression = CodeBlock.of("(%L as %T)", expression, descriptor.abiCarrierTypeName)
     return integralCarrierToKotlinExpression(type, carrierExpression)
 }
-
-internal fun integralResultSlotAllocation(type: WinRTIntegralType, scopeName: String): CodeBlock =
-    when (integralAbiDescriptor(type).abiSizeBytes) {
-        1 -> CodeBlock.of("%T.allocateInt8Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        2 -> CodeBlock.of("%T.allocateBytes(%L, 2)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        4 -> CodeBlock.of("%T.allocateInt32Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        8 -> CodeBlock.of("%T.allocateInt64Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        else -> error("Unsupported WinRT integral ABI width for $type")
-    }
 
 internal enum class StructFieldLayout { Adapter, AlignedFields, PackedWord }
 
@@ -1558,6 +1467,17 @@ internal data class KotlinProjectionClosedGenericAdapter(
     val referenceAdapterFunctionName: String,
 )
 
+internal sealed class MappedInterfaceSignature(val iid: Guid, val roles: List<String>) {
+    class Collection(iid: Guid, val factory: String, roles: List<String>) : MappedInterfaceSignature(iid, roles)
+
+    class Async(property: KProperty0<Guid>, roles: List<String>) : MappedInterfaceSignature(property.get(), roles) {
+        val propertyName = property.name
+    }
+}
+
+internal val KotlinProjectionAbiTypeBinding.mappedSignature: MappedInterfaceSignature?
+    get() = mappedTypeByAbiKind(kind)?.callSiteAdapter?.signature
+
 /** Static mapped-projection behavior selected once by the central WinRT mapped-type catalog. */
 internal data class KotlinProjectionMappedCallSiteAdapter(
     val runtimeProjectionClassName: ClassName? = null,
@@ -1565,7 +1485,7 @@ internal data class KotlinProjectionMappedCallSiteAdapter(
     val outputFromAbiFunctionName: String = fromAbiFunctionName,
     val toAbiFunctionName: String = "",
     val createMarshalerFunctionName: String = "",
-    val inputTypeArgumentAdapterCount: Int = 0,
+    val signature: MappedInterfaceSignature? = null,
     val collectionReferenceAdapterFunction: String? = null,
     val inputUsesSelfReferenceAdapter: Boolean = false,
     val inputUsesParameterizedInterfaceId: Boolean = false,
@@ -1573,15 +1493,14 @@ internal data class KotlinProjectionMappedCallSiteAdapter(
     val inputFactoryNullable: Boolean = false,
     val rejectNullInputFactory: Boolean = false,
     val usesClosedGenericHelper: Boolean = false,
-    val outputUsesAsyncExpression: Boolean = false,
     val outputConsumesAbi: Boolean = false,
 ) {
+    val outputUsesAsyncExpression: Boolean get() = signature is MappedInterfaceSignature.Async
+    val inputTypeArgumentAdapterCount: Int =
+        if (signature is MappedInterfaceSignature.Collection && !inputUsesSelfReferenceAdapter) signature.roles.size else 0
+
     init {
         require(fromAbiFunctionName.isNotBlank()) { "A mapped call-site adapter requires a decode symbol." }
-        require(inputTypeArgumentAdapterCount >= 0) { "Mapped adapter argument count must not be negative." }
-        require(!inputUsesSelfReferenceAdapter || inputTypeArgumentAdapterCount == 0) {
-            "A mapped call-site adapter cannot use both self and type-argument adapters."
-        }
         require(!inputUsesParameterizedInterfaceId || inputTypeArgumentAdapterCount == 0) {
             "A mapped call-site adapter cannot combine an interface id with type-argument adapters."
         }
@@ -1630,9 +1549,12 @@ data class KotlinProjectionFile(
     val relativePath: String,
     val packageName: String,
     val contents: String,
-    /** KotlinPoet structure retained for package grouping; null for non-grouped support files. */
+    /** Keep declarations until the reference surface and file layout have been selected. */
     val kotlinPoetFile: FileSpec? = null,
 ) {
+    internal fun withContents(): KotlinProjectionFile =
+        if (contents.isEmpty() && kotlinPoetFile != null) copy(contents = kotlinPoetFile.toString()) else this
+
     fun writeToIfChanged(outputRoot: Path): Boolean {
         val renderedContents = contents.ifEmpty { kotlinPoetFile?.toString().orEmpty() }
         val target = outputRoot.resolve(relativePath)
@@ -1644,6 +1566,16 @@ data class KotlinProjectionFile(
         return true
     }
 }
+
+internal fun FileSpec.projectionFile(
+    relativePath: String = packageName.replace('.', '/') + "/${name}.kt",
+    renderContents: Boolean = false,
+): KotlinProjectionFile = KotlinProjectionFile(
+    relativePath = relativePath,
+    packageName = packageName,
+    contents = if (renderContents) toString() else "",
+    kotlinPoetFile = takeUnless { renderContents },
+)
 
 data class KotlinProjectionWriteSummary(
     val renderedFiles: Int,

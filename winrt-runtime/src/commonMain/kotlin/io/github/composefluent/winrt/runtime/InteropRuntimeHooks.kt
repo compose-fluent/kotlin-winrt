@@ -164,12 +164,13 @@ internal object InteropRuntimeHooks {
         )
 
     private val resolveWeakReferenceCallback by lazy {
-        ComAbiInteropBridge.createRawWordComMethodCallback(
-            ComMethodSignatures.HResult_Ptr_Ptr,
-        ) { thisWord, iidWord, resultWord, _, _, _, _ ->
+        fixedComCallback(FixedComCallback.Resolve, ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+            val thisWord = (args[0] as RawAddress).value
+            val iidWord = (args[1] as RawAddress).value
+            val resultWord = (args[2] as RawAddress).value
             resolveWeakReferenceAtAbi(iidWord, resultWord) {
                 val weak = winRTProjectionInboundManagedValue(thisWord) as? PlatformManagedWeakReference<*>
-                    ?: return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
+                    ?: return@fixedComCallback KnownHResults.E_POINTER.value
                 weak.get()
             }
         }
@@ -321,7 +322,7 @@ internal object InteropRuntimeHooks {
                 ) { managedValue, rawArgs ->
                     PlatformAbi.writePointer(
                         rawArgs[0] as RawAddress,
-                        HString.create(requireNotNull(managedValue).toString()).handle,
+                        NativeStringMarshaller.toOwnedAbi(requireNotNull(managedValue).toString()),
                     )
                     KnownHResults.S_OK.value
                 },

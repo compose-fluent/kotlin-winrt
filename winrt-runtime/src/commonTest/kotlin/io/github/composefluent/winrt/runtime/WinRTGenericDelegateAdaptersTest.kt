@@ -2,8 +2,11 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import windows.foundation.EventHandler
 import windows.foundation.TypedEventHandler
 
@@ -41,8 +44,11 @@ class WinRTGenericDelegateAdaptersTest {
         val nominal = object : TypedEventHandler<String, Int> {
             override fun invoke(sender: String, args: Int) { observed = sender to args }
         }
+        assertFalse(hasIdentityEventHandlerEquality(nominal))
         for (callback in listOf(function, nominal)) {
             val adapter = adaptWinRTTypedEventHandler<String, Int>(callback, descriptor)
+            assertTrue(hasIdentityEventHandlerEquality(adapter))
+            assertNotEquals(adapter, adaptWinRTTypedEventHandler<String, Int>(callback, descriptor))
             verifyRetainedTarget(adapter, descriptor, listOf("sender", 41)) {
                 assertEquals("sender" to 41, observed)
             }

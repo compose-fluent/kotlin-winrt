@@ -18,18 +18,16 @@ internal sealed class ManagedComInboundBinding(
     @PublishedApi internal val interfaceObjectBaseWord: Long,
     @PublishedApi internal val interfaceObjectSizeBytes: Long,
     borrowReady: Boolean,
-    referenceCounterStorage: RawAddress,
     referenceCounterStorageView: OwnedNativeAllocation,
-    referenceCounterStorageOffsetBytes: Long,
     deferWeakReference: Boolean = false,
     initialNativeReference: Boolean = false,
     initialInboundPublication: Boolean = initialNativeReference,
     initializeReferenceCounter: Boolean = true,
 ) : ManagedComHostState(
     borrowReady = borrowReady,
-    referenceCounterStorage = referenceCounterStorage,
+    referenceCounterStorage = RawAddress(interfaceObjectBaseWord + interfaceObjectSizeBytes),
     referenceCounterStorageView = referenceCounterStorageView,
-    referenceCounterStorageOffsetBytes = referenceCounterStorageOffsetBytes,
+    referenceCounterStorageOffsetBytes = interfaceObjectSizeBytes,
     initialNativeReference = initialNativeReference,
     initialInboundPublication = initialInboundPublication,
     initializeReferenceCounter = initializeReferenceCounter,
@@ -157,20 +155,10 @@ internal sealed class ManagedComInboundBinding(
         trackerValue = null
     }
 
-    internal fun attach(
-        objectMemory: RawAddress,
-        objectMemoryView: OwnedNativeAllocation? = null,
-        objectMemoryOffsetBytes: Long = 0L,
-    ) {
-        if (objectMemoryView != null) {
-            objectMemoryView.writePointer(
-                objectMemoryOffsetBytes + managedComInboundBindingSlot * Long.SIZE_BYTES.toLong(),
-                platformHandle,
-            )
-        } else {
-            PlatformAbi.writePointerAt(objectMemory, managedComInboundBindingSlot, platformHandle)
-        }
-    }
+    // A live COM owner has its own root. A cleared tracker value cannot be
+    // collected again. Never acquire a fresh strong reference through get().
+    override val trackerPinMayBeSoleRoot: Boolean
+        get() = trackerValue != null && strongValue == null
 
     internal fun disposeInboundBinding() {
         // Released hosts can remain reachable through a closed handle. Their binding
@@ -212,6 +200,9 @@ internal expect class PlatformManagedComInboundWeakReference(value: Any) : AutoC
     override fun close()
 }
 
+// Register the completed layout before exposing an interface that uses it.
+internal expect fun platformRegisterManagedVtable(pointer: RawAddress)
+
 internal expect fun platformCreateManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     canonicalObjectMemory: RawAddress,
@@ -229,15 +220,12 @@ internal expect fun platformCreateInspectableAddRefCallback(): NativeCallbackHan
 internal expect fun platformCreateInspectableReleaseCallback(): NativeCallbackHandle
 
 @PublishedApi
-internal inline fun winRTProjectionInboundManagedValue(thisWord: Long): Any? {
-    if (thisWord == 0L) return null
-    val hot = managedComInboundHotEntry.load()
-    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
-    return platformWinRTProjectionInboundManagedValue(thisWord)
-}
+internal inline fun winRTProjectionInboundManagedValue(thisWord: Long): Any? =
+    platformWinRTProjectionInboundManagedValue(thisWord)
 
+// Share dispatch across JVM callbacks and keep Native's compact-owner lookup inline.
 @PublishedApi
-internal expect inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any?
+internal expect fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any?
 
 /**
  * Recovers the common inbound binding carried by a managed CCW interface pointer.

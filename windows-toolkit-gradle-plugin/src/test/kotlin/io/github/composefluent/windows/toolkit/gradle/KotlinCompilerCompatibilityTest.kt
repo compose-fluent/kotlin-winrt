@@ -121,7 +121,8 @@ class KotlinCompilerCompatibilityTest {
                     include ':winrt-projections'
                 """.trimIndent(), java.nio.file.StandardOpenOption.APPEND)
                 val buildScript = Files.readString(directory.resolve("build.gradle"))
-                write(directory, "build.gradle", "")
+                // The module name includes the group, which otherwise defaults to the changing root name.
+                write(directory, "build.gradle", "subprojects { group = 'sample.projections' }")
                 write(directory, "winrt-projections/build.gradle", buildScript + "\n" + """
                     windows { packageReferences { winmd '${metadata.toString().replace('\\', '/')}' } }
                 """.trimIndent())
@@ -184,6 +185,7 @@ class KotlinCompilerCompatibilityTest {
         val fixture = fixture(version)
         listOf("First", "Second").forEach { name ->
             write(fixture, "src/main/kotlin/$name.kt", """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 @WinRTAbiCallSite
@@ -207,6 +209,7 @@ class KotlinCompilerCompatibilityTest {
     private fun compileNative(version: String) {
         val fixture = fixture(version, native = true)
         write(fixture, "src/mingwX64Main/kotlin/Main.kt", """
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
             package sample
             import io.github.composefluent.winrt.runtime.*
             @WinRTAbiCallSite
@@ -251,7 +254,10 @@ class KotlinCompilerCompatibilityTest {
                 id 'io.github.compose-fluent.windows-toolkit' version '$publicationVersion'
                 id 'org.jetbrains.kotlin.${if (native) "multiplatform" else "jvm"}' version '$version'
             }
-            repositories { maven { url = uri('$repository') }; mavenCentral() }
+            repositories {
+                maven { url = uri('$repository') }
+                mavenCentral()
+            }
             kotlin { ${if (native) "mingwX64 { binaries { executable { entryPoint = 'sample.main' } } }" else "jvmToolchain(25)"} }
             abstract class VerifyCompilerArtifacts extends DefaultTask {
                 @InputFiles abstract ConfigurableFileCollection getCompilerFiles()

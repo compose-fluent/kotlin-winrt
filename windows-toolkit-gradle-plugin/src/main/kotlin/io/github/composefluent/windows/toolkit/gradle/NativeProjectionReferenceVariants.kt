@@ -29,7 +29,12 @@ internal fun configureNativeProjectionReferenceVariants(
     val hasBusinessArtifact = api.outgoing.artifacts.any { it.file != referenceFile.get().asFile }
     val projectionHeader = referenceFile
     val business = target.compilations.getByName("main")
-    val businessHeader = if (hasBusinessArtifact) configureNativeProjectionHeader(project, business) else null
+    val businessHeader = if (hasBusinessArtifact) {
+        business.compileTaskProvider.configure { task ->
+            task.compilerOptions.freeCompilerArgs.add("-Xklib-relative-path-base=${project.projectDir.absolutePath}")
+        }
+        configureNativeProjectionHeader(project, business)
+    } else null
     val businessReference = businessHeader?.let { header ->
         project.tasks.register("${target.name}WinRTMainReference", PackWinRTNativeHeaderTask::class.java) {
             it.header.from(project.files(header).builtBy(business.compileTaskProvider))

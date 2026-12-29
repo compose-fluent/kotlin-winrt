@@ -1,18 +1,22 @@
 package io.github.composefluent.winrt.runtime
 
 /** Opaque ownership token passed only between the RCW runtime and generated projection factories. */
+@InternalWinRTApi
 sealed interface WinRTObjectReferenceOwner
+
+// Acquire one owned count and determine its apartment policy before attaching it.
+internal expect fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectReferenceMarshalingType
 
 /**
  * A generated callback adapter retains the non-null delegate pointer supplied by the caller.
  * Its callable Kotlin object owns the reference, including any apartment-specific state.
  */
+@InternalWinRTApi
 abstract class WinRTBorrowedDelegateReference protected constructor(pointer: RawAddress, interfaceId: Guid) :
-    IUnknownReference(
-        createProjectedResultOwner(
-            retainBorrowedComPointer(pointer.asRawComPtr()), interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
-        ),
-    ), IWinRTObject {
+    // The callback itself is the reference. An agile handler needs only its
+    // embedded count and finalizer, while apartment-bound handlers keep a ComPtr.
+    IUnknownReference(pointer.asRawComPtr(), interfaceId, retainBorrowedDelegate(pointer.asRawComPtr()), unpublished = false),
+    IWinRTObject {
     final override val nativeObject: IUnknownReference get() = this
 }
 
@@ -21,6 +25,7 @@ abstract class WinRTBorrowedDelegateReference protected constructor(pointer: Raw
  * A Kotlin fun-interface implementation can also be that reference, avoiding a separate wrapper.
  * A generated agile delegate can own its ABI address and call count directly on Native.
  */
+@InternalWinRTApi
 abstract class WinRTProjectedReference internal constructor(
     owner: ComPtr?,
 ) : IUnknownReference(owner), IWinRTObject {
@@ -33,15 +38,18 @@ abstract class WinRTProjectedReference internal constructor(
 }
 
 /** Projections whose closed type varies per instance keep its handle in the wrapper. */
+@InternalWinRTApi
 abstract class WinRTProjectedObjectReference(
     owner: WinRTObjectReferenceOwner,
     final override val primaryTypeHandle: WinRTTypeHandle,
 ) : WinRTProjectedReference(owner)
 
 /** A generated fixed-signature delegate adopts one ABI result after its constructor succeeds. */
+@InternalWinRTApi
 expect abstract class WinRTGeneratedDelegateReference(owner: WinRTObjectReferenceOwner?) : WinRTProjectedReference {
     @PublishedApi internal fun materializeOwner(): ComPtr
     internal fun existingBindingOwner(): ComPtr?
+    internal fun referenceForInterfaces(): ComObjectReference
     @PublishedApi internal fun borrowPointer(): RawComPtr
     @PublishedApi internal val leasedPointer: RawComPtr
     @PublishedApi internal fun beginDelegateCall()
@@ -55,24 +63,31 @@ expect abstract class WinRTGeneratedDelegateReference(owner: WinRTObjectReferenc
 // delegate fallback primitive so an inlined class cache hit needs no extra GC root.
 @PublishedApi internal expect fun generatedDelegateIsDisposed(reference: ComObjectReference): Boolean
 
+internal fun constructGeneratedDelegate(
+    pointer: RawComPtr, interfaceId: Guid,
+    factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+): WinRTGeneratedDelegateReference =
+    constructGeneratedDelegate(pointer, interfaceId, WinRTObjectReferenceMarshalingType.Unknown, factory)
+
 /** The owned RCW lookup has already handled ABI null and existing projected identities. */
 internal expect fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 
-// The caller owns the returned delegate through its immediate Invoke. A Native
-// observer which can retain that RCW establishes persistent ownership before returning it.
+// With an invocation, an embedded Native result reserves one call before
+// publication. Finish it on scoped exit or drop the reservation on fallback.
+// Retained results omit the invocation and begin with no active calls.
 internal expect fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation? = null,
+    policy: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 internal expect fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership()
-internal expect fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation)
-
 internal expect fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation? = null)
 
 internal inline fun constructDelegateWithOwner(

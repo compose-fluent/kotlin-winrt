@@ -19,6 +19,42 @@ import org.junit.Test
 
 class ActivationMarshalingMetadataTest {
     @Test
+    fun raw_factory_contract_only_describes_sealed_direct_constructors() {
+        fun source(sealed: Boolean): String {
+            val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample", listOf(
+                WinRTTypeDefinition(
+                    namespace = "Sample", name = "IWidget", kind = WinRTTypeKind.Interface,
+                    iid = Guid("6d10e9a1-cb4f-4014-b7ba-cf785ea37e29"),
+                ),
+                WinRTTypeDefinition(
+                    namespace = "Sample", name = "IWidgetFactory", kind = WinRTTypeKind.Interface,
+                    iid = Guid("02e9c32c-886c-40bf-933f-14bf1ab07609"),
+                    methods = listOf(WinRTMethodDefinition(
+                        name = "Create", returnTypeName = "Sample.Widget",
+                        parameters = listOf(WinRTParameterDefinition("text", "String")),
+                    )),
+                ),
+                WinRTTypeDefinition(
+                    namespace = "Sample", name = "Widget", kind = WinRTTypeKind.RuntimeClass,
+                    isSealedType = sealed, defaultInterfaceName = "Sample.IWidget",
+                    activation = WinRTActivationShape(
+                        isActivatable = true, activatableFactoryInterfaceName = "Sample.IWidgetFactory",
+                        factories = listOf(WinRTAttributedFactoryShape("Sample.IWidgetFactory", WinRTAttributedFactoryKind.Activatable)),
+                    ),
+                ),
+            ))))
+            return KotlinProjectionGenerator().generate(model)
+                .single { it.relativePath.endsWith("/Widget.kt") }.contents.replace(Regex("\\s+"), " ")
+        }
+        val direct = source(true)
+        assertTrue(direct, "factoryConstructor" in direct && "rawFactory" in direct)
+        assertTrue(direct, "internal fun __winrtActivateRaw_create(text: String): RawAddress" in direct)
+        assertTrue(direct, "winRTActivateRawString(" in direct)
+        assertTrue(direct, "this(Metadata.__winrtFactory_create(text), kotlin.Unit)" in direct)
+        assertFalse("__winrtActivateRaw_" in source(false))
+    }
+
+    @Test
     fun activations_use_only_the_classifications_recognized_by_cswinrt() {
         // .cswinrt/src/cswinrt/helpers.h:get_marshaling_type_name
         val expected = mapOf(
@@ -50,15 +86,19 @@ class ActivationMarshalingMetadataTest {
             assertTrue(source, source.contains("ComWrappersSupport.wrapGeneratedSealedRuntimeClass(instance, Widget::class)"))
             assertTrue(source, source.contains("Widget(reference, false)"))
             val policy = if (type == WinRTObjectReferenceMarshalingType.Unknown) "WinRTObjectReferenceMarshalingType.Unknown" else "MARSHALING_TYPE"
-            assertTrue(source, source.contains("registerSealedRuntimeClassFactory(TYPE_HANDLE, $policy)"))
+            val fused = type == WinRTObjectReferenceMarshalingType.Agile
+            assertEquals(fused, source.contains("Widget(null, false, bits, canonical)"))
+            assertEquals(fused, source.contains("registerFusedRuntimeClassWrapper(this)"))
+            assertTrue(source, source.contains("registerSealedRuntimeClassFactory(TYPE_HANDLE, $policy"))
             assertTrue(source, source.contains("Widget(castOwnedInspectableReference(instance, Metadata.DEFAULT_INTERFACE_IID), registerIdentity)"))
             assertTrue(source, source.contains("if (__winrtRegisterIdentity)"))
             assertTrue(source, source.contains("this(castOwnedInspectableReference(_inner, Metadata.DEFAULT_INTERFACE_IID), true)"))
-            assertTrue(source, source.contains("this(ActivationFactory.activate(), true)"))
+            assertTrue(source, source.contains(if (fused) "this(null, true, 0L, false, Metadata._activationFactory)"
+                else "this(Metadata.__winrtActivate(), true)"))
             assertTrue(source, source.contains("Widget(castOwnedInspectableReference(reference, Metadata.DEFAULT_INTERFACE_IID), false)"))
             assertEquals(type != WinRTObjectReferenceMarshalingType.Unknown, source.contains("val MARSHALING_TYPE:"))
-            assertTrue(source, source.contains("fun wrapOwned(pointer: RawAddress)"))
-            assertTrue(source, source.contains("wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, $policy, Widget::class)"))
+            assertTrue(source, source.contains("@InternalWinRTApi public fun wrapOwned(pointer: RawAddress)"))
+            assertTrue(source, source.contains("wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, $policy, Widget::class"))
             val unsealed = model.copy(namespaces = model.namespaces.map { namespace ->
                 namespace.copy(types = namespace.types.map { it.copy(isSealedType = false) })
             })

@@ -130,6 +130,52 @@ class VerifyBinaryMarkerAbsentTaskTest {
     }
 
     @Test
+    fun packed_and_unpacked_klibs_check_the_same_nonempty_scope() {
+        val root = Files.createTempDirectory("verify-klib-scope-")
+        val project = ProjectBuilder.builder().withProjectDir(root.toFile()).build()
+        val unpacked = root.resolve("unpacked")
+        val packed = root.resolve("projection.klib")
+        val task = project.tasks.create("verifyKlibScope", VerifyBinaryMarkerAbsentTask::class.java)
+        task.markers.set(setOf("readPointer"))
+        task.archiveEntryPrefixes.set(setOf("default/linkdata/"))
+        task.artifactDescription.set("Native projection linkdata")
+        val report = task.verificationReport.get().asFile
+
+        fun writeKlib(linkdata: String?) {
+            val entries = buildMap {
+                put("default/ir/debugInfo.knd", "readPointer")
+                if (linkdata != null) put("default/linkdata/module", linkdata)
+            }
+            ZipOutputStream(Files.newOutputStream(packed)).use { archive ->
+                for ((name, value) in entries) {
+                    val file = unpacked.resolve(name)
+                    Files.createDirectories(file.parent)
+                    Files.writeString(file, value)
+                    archive.putNextEntry(ZipEntry(name))
+                    archive.write(value.encodeToByteArray())
+                    archive.closeEntry()
+                }
+            }
+            if (linkdata == null) Files.deleteIfExists(unpacked.resolve("default/linkdata/module"))
+        }
+        for (artifact in listOf(unpacked, packed)) {
+            task.binaryArtifacts.setFrom(artifact.toFile())
+            writeKlib("lowered")
+            task.verifyMarkerIsAbsent()
+            assertTrue(report.isFile)
+            writeKlib("readPointer")
+            val forbidden = runCatching { task.verifyMarkerIsAbsent() }.exceptionOrNull()
+            assertTrue(forbidden.toString(), forbidden?.message.orEmpty().contains("marker 'readPointer'"))
+            assertTrue(forbidden.toString(), forbidden?.message.orEmpty().contains("module"))
+            assertTrue(!report.exists())
+            writeKlib(null)
+            val missing = runCatching { task.verifyMarkerIsAbsent() }.exceptionOrNull()
+            assertTrue(missing.toString(), missing?.message.orEmpty().contains("default/linkdata/"))
+            assertTrue(!report.exists())
+        }
+    }
+
+    @Test
     fun scoped_marker_check_ignores_legal_codec_methods() {
         val artifact = copyFixtureClass("ScopedMarkerFixture")
         val project = ProjectBuilder.builder().withProjectDir(artifact.parent.toFile()).build()

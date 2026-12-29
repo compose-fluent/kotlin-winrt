@@ -41,56 +41,28 @@ data class WinRTTypeRef(
             WinRTTypeRefKind.Unknown -> "Any"
         }
 
-    fun normalized(): WinRTTypeRef =
-        when (kind) {
-            WinRTTypeRefKind.Named ->
-                named(
-                    qualifiedName = qualifiedName?.trim(),
-                    typeArguments = typeArguments.map(WinRTTypeRef::normalized),
-                    isByRef = isByRef,
-                    rawSignature = rawSignature?.trim()?.takeIf(String::isNotEmpty),
-                    requiredModifiers = requiredModifiers.normalizedModifiers(),
-                    optionalModifiers = optionalModifiers.normalizedModifiers(),
-                )
-
-            WinRTTypeRefKind.Array ->
-                array(
-                    elementType = (elementType ?: unknown()).normalized(),
-                    rank = arrayRank.coerceAtLeast(1),
-                    isByRef = isByRef,
-                    rawSignature = rawSignature?.trim()?.takeIf(String::isNotEmpty),
-                    requiredModifiers = requiredModifiers.normalizedModifiers(),
-                    optionalModifiers = optionalModifiers.normalizedModifiers(),
-                )
-
+    fun normalized(): WinRTTypeRef {
+        val signature = rawSignature?.trim()?.takeIf(String::isNotEmpty)
+        val required = requiredModifiers.normalizedModifiers()
+        val optional = optionalModifiers.normalizedModifiers()
+        return when (kind) {
+            WinRTTypeRefKind.Named -> named(
+                qualifiedName,
+                if (typeArguments.isEmpty()) emptyList() else typeArguments.map(WinRTTypeRef::normalized),
+                isByRef, signature, required, optional,
+            )
+            WinRTTypeRefKind.Array -> array(
+                (elementType ?: unknown()).normalized(), arrayRank, isByRef, signature, required, optional,
+            )
             WinRTTypeRefKind.GenericTypeParameter ->
-                genericTypeParameter(
-                    index = (genericParameterIndex ?: 0).coerceAtLeast(0),
-                    isByRef = isByRef,
-                    rawSignature = rawSignature?.trim()?.takeIf(String::isNotEmpty),
-                    requiredModifiers = requiredModifiers.normalizedModifiers(),
-                    optionalModifiers = optionalModifiers.normalizedModifiers(),
-                )
-
+                genericTypeParameter(genericParameterIndex ?: 0, isByRef, signature, required, optional)
             WinRTTypeRefKind.MethodTypeParameter ->
-                methodTypeParameter(
-                    index = (genericParameterIndex ?: 0).coerceAtLeast(0),
-                    isByRef = isByRef,
-                    rawSignature = rawSignature?.trim()?.takeIf(String::isNotEmpty),
-                    requiredModifiers = requiredModifiers.normalizedModifiers(),
-                    optionalModifiers = optionalModifiers.normalizedModifiers(),
-                )
-
-            WinRTTypeRefKind.Unknown ->
-                unknown(
-                    isByRef = isByRef,
-                    rawSignature = rawSignature?.trim()?.takeIf(String::isNotEmpty),
-                    requiredModifiers = requiredModifiers.normalizedModifiers(),
-                    optionalModifiers = optionalModifiers.normalizedModifiers(),
-                )
+                methodTypeParameter(genericParameterIndex ?: 0, isByRef, signature, required, optional)
+            WinRTTypeRefKind.Unknown -> unknown(isByRef, signature, required, optional)
         }
+    }
 
-    fun withByRef(value: Boolean = true): WinRTTypeRef = copy(isByRef = value)
+    fun withByRef(value: Boolean = true): WinRTTypeRef = if (value == isByRef) this else copy(isByRef = value)
 
     fun withSignatureFidelity(
         rawSignature: String? = this.rawSignature,
@@ -278,7 +250,7 @@ internal fun String.splitGenericArity(): Pair<String, Int> {
 }
 
 private fun List<String>.normalizedModifiers(): List<String> =
-    map(String::trim).filter(String::isNotEmpty).distinct().sorted()
+    if (isEmpty()) emptyList() else map(String::trim).filter(String::isNotEmpty).distinct().sorted()
 
 private fun splitGenericTypeArguments(arguments: String): List<String> {
     if (arguments.isBlank()) {

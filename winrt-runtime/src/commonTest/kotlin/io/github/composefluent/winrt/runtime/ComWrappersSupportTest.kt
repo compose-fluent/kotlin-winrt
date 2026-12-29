@@ -84,16 +84,16 @@ class ComWrappersSupportTest {
 
             override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? = null
         }
-        state.binding.store(WinRTManagedProjectionStateBinding(0, retired))
+        state.publish(WinRTManagedProjectionStateBinding(0, retired))
         assertEquals(RawAddress(8), state.tryBorrowInspectableAbi())
-        assertNull(state.binding.load())
+        assertNull(state.snapshot())
         assertEquals(RawAddress.Null, state.tryBorrowInspectableAbi())
 
         val current = object : WinRTManagedProjectionAbiSource by retired {}
         val published = WinRTManagedProjectionStateBinding(1, current).withInspectable(RawAddress(16))
-        state.binding.store(published)
+        state.publish(published)
         state.detachBinding(retired)
-        assertSame(published, state.binding.load())
+        assertSame(published, state.snapshot())
         assertEquals(RawAddress(16), state.tryBorrowInspectableAbi())
     }
 
@@ -116,7 +116,7 @@ class ComWrappersSupportTest {
             ): WinRTProjectionMarshaler? = null
         }
         val state = WinRTManagedProjectionState()
-        state.binding.store(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
+        state.publish(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
 
         assertEquals(expectedAbi, state.tryBorrowAbi(expectedInterfaceId))
         assertEquals(expectedAbi, state.tryBorrowAbi(expectedInterfaceId))
@@ -156,7 +156,7 @@ class ComWrappersSupportTest {
 
             override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? = null
         }
-        state.binding.store(WinRTManagedProjectionStateBinding(0, source))
+        state.publish(WinRTManagedProjectionStateBinding(0, source))
         assertEquals(inspectable, state.tryBorrowInspectableAbi())
         inspectable = RawAddress(24L)
         repeat(3) {
@@ -202,7 +202,7 @@ class ComWrappersSupportTest {
             }
         }
         val state = WinRTManagedProjectionState()
-        state.binding.store(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
+        state.publish(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
 
         val first = state.tryAcquireCallLease(managedValue, interfaceId)
         assertEquals(1, sourceCalls)
@@ -269,6 +269,63 @@ class ComWrappersSupportTest {
                     assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(p))
                 }
             }
+        }
+    }
+
+    @Test
+    fun borrowed_rcw_releases_its_queried_reference_when_a_projection_factory_throws() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("test.IBorrowedFailure", Guid("d8d45091-15a2-46a3-9177-84fad8a5de8a"))
+        val name = "test.BorrowedFailure"
+        try {
+            WinRTInspectableComObject(
+                interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(type.interfaceId, emptyList())),
+                defaultInterfaceId = type.interfaceId,
+                runtimeClassName = name,
+            ).use { host ->
+                val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+                val before = host.currentReferenceCount()
+                fun verify(requested: WinRTTypeHandle?, expected: IllegalStateException) {
+                    val failure = assertFailsWith<IllegalStateException> {
+                        ComWrappersSupport.createRcwForComObject(pointer, requested, tryUseCache = false)
+                    }
+                    assertSame(expected, failure)
+                    assertEquals(before, host.currentReferenceCount())
+                }
+
+                val interfaceFailure = IllegalStateException("interface")
+                ComWrappersSupport.registerInterfaceProjectionFactory(type) { throw interfaceFailure }
+                verify(type, interfaceFailure)
+                val typedFailure = IllegalStateException("typed")
+                ComWrappersSupport.registerTypedRcwFactory(type) { throw typedFailure }
+                verify(type, typedFailure)
+                assertSame(typedFailure, assertFailsWith<IllegalStateException> {
+                    WinRTSystemProjectionMarshalers.objectFromOwnedAbi(
+                        host.acquireReference(type.interfaceId), type, String::class,
+                    )
+                })
+                assertEquals(before, host.currentReferenceCount())
+                val classFailure = IllegalStateException("runtime class")
+                ComWrappersSupport.registerRuntimeClassFactory(name) { throw classFailure }
+                verify(null, classFailure)
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun borrowed_rcw_releases_inspectable_when_value_readback_without_a_class_name_fails() {
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { KnownHResults.E_FAIL.value }
+        val definition = WinRTInspectableInterfaceDefinition(IID.NullableInt, listOf(getter))
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = IID.NullableInt).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+            val before = host.currentReferenceCount()
+            val failure = assertFailsWith<WinRTRuntimeException> {
+                ComWrappersSupport.createRcwForComObject(pointer, tryUseCache = false)
+            }
+            assertEquals(KnownHResults.E_FAIL, failure.hResult)
+            assertEquals(before, host.currentReferenceCount())
         }
     }
 
@@ -394,6 +451,33 @@ class ComWrappersSupportTest {
             untyped.close()
             host.close()
             ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun canonical_lookup_backfills_the_hot_secondary_pointer_and_rejects_closed_wrappers() {
+        val alias = Guid("a94afb42-9871-42f3-b1c5-69c71c0f737c")
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(IID.IInspectable, alias).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },
+            runtimeClassName = "test.Alias",
+        ).use { host ->
+            host.createReference(alias).use { source ->
+                val pointer = source.pointer.asRawAddress()
+                val wrapper = ComWrappersSupport.wrapOwnedSealedRuntimeClass(
+                    host.ownedInspectablePointer(), WinRTTypeHandle("test.Alias", IID.IInspectable),
+                    WinRTObjectReferenceMarshalingType.Unknown, TestRuntimeClassWrapper::class,
+                ) { TestRuntimeClassWrapper(it) }
+                wrapper.nativeObject.use {
+                    assertNotEquals(pointer, it.pointer.asRawAddress())
+                    assertNull(tryFindOwnedRuntimeClassRcwCandidate(pointer))
+                    assertSame(wrapper, ComWrappersSupport.findObject(pointer, TestRuntimeClassWrapper::class))
+                    assertSame(wrapper, tryFindOwnedRuntimeClassRcwCandidate(pointer))
+                    val count = host.state.currentReferenceCount()
+                    assertSame(wrapper, tryConsumeOwnedRuntimeClassRcw(source.acquireOwnedPointer().asRawAddress(), TestRuntimeClassWrapper::class))
+                    assertEquals(count, host.state.currentReferenceCount())
+                }
+                assertNull(tryConsumeOwnedRuntimeClassRcw(pointer, TestRuntimeClassWrapper::class))
+            }
         }
     }
 
@@ -1248,6 +1332,39 @@ class ComWrappersSupportTest {
                 assertSame(first, WinRTObjectMarshaller.fromOwnedAbi(aliasPointer))
                 assertEquals(before - 1u, WinRTInspectableComObject.tryProbeReferenceCount(firstPointer))
             }
+        } finally {
+            wrapper?.nativeObject?.close()
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun owned_object_marshaller_prefers_a_live_direct_rcw_even_for_a_managed_target() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val managed = Any()
+        val host = WinRTInspectableComObject.inspectableBox(
+            value = managed,
+            runtimeClassName = "test.ManagedOwnedObjectWithRcw",
+        )
+        var wrapper: IWinRTObject? = null
+        try {
+            val pointer = host.ownedInspectablePointer()
+            val rcw = ComWrappersSupport.createRcwForOwnedComObject(pointer) as IWinRTObject
+            wrapper = rcw
+            val held = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertSame(rcw, WinRTObjectMarshaller.fromOwnedAbi(host.ownedInspectablePointer()))
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+
+            val uncached = ComWrappersSupport.projectOwnedInspectable(
+                host.ownedInspectablePointer(),
+                tryUseCache = false,
+                unwrapManaged = true,
+            )
+            assertSame(managed, uncached)
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertSame(rcw, WinRTObjectMarshaller.fromOwnedAbi(host.ownedInspectablePointer()))
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
         } finally {
             wrapper?.nativeObject?.close()
             host.close()
@@ -2134,7 +2251,7 @@ class ComWrappersSupportTest {
 
         // CsWinRT ComWrapperCache.GetValue must remain authoritative when the optional
         // object-owned binding is absent, including while a competing caller publishes it.
-        owner.winRTManagedProjectionState()!!.binding.store(null)
+        owner.winRTManagedProjectionState()!!.publish(null)
         assertNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(value, interfaceId))
         ComWrappersSupport.createCCWForObjectForMarshaling(value, interfaceId).use { marshaler ->
             assertEquals(directPointer, PlatformAbi.pointerKey(marshaler.abi))
@@ -2369,6 +2486,143 @@ class ComWrappersSupportTest {
             assertSame(managed, found)
             assertEquals("test.ManagedType", info.runtimeClassName)
             assertTrue(info.interfaceIds.contains(interfaceId))
+        }
+    }
+
+    @Test
+    fun composable_projection_returns_each_successful_factory_output_on_failure() {
+        val iid = Guid("68de97b8-54b5-4d9d-a8a5-1289d59ae2f4")
+        val missing = Guid("68de97b8-54b5-4d9d-a8a5-1289d59ae2f5")
+        val interfaces = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerCcwFactory(TestComposableManagedType::class) {
+                WinRTCcwDefinition(interfaceDefinitions = interfaces, defaultInterfaceId = iid)
+            }
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = iid).use { host ->
+                val value = TestComposableManagedType("failed")
+                val before = host.currentReferenceCount()
+                // An aliased pair of outputs still carries two independent references.
+                val unsupported = assertFailsWith<WinRTUnsupportedOperationException> {
+                    ComWrappersSupport.createComposableCCWForObject(value, null, missing) { _ ->
+                        WinRTComposableFactoryResult(
+                            host.acquireReference(IID.IInspectable).asRawComPtr(),
+                            host.acquireReference(IID.IInspectable).asRawComPtr(),
+                        )
+                    }
+                }
+                assertEquals(KnownHResults.E_NOINTERFACE, unsupported.hResult)
+                assertEquals(before, host.currentReferenceCount())
+                for (outer in listOf(null, iid)) {
+                    val invalid = assertFailsWith<WinRTUnsupportedOperationException> {
+                        ComWrappersSupport.createComposableCCWForObject(value, outer) { _, inner, instance ->
+                            PlatformAbi.writePointer(inner, host.acquireReference(IID.IInspectable))
+                            PlatformAbi.writePointer(instance, RawAddress.Null)
+                            KnownHResults.S_OK.value
+                        }
+                    }
+                    assertEquals(KnownHResults.E_POINTER, invalid.hResult)
+                    assertEquals(before, host.currentReferenceCount())
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun composable_instance_tear_off_is_retired_before_its_last_release() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("80891084-5ee1-4c7b-92cf-efa84a20b753")
+        val interfaces = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))
+        val value = TestComposableManagedType("tear-off")
+        ComWrappersSupport.clearRegistriesForTests()
+        val replacement = Any()
+        val nextHost = WinRTInspectableComObject.inspectableBox(replacement)
+        try {
+            ComWrappersSupport.registerCcwFactory(TestComposableManagedType::class) {
+                WinRTCcwDefinition(interfaceDefinitions = interfaces, defaultInterfaceId = iid)
+            }
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = iid).use { target ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val source = PlatformAbi.allocatePointerSlot(scope)
+                    val table = PlatformAbi.allocatePointerArray(scope, 3)
+                    PlatformAbi.writePointer(source, table)
+                    val p = ComAbiValueKind.Pointer
+                    var references = 1
+                    var staleQueries = 0
+                    var visibleDuringQuery = false
+                    var visibleDuringRelease = false
+                    ComAbiInteropBridge.createRawInt32Callback(listOf(p, p, p)) { args ->
+                        val id = PlatformAbi.readGuid(args[1] as RawAddress)
+                        if (references == 0) staleQueries++
+                        if (id == iid) visibleDuringQuery = WinRTInspectableComObject.findManagedValue(source) === value
+                        PlatformAbi.writePointer(args[2] as RawAddress, target.acquireReference(id))
+                        KnownHResults.S_OK.value
+                    }.use { query ->
+                        ComAbiInteropBridge.createRawInt32Callback(listOf(p)) { ++references }.use { add ->
+                            ComAbiInteropBridge.createRawInt32Callback(listOf(p)) {
+                                visibleDuringRelease = WinRTInspectableComObject.findManagedValue(source) != null
+                                if (--references == 0) nextHost.registerExternalPointerAlias(source)
+                                references
+                            }.use { release ->
+                                PlatformAbi.writePointerAt(table, 0, query.pointer)
+                                PlatformAbi.writePointerAt(table, 1, add.pointer)
+                                PlatformAbi.writePointerAt(table, 2, release.pointer)
+                                ComWrappersSupport.createComposableCCWForObject(value, null, iid) { _ ->
+                                    WinRTComposableFactoryResult(PlatformAbi.nullComPtr, source.asRawComPtr())
+                                }.use { composed ->
+                                    value.composableReference = composed
+                                    assertEquals(0, references)
+                                    assertEquals(0, staleQueries)
+                                    assertTrue(visibleDuringQuery)
+                                    assertFalse(visibleDuringRelease)
+                                    val address = composed.instance.pointer.asRawAddress()
+                                    assertSame(value, ComWrappersSupport.findObject<TestComposableManagedType>(address))
+                                }
+                                // Closing the previous host must not erase a reentrant claimant of this address.
+                                assertSame(replacement, WinRTInspectableComObject.findManagedValue(source))
+                            }
+                        }
+                    }
+                }
+                assertEquals(1, target.currentReferenceCount())
+            }
+        } finally {
+            nextHost.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun composable_factory_borrows_a_nonprimary_inspectable_and_balances_delegation() {
+        val primary = Guid("454a2694-04fb-41b9-bf2b-561bcbe38731")
+        val inspectable = Guid("f237dab9-e0fe-4b89-ac1c-5b40bee30543")
+        val interfaces = listOf(
+            WinRTInspectableInterfaceDefinition(primary, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+            WinRTInspectableInterfaceDefinition(inspectable, emptyList()),
+        )
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerStaticCcwDefinition(TestComposableManagedType::class, WinRTCcwDefinition(interfaces, primary))
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = inspectable).use { inner ->
+                var borrowed = RawAddress.Null
+                val page = TestComposableManagedType("delegating")
+                ComWrappersSupport.createComposableCCWForObject(page, primary, inspectable) { base ->
+                    borrowed = base
+                    assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(base))
+                    val owned = inner.acquireReference(IID.IInspectable)
+                    WinRTPlatformApi.addRefRaw(base)
+                    WinRTComposableFactoryResult(owned.asRawComPtr(), base.asRawComPtr())
+                }.use { reference ->
+                    assertNotEquals(reference.outer.pointer.asRawAddress(), borrowed)
+                    assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(borrowed))
+                }
+                assertNull(WinRTInspectableComObject.tryProbeReferenceCount(borrowed))
+                assertEquals(1, inner.currentReferenceCount())
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
         }
     }
 

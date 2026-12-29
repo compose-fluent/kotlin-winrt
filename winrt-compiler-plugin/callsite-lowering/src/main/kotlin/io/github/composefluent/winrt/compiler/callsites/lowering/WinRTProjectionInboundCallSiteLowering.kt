@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.jvm.lower.getFileClassInfo
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.builders.irAnnotation
@@ -68,39 +69,33 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.security.MessageDigest
-import java.util.Collections
-import java.util.WeakHashMap
 
-internal fun lowerWinRTProjectionInboundCallSites(
+private val inboundEntryPointName = Name.identifier(WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME.substringAfterLast('.'))
+
+internal class InboundCallSites {
+    val semanticFunctions = mutableListOf<IrSimpleFunction>()
+    val markers = mutableListOf<IrCall>()
+    val markerFiles = mutableSetOf<IrFile>()
+
+    fun collect(function: IrSimpleFunction) {
+        if (function.annotations.any(::isInboundCallSiteAnnotation)) semanticFunctions += function
+    }
+
+    fun collect(call: IrCall, file: IrFile) {
+        if (call.symbol.owner.name == inboundEntryPointName &&
+            call.symbol.owner.fqNameWhenAvailable?.asString() == WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME) {
+            markers += call
+            markerFiles += file
+        }
+    }
+}
+
+internal fun InboundCallSites.lowerWinRTProjectionInboundCallSites(
     moduleFragment: IrModuleFragment,
     pluginContext: org.jetbrains.kotlin.backend.common.extensions.IrPluginContext,
     context: WinRTCallSiteLoweringContext,
-    nativeCaptureFunctions: Set<IrSimpleFunction> = emptySet(),
+    nativeCaptureFunctions: Set<IrSimpleFunction>,
 ) {
-    val semanticFunctions = mutableListOf<IrSimpleFunction>()
-    val markers = mutableListOf<IrCall>()
-    moduleFragment.acceptChildrenVoid(
-        object : IrVisitorVoid() {
-            override fun visitElement(element: IrElement) {
-                element.acceptChildrenVoid(this)
-            }
-
-            override fun visitCall(expression: IrCall) {
-                if (expression.symbol.owner.fqNameWhenAvailable?.asString() == WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME) {
-                    markers += expression
-                }
-                super.visitCall(expression)
-            }
-
-            override fun visitSimpleFunction(declaration: IrSimpleFunction) {
-                if (declaration.annotations.any(::isInboundCallSiteAnnotation)) {
-                    semanticFunctions += declaration
-                }
-                super.visitSimpleFunction(declaration)
-            }
-        },
-    )
     if (semanticFunctions.isEmpty()) {
         if (markers.isNotEmpty()) pluginContext.reportInboundMarkerError(
             "requires a reference to a local @WinRTProjectionInboundCallSite function",
@@ -139,7 +134,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
         it.arguments.firstOrNull()?.unboundInboundTarget()
     }.toSet()
     semanticFunctions.forEach { function ->
-        if (function in loweredInboundSemanticFunctions) return@forEach
+        if (function.isInboundCallLowered) return@forEach
         (if (function in nativeCaptureFunctions) null else validateDirectInboundCallSite(function, context.projectedTypes))?.let { detail ->
             pluginContext.reportInboundError(function, detail)
             return@forEach
@@ -153,7 +148,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
             return@forEach
         }
         if (function !in nativeCaptureFunctions) lowerSemanticTodoToUnit(function, pluginContext)
-        loweredInboundSemanticFunctions += function
+        function.isInboundCallLowered = true
         if (function.symbol !in requestedEntries) return@forEach
         val entry = synthesizeDirectInboundEntry(
             semantic = function,
@@ -167,7 +162,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
     }
 
     val consumedAliases = mutableSetOf<IrVariable>()
-    moduleFragment.transformChildrenVoid(
+    markerFiles.transformProjectionFiles(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val transformed = super.visitCall(expression) as IrCall
@@ -496,7 +491,7 @@ private class InboundRuntimeSymbols private constructor(
                 .functionN(signatureTypes.size - 1)
                 .symbol
                 .typeWith(signatureTypes)
-            val functionReference = nativeFunctionReference(pluginContext, builder.scope.getLocalDeclarationParent(), entry, functionType)
+            val functionReference = projectionFunctionReference(pluginContext, builder.scope.getLocalDeclarationParent(), entry, functionType)
             val staticFunctionPointer = builder.irCallWithSubstitutedType(
                 callee = staticCFunction,
                 typeArguments = signatureTypes,
@@ -665,10 +660,8 @@ private fun IrExpression.unboundInboundTarget(
 
 // CsWinRT distinguishes Do_Abi entries by their semantic vtable method. Equal physical
 // carriers do not make Int/UInt overloads (or their managed bodies) interchangeable.
-private fun inboundSignatureId(function: IrSimpleFunction): String = MessageDigest.getInstance("SHA-256")
-    .digest(function.symbol.callSiteSignature().toByteArray(Charsets.UTF_8))
-    .take(16)
-    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+private fun inboundSignatureId(function: IrSimpleFunction): String =
+    function.symbol.callSiteSignature().abiSymbolSuffix(16)
 
 private fun org.jetbrains.kotlin.backend.common.extensions.IrPluginContext.reportInboundMarkerError(detail: String) {
     reportWinRTError("kotlin-winrt inbound entry point $detail.")
@@ -754,6 +747,4 @@ private val WINRT_INBOUND_RESULT_WRITER_NAMES = mapOf(
     WinRTProjectionCallSiteAbiCarrier.FLOAT64 to "winRTProjectionInboundWriteFloat64",
 )
 
-private val loweredInboundSemanticFunctions = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrSimpleFunction, Boolean>()),
-)
+private var IrSimpleFunction.isInboundCallLowered by irFlag(copyByDefault = false)

@@ -42,6 +42,32 @@ data class KotlinWinRTAuthoredTypeCandidate(
     val sourceSetName: String? = null,
 )
 
+/** Store candidates before applying the compilation-wide inheritance rule. An untouched
+ * base can become exportable when the last derived source disappears. */
+internal class AuthoringSourceFacts(
+    val names: List<String>,
+    val bases: Set<String>,
+    private val candidates: List<KotlinWinRTAuthoredTypeCandidate>,
+) {
+    fun encode(): String = names.joinToString("\t") + "\n" + bases.joinToString("\t") + "\n" +
+        KotlinWinRTAuthoringCandidateFile.encode(candidates)
+
+    companion object {
+        fun decode(value: String): AuthoringSourceFacts {
+            val (names, bases, candidates) = value.split('\n', limit = 3)
+            return AuthoringSourceFacts(names.split('\t').filter(String::isNotEmpty),
+                bases.split('\t').filterTo(mutableSetOf(), String::isNotEmpty),
+                KotlinWinRTAuthoringCandidateFile.decode(candidates.lines()))
+        }
+
+        fun eligible(facts: List<AuthoringSourceFacts>): List<KotlinWinRTAuthoredTypeCandidate> {
+            val bases = facts.flatMapTo(hashSetOf()) { it.bases }
+            return facts.asSequence().flatMap { it.candidates }.filterNot { it.sourceTypeName in bases }
+                .distinctBy { it.sourceTypeName }.sortedBy { it.sourceTypeName }.toList()
+        }
+    }
+}
+
 data class KotlinWinRTAuthoredRuntimeClassAnnotation(
     val baseClassName: String? = null,
     val interfaceNames: List<String> = emptyList(),
@@ -82,22 +108,29 @@ object KotlinWinRTAuthoringCandidateFile {
         if (!Files.exists(path)) {
             return emptyList()
         }
-        return Files.readAllLines(path)
-            .mapIndexedNotNull { index, line ->
-                if (line.isBlank()) {
-                    null
-                } else {
-                    parseLine(line)
-                        ?: throw IllegalArgumentException(
-                            "kotlin-winrt authored candidate row ${index + 1} in $path is malformed.",
-                        )
-                }
-            }
+        return decode(Files.readAllLines(path), path.toString())
     }
+
+    internal fun decode(lines: List<String>, path: String = "compiler state"): List<KotlinWinRTAuthoredTypeCandidate> =
+        lines.mapIndexedNotNull { index, line ->
+            if (line.isBlank()) {
+                null
+            } else {
+                parseLine(line)
+                    ?: throw IllegalArgumentException(
+                        "kotlin-winrt authored candidate row ${index + 1} in $path is malformed.",
+                    )
+            }
+        }
 
     fun write(path: Path, candidates: List<KotlinWinRTAuthoredTypeCandidate>) {
         path.parent?.let(Files::createDirectories)
-        val content = candidates.joinToString(separator = "\n", postfix = if (candidates.isEmpty()) "" else "\n") { candidate ->
+        val content = encode(candidates)
+        if (!Files.isRegularFile(path) || Files.readString(path) != content) path.writeText(content)
+    }
+
+    internal fun encode(candidates: List<KotlinWinRTAuthoredTypeCandidate>): String =
+        candidates.joinToString(separator = "\n", postfix = if (candidates.isEmpty()) "" else "\n") { candidate ->
             listOf(
                 candidate.packageName,
                 candidate.className,
@@ -114,12 +147,6 @@ object KotlinWinRTAuthoringCandidateFile {
                 if (candidate.sourceSetName == null) columns else columns + candidate.sourceSetName
             }.joinToString("\t")
         }
-        if (!Files.isRegularFile(path) || Files.readString(path) != content) {
-            path.writeText(
-                content,
-            )
-        }
-    }
 
     private fun parseLine(line: String): KotlinWinRTAuthoredTypeCandidate? {
         val parts = line.split('\t')
@@ -200,6 +227,7 @@ private class AuthoringMetadataIndex(
 ) : AbstractMap<String, IndexedWinRTType>() {
     override val entries: Set<Map.Entry<String, IndexedWinRTType>> get() = types.entries
     override fun get(key: String): IndexedWinRTType? = types[key]
+    override fun containsKey(key: String): Boolean = types.containsKey(key)
 
     private val insensitive = java.util.TreeMap<String, IndexedValue<IndexedWinRTType>>(String.CASE_INSENSITIVE_ORDER).apply {
         types.values.forEachIndexed { index, type ->
@@ -220,29 +248,25 @@ private class AuthoringMetadataIndex(
     }
 }
 
-fun writeAuthoringMetadataIndex(
-    model: WinRTMetadataModel,
-    output: Path,
-) {
-    writeAuthoringMetadataIndex(
-        model.namespaces
-            .flatMap { namespace -> namespace.types }
-            .map { type ->
-                IndexedWinRTType(
-                    qualifiedName = type.qualifiedName,
-                    kind = type.kind.name,
-                    overridableInterfaces = type.implementedInterfaces
-                        .filter { implementation -> implementation.isOverridable }
-                        .map { implementation -> implementation.interfaceName }
-                        .distinct()
-                        .sorted(),
-                    baseTypeName = type.baseTypeName.orEmpty(),
-                    iid = type.iid,
-                )
-            },
-        output,
-    )
-}
+fun WinRTMetadataModel.authoringMetadataIndexTypes(): List<IndexedWinRTType> =
+    namespaces
+        .flatMap { namespace -> namespace.types }
+        .map { type ->
+            IndexedWinRTType(
+                qualifiedName = type.qualifiedName,
+                kind = type.kind.name,
+                overridableInterfaces = type.implementedInterfaces
+                    .filter { implementation -> implementation.isOverridable }
+                    .map { implementation -> implementation.interfaceName }
+                    .distinct()
+                    .sorted(),
+                baseTypeName = type.baseTypeName.orEmpty(),
+                iid = type.iid,
+            )
+        }
+
+fun writeAuthoringMetadataIndex(model: WinRTMetadataModel, output: Path) =
+    writeAuthoringMetadataIndex(model.authoringMetadataIndexTypes(), output)
 
 fun writeAuthoringMetadataIndex(
     types: Iterable<IndexedWinRTType>,

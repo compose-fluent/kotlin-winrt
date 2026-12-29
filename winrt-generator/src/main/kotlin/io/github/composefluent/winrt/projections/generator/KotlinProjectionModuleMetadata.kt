@@ -70,6 +70,49 @@ private fun KotlinProjectionAbiTypeBinding.hasUnmappedIidArgument(): Boolean =
         (kind == KotlinProjectionAbiValueKind.ProjectedInterface && customObjectAbi(this) == null &&
             typeArguments.all { it.hasUnmappedIidArgument() })
 
+// A metadata IID is safe to embed only if every argument has the same signature
+// in the generated projection, including mapped interfaces and value layouts.
+internal fun KotlinProjectionAbiTypeBinding.verifiedClosedIid(): Guid? {
+    if (typeArguments.isEmpty()) return null
+    return projectedSignature()?.let(ParameterizedInterfaceId::createFromSignature)
+}
+
+internal fun KotlinProjectionAbiTypeBinding.runtimeClassSignatureIid(): Guid? = customObjectAbi(this)?.interfaceId ?: interfaceId
+
+private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
+    val signature = guidSignature ?: return null
+    if (kind == KotlinProjectionAbiValueKind.Enum) {
+        val underlying = winRTFundamentalTypeForName(enumUnderlyingType?.name ?: "Int32") ?: return null
+        return signature.takeIf { it == "enum($resolvedTypeName;${underlying.guidSignatureFragment()})" }
+    }
+    if (kind == KotlinProjectionAbiValueKind.Struct) {
+        if (structFieldBindings.isEmpty()) return null
+        val fields = structFieldBindings.map { it.projectedSignature() ?: return null }
+        return signature.takeIf { it == "struct($resolvedTypeName;${fields.joinToString(";")})" }
+    }
+    if (typeArguments.isEmpty()) {
+        val projected = when (kind) {
+            KotlinProjectionAbiValueKind.Object -> WinRTTypeSignature.object_().render()
+            KotlinProjectionAbiValueKind.GuidValue -> WinRTTypeSignature.guidValue().render()
+            KotlinProjectionAbiValueKind.ProjectedInterface ->
+                interfaceId?.takeIf { customObjectAbi(this) == null }?.let { WinRTTypeSignature.guid(it).render() }
+            KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
+                runtimeClassSignatureIid()?.let { WinRTTypeSignature.runtimeClass(resolvedTypeName, WinRTTypeSignature.guid(it)).render() }
+            else -> winRTFundamentalTypeForName(typeName)?.takeIf { it.toProjectionAbiValueKind() == kind }?.guidSignatureFragment()
+        }
+        return signature.takeIf { it == projected }
+    }
+    val generic = when (kind) {
+        KotlinProjectionAbiValueKind.ProjectedInterface -> interfaceId?.takeIf { customObjectAbi(this) == null }
+        KotlinProjectionAbiValueKind.Delegate -> interfaceId?.takeIf { it == delegateInvokeShape?.interfaceId }
+        KotlinProjectionAbiValueKind.Reference, KotlinProjectionAbiValueKind.ReferenceArray ->
+            interfaceId?.takeIf { typeArguments.size == 1 }
+        else -> (mappedSignature as? MappedInterfaceSignature.Collection)?.takeIf { it.roles.size == typeArguments.size }?.iid
+    } ?: return null
+    val arguments = typeArguments.map { it.projectedSignature() ?: return null }
+    return signature.takeIf { it == parameterizedProjectionSignature(generic, *arguments.toTypedArray()) }
+}
+
 // The generated class adapter uses the WinMD class name and its default interface GUID.
 // A parameterized default interface or custom projection has a different signature recipe.
 private fun KotlinProjectionAbiTypeBinding.hasGeneratedRuntimeClassSignature(): Boolean {
@@ -90,7 +133,7 @@ internal fun closedVectorSignature(genericIid: Guid, element: KotlinProjectionAb
 }
 
 internal fun KotlinProjectionRenderer.closedVectorViewInterfaceId(element: KotlinProjectionAbiTypeBinding): CodeBlock? =
-    closedVectorSignature(WinRTCollectionInterfaceIds.iVectorView, element)?.let(::hoistClosedProjectionIid)
+    closedVectorSignature(WinRTCollectionInterfaceIds.iVectorView, element)?.let(::closedProjectionIid)
 
 internal fun KotlinProjectionRenderer.closedMapInterfaceId(
     genericIid: Guid,
@@ -110,19 +153,33 @@ internal fun KotlinProjectionRenderer.closedMapIterationArguments(binding: Kotli
     val entry = closedMapSignature(WinRTCollectionInterfaceIds.iKeyValuePair, binding.typeArguments[0], binding.typeArguments[1])
         ?: return emptyList()
     return listOf(WinRTCollectionInterfaceIds.iIterable, WinRTCollectionInterfaceIds.iIterator).map { iid ->
-        hoistClosedProjectionIid(parameterizedProjectionSignature(iid, entry))
+        closedProjectionIid(parameterizedProjectionSignature(iid, entry))
     }
 }
 
-internal fun KotlinProjectionRenderer.hoistClosedProjectionIid(signature: String): CodeBlock =
-    hoistProjectionIid(ParameterizedInterfaceId.createFromSignature(signature), signature)
+// A codec may be discarded after planning. Only callers emitting a reference outside
+// a codec should retain its metadata independently of the codec dependency graph.
+internal fun KotlinProjectionRenderer.retainProjectionMetadata(expression: CodeBlock): CodeBlock {
+    modulePlatformAbiCalls?.retainMetadataReference(expression)
+    return expression
+}
 
-internal fun KotlinProjectionRenderer.hoistProjectionIid(iid: Guid, key: String = iid.toString()): CodeBlock {
-    val initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, iid.toString())
+internal fun KotlinProjectionRenderer.hoistClosedProjectionIid(signature: String): CodeBlock =
+    retainProjectionMetadata(closedProjectionIid(signature))
+
+internal fun KotlinProjectionRenderer.closedProjectionIid(signature: String): CodeBlock =
+    projectionIid(ParameterizedInterfaceId.createFromSignature(signature), signature)
+
+internal fun KotlinProjectionRenderer.hoistProjectionIid(iid: Guid): CodeBlock =
+    retainProjectionMetadata(projectionIid(iid, iid.toString()))
+
+internal fun Guid.literal(): CodeBlock = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, toString())
+
+private fun KotlinProjectionRenderer.projectionIid(iid: Guid, key: String): CodeBlock {
     val support = modulePlatformAbiCalls
-    if (support?.sharesTypedInputs != true) return fileIids?.reference(iid, initializer) ?: initializer
-    return support.registerMetadataExpression("closed-interface-id|$key", GUID_CLASS_NAME, initializer)
-        .also(support::retainMetadataReference)
+    if (support?.sharesTypedInputs == true) return support.registerClosedIid("closed-interface-id|$key", iid)
+    val initializer = iid.literal()
+    return fileIids?.reference(iid, initializer) ?: initializer
 }
 
 internal fun KotlinProjectionRenderer.closedInterfaceIdOrDynamic(

@@ -5,6 +5,7 @@ import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.lang.invoke.MethodHandles
 import java.lang.module.ModuleFinder
 import java.lang.ref.WeakReference
 import java.lang.reflect.InvocationTargetException
@@ -17,7 +18,28 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 
+private fun resolveDuringInitialization() = winRTJvmProjectionInboundEntryPoint(
+    FailingInboundOwner::class.java.name, "invoke", MethodHandles.lookup(),
+)
+
+private object FailingInboundOwner {
+    init {
+        // Reentry can publish the pointer before this initializer completes.
+        if (resolveDuringInitialization() != RawAddress.Null) error("after callback registration")
+    }
+
+    @JvmStatic
+    private fun invoke(self: Long): Int = self.toInt()
+}
+
 class WinRTJvmInboundLifetimeTest {
+    @Test
+    fun cached_entry_still_observes_failed_owner_initialization() {
+        val failure = assertFailsWith<ExceptionInInitializerError> { resolveDuringInitialization() }
+        assertEquals("after callback registration", failure.cause?.message)
+        assertFailsWith<NoClassDefFoundError> { resolveDuringInitialization() }
+    }
+
     @Test
     fun closed_named_module_uses_caller_lookup_and_releases_scoped_loader() = fixture { classes ->
         val (reference, closedScope) = invokeNamedModule(classes)
@@ -39,13 +61,17 @@ class WinRTJvmInboundLifetimeTest {
         val loader = controller.layer().findLoader("boundary.callbacks")
         val scope = WinRTJvmProjectionInboundScope(loader)
         val entry = loader.loadClass("boundary.callback.Callback").getMethod("entry")
+        val lifetime: EventEntryLifetime
         try {
             val pointer = entry.invoke(null) as Long
+            lifetime = EventEntryLifetime(RawAddress(pointer))
+            lifetime.checkOpen()
             assertEquals(pointer, entry.invoke(null))
             assertEquals(73, Linker.nativeLinker().downcallHandle(MemorySegment.ofAddress(pointer),
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG)).invokeWithArguments(0L))
             assertFailsWith<IllegalStateException> { WinRTJvmProjectionInboundScope(loader) }
         } finally { scope.close() }
+        assertFailsWith<IllegalStateException> { lifetime.checkOpen() }
         assertIs<IllegalStateException>(assertFailsWith<InvocationTargetException> { entry.invoke(null) }.cause)
         return WeakReference(loader) to scope
     }

@@ -100,6 +100,22 @@ class WinRTMetadataModelCodecTest {
 
         assertEquals(model, WinRTMetadataModelCodec.read(path))
         assertEquals("kotlin-winrt-normalized-model-v1", Files.readString(path).substringAfter("\"header\":\"").substringBefore('"'))
+
+        val binary = directory.resolve("model.bin")
+        WinRTMetadataModelCodec.writeBinaryAtomic(binary, model)
+        val roundTrip = WinRTMetadataModelCodec.read(binary)
+        assertEquals(model.normalized(), roundTrip)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binary))
+        assertEquals(java.util.HexFormat.of().formatHex(digest), WinRTMetadataModelCodec.fingerprint(roundTrip))
+        Files.write(binary, Files.readAllBytes(binary).dropLast(1).toByteArray())
+        assertThrows(IllegalArgumentException::class.java) { WinRTMetadataModelCodec.read(binary) }
+
+        val compact = directory.resolve("portable.json")
+        WinRTMetadataModelCodec.writeCompactAtomic(compact, model)
+        val decoded = WinRTMetadataModelCodec.read(compact)
+        assertEquals(model, decoded)
+        assertEquals(WinRTMetadataModelCodec.fingerprint(model), WinRTMetadataModelCodec.fingerprint(decoded))
+        org.junit.Assert.assertTrue(Files.size(compact) < Files.size(path))
     }
 
     @Test
@@ -149,6 +165,50 @@ class WinRTMetadataModelCodecTest {
         val decoded = WinRTMetadataModelCodec.read(path)
         assertEquals(normalized, decoded)
         org.junit.Assert.assertSame(decoded, decoded.normalized())
+    }
+
+    @Test
+    fun normalized_lookup_is_read_only_preserves_shadowing_and_stays_out_of_the_codec() {
+        val nested = WinRTTypeDefinition("App", "Group.Nested", WinRTTypeKind.RuntimeClass)
+        val sibling = WinRTTypeDefinition("App", "Other", WinRTTypeKind.RuntimeClass)
+        val direct = WinRTTypeDefinition("App.Group", "Nested", WinRTTypeKind.Interface)
+        val model = WinRTMetadataModel(listOf(
+            WinRTNamespace("App", listOf(nested, sibling)), WinRTNamespace("App.Group", listOf(direct)),
+        )).normalized()
+        val before = WinRTMetadataModelCodec.fingerprint(model)
+        val index = model.typesByQualifiedName
+        org.junit.Assert.assertSame(index, buildTypesByQualifiedName(model))
+        assertEquals(listOf("App.Group.Nested", "App.Other"), index.keys.toList())
+        assertEquals(direct, index[direct.qualifiedName])
+        val mutable = index as MutableMap<String, WinRTTypeDefinition>
+        assertThrows(UnsupportedOperationException::class.java) { mutable.clear() }
+        assertThrows(UnsupportedOperationException::class.java) { mutable.entries.first().setValue(nested) }
+        assertEquals(before, WinRTMetadataModelCodec.fingerprint(model))
+        val path = temporary.newFile().toPath()
+        WinRTMetadataModelCodec.writeAtomic(path, model)
+        val document = Json.parseToJsonElement(Files.readString(path)) as JsonObject
+        assertEquals(setOf("namespaces", "windowsSdkSelections"), (document.getValue("model") as JsonObject).keys)
+        val raw = model.copy(namespaces = model.namespaces.reversed())
+        org.junit.Assert.assertNotSame(raw.typesByQualifiedName, raw.typesByQualifiedName)
+        assertEquals(nested, raw.typesByQualifiedName[nested.qualifiedName])
+    }
+
+    @Test
+    fun changing_sdk_selection_reuses_only_normalized_namespaces_and_validates_contracts() {
+        val model = WinRTMetadataModel(listOf(WinRTNamespace(" Sample ", emptyList()))).normalized()
+        val contract = WinRTWindowsSdkContract(" Sample.Contract ", " 2.0.0.0 ")
+        val sdk = WinRTWindowsSdkSelection(" 10.0.2.0 ", listOf(contract, contract))
+        val selections = listOf(sdk, WinRTWindowsSdkSelection("10.0.1.0", emptyList()), sdk)
+        val selected = model.withWindowsSdkSelections(selections)
+        assertEquals(model.copy(windowsSdkSelections = selections).normalized(), selected)
+        org.junit.Assert.assertSame(model.namespaces, selected.namespaces)
+        org.junit.Assert.assertSame(selected, selected.normalized())
+        assertEquals(model, selected.withWindowsSdkSelections(emptyList()))
+        val changed = selected.copy(namespaces = listOf(WinRTNamespace(" Other ", emptyList())))
+        assertEquals(changed.normalized(), changed.withWindowsSdkSelections(selected.windowsSdkSelections))
+        assertThrows(IllegalArgumentException::class.java) {
+            model.withWindowsSdkSelections(listOf(sdk.copy(contracts = listOf(contract.copy(name = "")))))
+        }
     }
 
     @Test

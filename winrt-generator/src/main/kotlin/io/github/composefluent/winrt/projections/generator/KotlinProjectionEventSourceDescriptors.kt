@@ -101,27 +101,22 @@ internal fun WinRTTypeRef.containsOpenGenericType(): Boolean =
         typeArguments.any(WinRTTypeRef::containsOpenGenericType) ||
         elementType?.containsOpenGenericType() == true
 
+internal fun KotlinTypeProjectionPlan.eventSourceKey(event: WinRTEventDefinition): Pair<String, String>? {
+    if (!event.isStatic) {
+        val source = boundInstanceEventSource(event) ?: return null
+        return source.ownerTypeName to source.eventTypeBinding.typeName
+    }
+    val slot = "STATIC_${event.name.uppercase()}_ADD_SLOT"
+    val binding = staticMemberBindings.firstOrNull { it.bindingName == slot } ?: return null
+    val type = eventInvokeDescriptors.firstOrNull { it.eventName == event.name && it.isStatic }
+        ?.delegateTypeName ?: event.delegateTypeName
+    return binding.ownerInterfaceQualifiedName to type
+}
+
 private fun List<KotlinTypeProjectionPlan>.requiredEventSourceDescriptorKeys(): Set<Pair<String, String>> =
     buildSet {
         for (plan in this@requiredEventSourceDescriptorKeys) {
-            plan.type.events
-                .filterNot { event -> event.isStatic }
-                .forEach { event ->
-                    val eventSource = plan.boundInstanceEventSource(event) ?: return@forEach
-                    add(eventSource.ownerTypeName to eventSource.eventTypeBinding.typeName)
-                }
-            plan.type.events
-                .filter { event -> event.isStatic }
-                .forEach { event ->
-                    val binding = plan.staticMemberBindings.firstOrNull {
-                        it.bindingName == "STATIC_${event.name.uppercase()}_ADD_SLOT"
-                    } ?: return@forEach
-                    val eventTypeName = plan.eventInvokeDescriptors
-                        .firstOrNull { descriptor -> descriptor.eventName == event.name && descriptor.isStatic }
-                        ?.delegateTypeName
-                        ?: event.delegateTypeName
-                    add(binding.ownerInterfaceQualifiedName to eventTypeName)
-                }
+            for (event in plan.type.events) plan.eventSourceKey(event)?.let(::add)
         }
     }
 

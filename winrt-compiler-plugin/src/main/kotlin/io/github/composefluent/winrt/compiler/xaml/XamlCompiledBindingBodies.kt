@@ -133,13 +133,15 @@ internal class XamlCompiledBindingBodies(
                     if (binding.isLoad || !connection.isScopeRoot || connection.isTemplateChild || binding.declaringTypeName in classes) return assignment
                     return irBlock {
                         +assignment
-                        val copy = irTemporary(irCall(stateClass.functions.single { it.name.asString() == "designTarget" }).apply {
-                            dispatchReceiver = state(); arguments[1] = irInt(connection.id)
+                        +irIfThen(pluginContext.irBuiltIns.unitType, xamlDevelopmentBuild(pluginContext), irBlock {
+                            val copy = irTemporary(irCall(stateClass.functions.single { it.name.asString() == "designTarget" }).apply {
+                                dispatchReceiver = state(); arguments[1] = irInt(connection.id)
+                            })
+                            +irIfThen(pluginContext.irBuiltIns.unitType, irNotEquals(irGet(copy), irNull(copy.type)),
+                                targetAssignment(this, binding, requireNotNull(setter),
+                                    convert(irImplicitCast(irGet(copy), pluginContext.irBuiltIns.anyType), owner.defaultType, this, location),
+                                    convert(irGet(value), targetType, this, location)))
                         })
-                        +irIfThen(pluginContext.irBuiltIns.unitType, irNotEquals(irGet(copy), irNull(copy.type)),
-                            targetAssignment(this, binding, requireNotNull(setter),
-                                convert(irImplicitCast(irGet(copy), pluginContext.irBuiltIns.anyType), owner.defaultType, this, location),
-                                convert(irGet(value), targetType, this, location)))
                     }
                 }
                 return if (targetPresent == null || binding.isLoad) setValue() else irIfThenElse(
@@ -229,7 +231,9 @@ internal class XamlCompiledBindingBodies(
         val enabled = irCall(requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner.functions.single {
             it.name.asString() == "isDesignBindingEnabled"
         }).apply { dispatchReceiver = state(); arguments[1] = irInt(connection.id); arguments[2] = irString(binding.name) }
-        +irIfThen(pluginContext.irBuiltIns.unitType, enabled,
+        val shouldAssign = irIfThenElse(pluginContext.irBuiltIns.booleanType, xamlDevelopmentBuild(pluginContext),
+            enabled, irBoolean(true))
+        +irIfThen(pluginContext.irBuiltIns.unitType, shouldAssign,
             if (binding.mode == "OneTime") irIfThen(pluginContext.irBuiltIns.unitType, initial, body) else body)
     }
 
@@ -503,21 +507,38 @@ internal class XamlCompiledBindingBodies(
         val owner = projection(if (window) framework.xamlTypeName("Window") else framework.xamlTypeName("FrameworkElement"))
         val event = if (window) { if (loading) "Activated" else "Closed" } else { if (loading) "Loading" else "Unloaded" }
         val add = owner.functions.single { it.name.asString() == "add$event" }
-        irCall(add.symbol).apply {
-            dispatchReceiver = receiver
-            arguments[1] = weakCallback(builder, klass, callback, receiver, add.parameters.single { it.kind == IrParameterKind.Regular }.type)
+        val remove = owner.functions.single { it.name.asString() == "remove$event" }
+        irBlock {
+            val source = irTemporary(receiver)
+            val delegate = irTemporary(weakCallback(this, klass, callback, irGet(source),
+                add.parameters.single { it.kind == IrParameterKind.Regular }.type))
+            val addCall = irCall(add.symbol).apply { dispatchReceiver = irGet(source); arguments[1] = irGet(delegate) }
+            val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
+            val registration = irTemporary(xamlEventRegistration(this, addCall, irGet(delegate), registrationType))
+            +irCall(runtime("trackWinUIXamlLifecycleEvent")).apply {
+                typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
+                typeArguments[1] = registrationType
+                arguments[0] = irGet(source)
+                arguments[1] = irGet(registration)
+                arguments[2] = xamlFunctionReference(pluginContext, remove)
+            }
         }
     }
 
+    // Loading/Unloaded span multiple activations. Property and change listeners belong
+    // to one activation, including callbacks already copied by a native publisher.
     private fun weakCallback(builder: IrBuilderWithScope, klass: IrClass, callback: IrSimpleFunction,
-        receiver: IrExpression, delegateType: IrType): IrExpression = with(builder) {
-        irSamConversion(irCall(runtime("weakXamlBindingCallback")).apply {
+        receiver: IrExpression, delegateType: IrType, activation: IrExpression? = null): IrExpression = with(builder) {
+        val helper = if (activation == null) "weakXamlBindingCallback" else "weakTrackedXamlBindingCallback"
+        irSamConversion(irCall(runtime(helper)).apply {
             typeArguments[0] = klass.defaultType
             typeArguments[1] = pluginContext.irBuiltIns.anyNType
             typeArguments[2] = pluginContext.irBuiltIns.anyNType
             type = pluginContext.irBuiltIns.functionN(2).symbol.typeWith(pluginContext.irBuiltIns.anyNType, pluginContext.irBuiltIns.anyNType, pluginContext.irBuiltIns.unitType)
-            arguments[0] = receiver
-            arguments[1] = xamlFunctionReference(pluginContext, callback)
+            val offset = if (activation == null) 0 else 1
+            if (activation != null) arguments[0] = activation
+            arguments[offset] = receiver
+            arguments[offset + 1] = xamlFunctionReference(pluginContext, callback)
         }, delegateType)
     }
 
@@ -541,13 +562,15 @@ internal class XamlCompiledBindingBodies(
         irBlock {
             val dp = irTemporary(irCall(property.symbol).apply { dispatchReceiver = irGetObject(requireNotNull(property.parentClassOrNull).symbol) })
             val delegateType = register.parameters.filter { it.kind == IrParameterKind.Regular }[1].type
-            val handler = callback?.invoke(this, delegateType) ?: weakCallback(this, klass, changed, page, delegateType)
+            val activation = irTemporary(state)
+            val handler = callback?.invoke(this, delegateType)
+                ?: weakCallback(this, klass, changed, page, delegateType, irGet(activation))
             val token = irTemporary(irCall(register.symbol).apply {
                 dispatchReceiver = irImplicitCast(source, dependencyObject.defaultType)
                 arguments[1] = irGet(dp); arguments[2] = handler
             })
             +irCall(stateClass.functions.single { it.name.asString() == "trackProperty" }).apply {
-                dispatchReceiver = state
+                dispatchReceiver = irGet(activation)
                 typeArguments[0] = dependencyObject.defaultType; typeArguments[1] = dependencyProperty.defaultType
                 arguments[1] = irImplicitCast(source, dependencyObject.defaultType)
                 arguments[2] = irGet(dp); arguments[3] = irGet(token)
@@ -567,12 +590,14 @@ internal class XamlCompiledBindingBodies(
         val addType = xamlIrMemberType(source.type, owner, add.returnType)
         irBlock {
             val eventSource = irTemporary(irImplicitCast(source, ownerType))
-            val handler = irTemporary(callback?.invoke(this, delegateType) ?: weakCallback(this, klass, changed, page, delegateType))
+            val activation = irTemporary(state)
+            val handler = irTemporary(callback?.invoke(this, delegateType)
+                ?: weakCallback(this, klass, changed, page, delegateType, irGet(activation)))
             val addCall = irCall(add.symbol).apply { type = addType; dispatchReceiver = irGet(eventSource); arguments[1] = irGet(handler) }
             val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(handler), removeType)))
             +irCall(requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner.functions.single {
                 it.name.asString() == "trackEvent" }).apply {
-                dispatchReceiver = state
+                dispatchReceiver = irGet(activation)
                 typeArguments[0] = ownerType; typeArguments[1] = removeType
                 arguments[1] = irGet(eventSource); arguments[2] = registration
                 arguments[3] = lambda(this@irBlock, listOf(ownerType, removeType)) { nested, parameters ->
@@ -607,53 +632,32 @@ internal class XamlCompiledBindingBodies(
         val add = projection(binding.declaringTypeName).functions.single { it.name.asString() == "add${binding.name}" }
         val remove = projection(binding.declaringTypeName).functions.single { it.name.asString() == "remove${binding.name}" }
         val delegateType = add.parameters.single { it.kind == IrParameterKind.Regular }.type
-        val delegateClass = requireNotNull(delegateType.classOrNull).owner
-        val invoke = delegateClass.functions.single { it.name.asString() == "invoke" }
-        val types = invoke.parameters.filter { it.kind == IrParameterKind.Regular }.map { parameter ->
-            xamlIrMemberType(delegateType, delegateClass, parameter.type)
-        }
-        require(types.size == 2) { "Compiled event binding ${binding.name} requires a two-parameter WinRT delegate" }
         val callbackClass = if (scope == null) klass else requireNotNull(pluginContext.referenceClass(xamlBindingScopeId)).owner
-        val dispatch = lambda(builder, listOf(callbackClass.defaultType) + types) { body, parameters ->
-            val path = binding.expression
-            require(path.kind == "member") { "Compiled event ${binding.name} requires a method path" }
-            val source = evaluate(requireNotNull(path.receiver), body, klass, {
-                if (scope == null) body.irGet(parameters[0]) else convert(body.irCall(requireNotNull(property(callbackClass, "dataRoot")?.getter).symbol).apply {
-                    dispatchReceiver = body.irGet(parameters[0])
-                }, requireNotNull(dataType).makeNullable(), body, binding.name)
-            })
-            val functions = functions(requireNotNull(source.type.classOrNull).owner, requireNotNull(path.name))
-            val handler = functions.singleOrNull { it.parameters.count { p -> p.kind == IrParameterKind.Regular } == types.size }
-                ?: functions.singleOrNull { it.parameters.none { p -> p.kind == IrParameterKind.Regular } }
-                ?: error("Compiled event ${binding.name}: missing or ambiguous method ${path.name}")
-            nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue -> body.irCall(handler.symbol).apply {
-                dispatchReceiver = objectValue
-                handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
-                    arguments[index + 1] = convert(body.irGet(parameters[index + 1]), parameter.type, body, binding.name)
-                }
-            } }
-        }
-        val handler = irSamConversion(irCall(runtime("weakXamlBindingCallback")).apply {
-            typeArguments[0] = callbackClass.defaultType; typeArguments[1] = types[0]; typeArguments[2] = types[1]
-            type = pluginContext.irBuiltIns.functionN(2).symbol.typeWith(types + pluginContext.irBuiltIns.unitType)
-            arguments[0] = scope ?: receiver; arguments[1] = dispatch
-        }, delegateType)
         irBlock {
             val eventSource = irTemporary(target)
-            val callback = irTemporary(handler)
-            val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
-            val addCall = irCall(add.symbol).apply { dispatchReceiver = irGet(eventSource); arguments[1] = irGet(callback) }
-            val registration = irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType))
-            +irCall(requireNotNull(pluginContext.referenceClass(xamlConnectionStateId)).owner.functions.single {
-                it.name.asString() == "trackEvent"
-            }).apply {
-                dispatchReceiver = eventConnections(this@irBlock, bindingState)
-                typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
-                typeArguments[1] = registrationType
-                arguments[1] = irInt(connectionId)
-                arguments[2] = irGet(eventSource)
-                arguments[3] = irGet(registration)
-                arguments[4] = xamlFunctionReference(pluginContext, remove)
+            +xamlEventSubscription(pluginContext, eventConnections(this, bindingState), connectionId, eventSource,
+                scope ?: receiver, false, true, add, remove
+            ) { registration, _, _, edge ->
+                registration.xamlEventDelegate(pluginContext, edge, delegateType, callbackClass.defaultType) { body, active, parameters ->
+                    require(parameters.size == 2) { "Compiled event binding ${binding.name} requires a two-parameter WinRT delegate" }
+                    val path = binding.expression
+                    require(path.kind == "member") { "Compiled event ${binding.name} requires a method path" }
+                    val source = evaluate(requireNotNull(path.receiver), body, klass, {
+                        if (scope == null) body.irGet(active) else convert(body.irCall(requireNotNull(property(callbackClass, "dataRoot")?.getter).symbol).apply {
+                            dispatchReceiver = body.irGet(active)
+                        }, requireNotNull(dataType).makeNullable(), body, binding.name)
+                    })
+                    val functions = functions(requireNotNull(source.type.classOrNull).owner, requireNotNull(path.name))
+                    val handler = functions.singleOrNull { it.parameters.count { p -> p.kind == IrParameterKind.Regular } == parameters.size }
+                        ?: functions.singleOrNull { it.parameters.none { p -> p.kind == IrParameterKind.Regular } }
+                        ?: error("Compiled event ${binding.name}: missing or ambiguous method ${path.name}")
+                    nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue -> body.irCall(handler.symbol).apply {
+                        dispatchReceiver = objectValue
+                        handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
+                            arguments[index + 1] = convert(body.irGet(parameters[index]), parameter.type, body, binding.name)
+                        }
+                    } }
+                }
             }
         }
     }

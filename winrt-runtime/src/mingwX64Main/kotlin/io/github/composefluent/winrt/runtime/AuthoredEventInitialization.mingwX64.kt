@@ -1,7 +1,5 @@
 package io.github.composefluent.winrt.runtime
 
-// A Native-only compiler capability. JVM keeps its existing eager event layout.
-
 @PublishedApi
 internal inline fun <T> withWinRTAuthoredEventInitialization(owner: Any, action: () -> T): T {
     val lock = enterWinRTAuthoredEventInitialization(owner)

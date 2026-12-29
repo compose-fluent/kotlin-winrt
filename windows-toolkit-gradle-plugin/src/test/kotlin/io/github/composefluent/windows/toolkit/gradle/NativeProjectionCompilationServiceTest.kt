@@ -191,11 +191,16 @@ class NativeProjectionCompilationServiceTest {
             val standardLibrary = distribution.resolve("common/stdlib/default/manifest").apply {
                 parentFile.mkdirs(); writeText("stdlib v1")
             }
-            fun key() = nativeCompilationKey(root, listOf(source), emptyList(), root.resolve("out.klib"),
-                emptyList(), listOf(distribution), "JDK25", emptyList(), listOf("-produce", "library"))
-            val first = key()
+            fun key(inputs: NativeCompilationInputs) = nativeCompilationKey(root, listOf(source), emptyList(), root.resolve("out.klib"),
+                emptyList(), listOf(distribution), "JDK25", emptyList(), listOf("-produce", "library"), inputs)
+            var reads = 0
+            val task = NativeCompilationInputs { reads++; nativeCompilationFileDigest(it) }
+            task[root] // Full snapshot validation followed by two owner compilation keys.
+            val first = key(task)
+            assertEquals(first, key(task))
+            assertEquals(2, reads)
             standardLibrary.writeText("stdlib v2")
-            assertNotEquals(first, key())
+            assertNotEquals(first, key(NativeCompilationInputs()))
         } finally { root.deleteRecursively() }
     }
 

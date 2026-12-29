@@ -10,6 +10,110 @@ import org.junit.Test
 
 class KotlinDelegateInboundSourceTest {
     @Test
+    fun interface_arguments_acquire_a_reference_before_publishing_the_projection() {
+        val widget = WinRTTypeDefinition(
+            "Sample", "IWidget", WinRTTypeKind.Interface, iid = Guid("11111111-2222-3333-4444-555555555581"),
+        )
+        val callback = WinRTTypeDefinition(
+            "Sample", "Receive", WinRTTypeKind.Delegate, iid = Guid("11111111-2222-3333-4444-555555555582"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", listOf(WinRTParameterDefinition("item", "Sample.IWidget")))),
+        )
+        val source = KotlinProjectionGenerator(emitSupportFiles = true)
+            .generate(WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(widget, callback)))))
+            .single { it.relativePath.endsWith("/Receive.kt") }.contents.replace(Regex("\\s+"), "")
+        assertTrue(source, source.contains("acquireBorrowedInterfaceReference(WinRTDelegateBridge.borrowedInterfaceAbi(__args[0]),IWidget.Metadata.IID"))
+        assertTrue(source, source.contains("?.let{IWidget.Metadata.wrap(it)}"))
+        assertFalse(source, source.contains("wrap(__args[0]"))
+    }
+
+    @Test
+    fun asynchronous_callback_inputs_keep_their_closed_metadata_without_an_outbound_result_codec() {
+        val receiver = WinRTTypeDefinition(
+            "Sample", "Receive", WinRTTypeKind.Delegate, iid = Guid("29472aee-eed5-437a-97f5-9ef4f900a81c"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", listOf(
+                WinRTParameterDefinition("operation", "Windows.Foundation.IAsyncOperation<Int32>"),
+                WinRTParameterDefinition("action", "Windows.Foundation.IAsyncAction"),
+                WinRTParameterDefinition("unknown", "io.github.composefluent.winrt.runtime.IUnknownReference"),
+            ))),
+        )
+        val files = KotlinProjectionGenerator(emitSupportFiles = true)
+            .generate(WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(receiver)))))
+        val source = files.single { it.relativePath.endsWith("/Receive.kt") }.contents
+        assertTrue(source, source.contains("fromBorrowedOperation<Int>"))
+        assertTrue(source, source.contains("fromBorrowedAction("))
+        assertTrue(source, source.contains("acquireBorrowedInterfaceReference("))
+        assertFalse(source, source.contains("as WinRTAsyncOperationReference"))
+        val support = files.single { it.relativePath.endsWith("/WinRTModulePlatformAbiCall.kt") }.contents
+        val referenced = Regex("metadata_[a-f0-9]{16}").findAll(source).map { it.value }.toSet()
+        assertTrue(source, referenced.size >= 2)
+        for (name in referenced) assertTrue(name, support.contains("val $name"))
+    }
+
+    @Test
+    fun typed_sources_share_the_runtime_binding_and_keep_distinct_closed_entry_points() {
+        val delegate = WinRTTypeDefinition(
+            "Windows.Foundation", "TypedEventHandler", WinRTTypeKind.Delegate,
+            iid = Guid("9de1c535-6ae1-11e0-84e1-18a905bcc53f"),
+            genericParameterCount = 2,
+            methods = listOf(WinRTMethodDefinition("Invoke", "System.Void", listOf(
+                WinRTParameterDefinition("sender", "T0"), WinRTParameterDefinition("args", "T1"),
+            ))),
+        )
+        fun helpers(vararg argumentTypes: String): String {
+            val token = "Windows.Foundation.EventRegistrationToken"
+            val events = argumentTypes.mapIndexed { i, type ->
+                WinRTEventDefinition(
+                    "Changed$i", "Windows.Foundation.TypedEventHandler<Sample.IWidget, $type>",
+                    addMethodName = "add_Changed$i", removeMethodName = "remove_Changed$i",
+                    addMethodRowId = 2 * i + 1, removeMethodRowId = 2 * i + 2,
+                )
+            }
+            val owner = WinRTTypeDefinition(
+                "Sample", "IWidget", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555553"),
+                events = events,
+                methods = events.flatMap { event ->
+                    listOf(
+                        WinRTMethodDefinition(
+                            checkNotNull(event.addMethodName), token,
+                            listOf(WinRTParameterDefinition("handler", event.delegateTypeName)),
+                            isSpecialName = true, methodRowId = event.addMethodRowId,
+                        ),
+                        WinRTMethodDefinition(
+                            checkNotNull(event.removeMethodName), "System.Void",
+                            listOf(WinRTParameterDefinition("token", token)),
+                            isSpecialName = true, methodRowId = event.removeMethodRowId,
+                        ),
+                    )
+                },
+            )
+            val model = WinRTMetadataModel(listOf(
+                WinRTNamespace("Windows.Foundation", listOf(delegate)), WinRTNamespace("Sample", listOf(owner)),
+            ))
+            return KotlinProjectionGenerator(
+                emitSupportFiles = true,
+                projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), component = true),
+            ).generate(model).filter { it.relativePath.contains("WinRTEventProjectionHelper") }
+                .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
+        }
+
+        val single = helpers("Int32")
+        assertTrue(single, single.contains("WinRTTypedEventHandlerBinding<"))
+        assertFalse(single.contains("internal class _EventSource_"))
+        val shared = helpers("Int32", "Double")
+        assertEquals(shared, 2, Regex("WinRTTypedEventHandlerBinding<").findAll(shared).count())
+        assertFalse(shared.contains("EventSourceState.Callback"))
+        assertEquals(shared, 2, Regex("::invokeEvent_\\w+").findAll(shared).map { it.value }.toSet().size)
+        val borrowed = helpers(
+            "Windows.Foundation.Collections.IVectorView<Int32>",
+            "Windows.Foundation.IAsyncOperation<Int32>",
+            "Windows.Foundation.IAsyncAction",
+        )
+        assertEquals(borrowed, 3, Regex("::invokeEvent_\\w+").findAll(borrowed).map { it.value }.toSet().size)
+        assertFalse(borrowed, borrowed.contains("createProjectedDelegateHandle(handler)"))
+    }
+
+    @Test
     fun static_entry_accounts_for_native_this_and_result_parameters() {
         val namespace = "Sample.ScalarDelegates"
         for ((returnType, limit) in listOf("Int" to 20, "Unit" to 21)) {

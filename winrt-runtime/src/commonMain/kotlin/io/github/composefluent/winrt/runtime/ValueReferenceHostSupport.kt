@@ -21,21 +21,18 @@ internal data class ValueHostShapeKey(
 
 private val valueHostShapeCache = ConcurrentCacheMap<ValueHostShapeKey, WinRTCcwDefinition>()
 
-private class CachedReferenceHostDefinition(
-    val metadata: WinRTValueTypeMetadata,
+internal class CachedReferenceHostDefinition(
     val registeredType: WinRTTypeId<*>?,
     val definition: WinRTCcwDefinition,
     val payloadWriter: WinRTValueAdapter<*>?,
 )
-
-private val referenceHostDefinitions = ConcurrentCacheMap<Guid, CachedReferenceHostDefinition>()
-private val referenceMarshalerHostDefinitions = ConcurrentCacheMap<Guid, CachedReferenceHostDefinition>()
 
 /**
  * A generated closed IReference<T> input owns this factory as module metadata.
  * C++/WinRT reference<T> knows its box layout statically. Retain Kotlin registry
  * replacement, but resolve its IID/type/descriptor maps only after a change.
  */
+@InternalWinRTApi
 class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
     private val interfaceId: Guid,
     private val declaredType: KClass<T>,
@@ -44,41 +41,51 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
     private var prepared: PreparedReferenceArgument? = null
 
     fun create(value: T?): WinRTReferenceProjection.StructArgument {
-        if (value == null) return WinRTReferenceProjection.StructArgument(null)
+        if (value == null) return WinRTReferenceProjection.StructArgument(0L)
         val descriptorGeneration = ValueBoxingMetadata.referenceArgumentGeneration
         val typeGeneration = WinRTTypeRegistry.referenceArgumentGeneration
+        val configuration = FeatureSwitches.boxConfiguration
         val cached = prepared
-        val host = if (cached != null && cached.descriptorGeneration === descriptorGeneration &&
-            cached.typeGeneration === typeGeneration
+        if (cached != null && cached.descriptorGeneration === descriptorGeneration &&
+            cached.typeGeneration === typeGeneration && cached.configuration === configuration
         ) {
-            createValueHost(value, cached.entry.definition, payloadWriter = cached.entry.payloadWriter)
-        } else {
-            createAndPrepare(value, descriptorGeneration, typeGeneration)
+            val box = cached.box
+            if (box != null) return ReferenceArguments.own(box.create(value))
+            val entry = cached.entry
+            if (entry != null) return createHostArgument(value, entry)
         }
-        return WinRTReferenceProjection.StructArgument(host)
+        return createSlow(value, descriptorGeneration, typeGeneration, configuration)
     }
 
-    private fun createAndPrepare(
-        value: T,
-        descriptorGeneration: Any,
-        typeGeneration: Any,
-    ): WinRTInspectableComObject {
+    @RetainNativeEntry @NoNativeInline
+    private fun createHostArgument(value: T, entry: CachedReferenceHostDefinition): WinRTReferenceProjection.StructArgument {
+        val host = createValueHost(value, entry.definition, payloadWriter = entry.payloadWriter)
+        return ReferenceArguments.own(host.initialPrimaryReference(), host)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun createSlow(
+        value: T, descriptorGeneration: Any, typeGeneration: Any, configuration: Any,
+    ): WinRTReferenceProjection.StructArgument {
+        val box = if (declaredType == Any::class) null else CompactValueBox.resolve(interfaceId, value, declaredType)
+        if (box != null) {
+            prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, box, null, configuration)
+            return ReferenceArguments.own(box.create(value))
+        }
         val host = createReferenceMarshalerHost(
             interfaceId, value, includePropertyValueInterface = true, declaredType = declaredType,
         )
         return ComWrappersSupport.withProjectionFailureCleanup(host) {
-            val entry = referenceHostDefinitions[interfaceId]
-            // Any is value-dependent (including arrays), rather than a closed value carrier.
-            // The existing classifier remains the authority for all other descriptors.
+            val metadata = ValueBoxingMetadata.invariantReferenceHostMetadata(interfaceId, value, declaredType)
+            val entry = metadata?.referenceHost
             if (declaredType != Any::class && entry != null &&
-                entry.metadata === ValueBoxingMetadata.invariantReferenceHostMetadata(interfaceId, value, declaredType) &&
-                entry.registeredType === entry.metadata.projectedClass.registeredWinRTType() &&
+                entry.registeredType === metadata.projectedClass.registeredWinRTType() &&
                 descriptorGeneration === ValueBoxingMetadata.referenceArgumentGeneration &&
                 typeGeneration === WinRTTypeRegistry.referenceArgumentGeneration
             ) {
-                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, entry)
+                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, null, entry, configuration)
             }
-            host
+            ReferenceArguments.own(host.initialPrimaryReference(), host)
         }
     }
 }
@@ -86,7 +93,9 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
 private class PreparedReferenceArgument(
     val descriptorGeneration: Any,
     val typeGeneration: Any,
-    val entry: CachedReferenceHostDefinition,
+    val box: CompactValueBox?,
+    val entry: CachedReferenceHostDefinition?,
+    val configuration: Any,
 )
 
 // The factory supplies privately owned, fixed interface lists. createValueHost can reuse
@@ -103,6 +112,7 @@ internal fun cachedValueHostDefinition(
         )
     }
 
+@RetainNativeEntry @NoNativeInline
 internal fun createValueHost(
     value: Any,
     baseDefinition: WinRTCcwDefinition,
@@ -162,6 +172,7 @@ internal fun createReferenceHost(
  * queries IPropertyValue while validating the value. Ordinary closed-reference calls use the
  * narrower reference shape selected below.
  */
+@RetainNativeEntry @NoNativeInline
 internal fun createReferenceMarshalerHost(
     interfaceId: Guid,
     value: Any,
@@ -190,17 +201,11 @@ private fun createReferenceHost(
     // Cache each closed-value base shape independently. The common CCW augmentation owner
     // still selects standard interfaces for the current configuration; each value owns its host.
     val metadata = ValueBoxingMetadata.invariantReferenceHostMetadata(interfaceId, value, declaredType)
-    val definitions = if (includePropertyValueInterface) {
-        referenceHostDefinitions
-    } else {
-        referenceMarshalerHostDefinitions
-    }
     val registeredType = metadata?.projectedClass?.registeredWinRTType()
     if (metadata != null) {
-        definitions[interfaceId]?.let { cached ->
-            if (cached.metadata === metadata && cached.registeredType === registeredType) {
-                return createValueHost(value, cached.definition, augmentRuntimeInterfaces, cached.payloadWriter)
-            }
+        val cached = if (includePropertyValueInterface) metadata.referenceHost else metadata.referenceMarshalerHost
+        if (cached != null && cached.registeredType === registeredType) {
+            return createValueHost(value, cached.definition, augmentRuntimeInterfaces, cached.payloadWriter)
         }
     }
     val immutable = if (metadata == null) null else ValueBoxingInterop.immutablePayloadAdapter(interfaceId, metadata)
@@ -245,60 +250,16 @@ private fun createReferenceHost(
         metadata === ValueBoxingMetadata.invariantReferenceHostMetadata(interfaceId, value) &&
         registeredType === metadata.projectedClass.registeredWinRTType()
     ) {
-        definitions[interfaceId] = CachedReferenceHostDefinition(metadata, registeredType, definition, payloadWriter)
+        val cached = CachedReferenceHostDefinition(registeredType, definition, payloadWriter)
+        if (includePropertyValueInterface) metadata.referenceHost = cached else metadata.referenceMarshalerHost = cached
     }
     return createValueHost(value, definition, augmentRuntimeInterfaces, payloadWriter)
 }
 
+// Both the input scope and the ABI result expose IPropertyValue when available,
+// with the requested IReferenceArray<T> as the default interface.
 internal fun createReferenceArrayHost(
     interfaceId: Guid,
     value: Any,
-): ManagedReferenceHost {
-    return createReferenceArrayHost(
-        interfaceId = interfaceId,
-        value = value,
-        includePropertyValueInterface = true,
-        augmentRuntimeInterfaces = true,
-    )
-}
-
-internal fun createReferenceArrayMarshalerHost(
-    interfaceId: Guid,
-    value: Any,
 ): WinRTInspectableComObject =
-    createReferenceArrayHost(
-        interfaceId = interfaceId,
-        value = value,
-        // CsWinRT adds IPropertyValue to IReferenceArray<T> CCWs as well.  Keep the outbound
-        // marshaler shape identical so WinUI collection/dependency-property validation can QI
-        // the boxed value before consuming the pointer.
-        includePropertyValueInterface = true,
-        augmentRuntimeInterfaces = true,
-    )
-
-private fun createReferenceArrayHost(
-    interfaceId: Guid,
-    value: Any,
-    includePropertyValueInterface: Boolean,
-    augmentRuntimeInterfaces: Boolean,
-): WinRTInspectableComObject {
-    val propertyType = WinRTValueBoxing.propertyTypeForReferenceArrayInterface(interfaceId)
-    val definition = cachedValueHostDefinition(
-        key = ValueHostShapeKey(
-            kind = ValueHostShapeKind.REFERENCE_ARRAY,
-            defaultInterfaceId = interfaceId,
-            valueInterfaceId = interfaceId,
-            propertyType = propertyType,
-            runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForReferenceArrayInterface(interfaceId),
-            includePropertyValueInterface = includePropertyValueInterface,
-        ),
-    ) {
-        buildList {
-            if (includePropertyValueInterface) {
-                propertyType?.let { add(createHostPropertyValueInterfaceDefinition(it)) }
-            }
-            add(ValueBoxingInterop.createHostReferenceArrayInterfaceDefinition(interfaceId))
-        }
-    }
-    return createValueHost(value, definition, augmentRuntimeInterfaces = augmentRuntimeInterfaces)
-}
+    createValueHost(value, ValueBoxingMetadata.explicitArrayHostDefinition(interfaceId))

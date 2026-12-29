@@ -46,8 +46,14 @@ class XamlTemplateConnectorTest {
             open class FrameworkElement : UIElement() {
                 var dataContext: Any? = null
                 val dataContextChanged = ContextEvent()
-                fun addLoading(handler: RoutedEventHandler) { }
-                fun addUnloaded(handler: RoutedEventHandler) { }
+                var templateAttachments = 0
+                var onExtension: () -> Unit = {}
+                private val lifecycle = mutableListOf<RoutedEventHandler>()
+                val listenerCount get() = lifecycle.size
+                fun addLoading(handler: RoutedEventHandler) { lifecycle += handler }
+                fun removeLoading(handler: RoutedEventHandler) { check(lifecycle.remove(handler)) }
+                fun addUnloaded(handler: RoutedEventHandler): Long { lifecycle += handler; return 93L }
+                fun removeUnloaded(token: Long) { check(token == 93L); lifecycle.removeAt(lifecycle.lastIndex) }
                 fun findName(name: String): Any? {
                     check(this === TemplateProbeData.grid && name == "DeferredTemplateText")
                     TemplateProbeData.lookups++
@@ -62,13 +68,25 @@ class XamlTemplateConnectorTest {
             }
             class DataContextChangedEventArgs(val newValue: Any?)
             class ContextEvent {
-                private val handlers = mutableListOf<(FrameworkElement, DataContextChangedEventArgs) -> Unit>()
+                private val handlers = mutableMapOf<windows.foundation.EventRegistrationToken, windows.foundation.TypedEventHandler<FrameworkElement?, DataContextChangedEventArgs?>>()
                 val count get() = handlers.size
-                fun add(handler: (FrameworkElement, DataContextChangedEventArgs) -> Unit) { handlers += handler }
-                fun remove(handler: (FrameworkElement, DataContextChangedEventArgs) -> Unit) { check(handlers.remove(handler)) }
-                fun raise(sender: FrameworkElement, args: DataContextChangedEventArgs) { handlers.toList().forEach { it(sender, args) } }
+                fun snapshot() = handlers.values.single()
+                var onAdd: () -> Unit = {}
+                var onRemove: () -> Unit = {}
+                fun add(handler: windows.foundation.TypedEventHandler<FrameworkElement?, DataContextChangedEventArgs?>?) =
+                    windows.foundation.EventRegistrationToken(91L).also { handlers[it] = checkNotNull(handler); onAdd() }
+                fun remove(token: windows.foundation.EventRegistrationToken) {
+                    checkNotNull(handlers.remove(token))
+                    onRemove()
+                }
+                fun raise(sender: FrameworkElement, args: DataContextChangedEventArgs) { handlers.values.toList().forEach { it.invoke(sender, args) } }
             }
-            object DataTemplate { fun setExtensionInstance(root: FrameworkElement, value: Any) { } }
+            object DataTemplate {
+                fun setExtensionInstance(root: FrameworkElement, value: Any) {
+                    root.templateAttachments++
+                    root.onExtension()
+                }
+            }
             object TemplateProbeData {
                 val parent = microsoft.ui.xaml.controls.Button()
                 val grid = microsoft.ui.xaml.controls.Grid()
@@ -123,7 +141,7 @@ class XamlTemplateConnectorTest {
                 fun resetTemplate()
             }
             object XamlBindingHelper {
-                fun setDataTemplateComponent(root: FrameworkElement, value: IDataTemplateComponent) { }
+                fun setDataTemplateComponent(root: FrameworkElement, value: IDataTemplateComponent) { root.templateAttachments++ }
                 fun suspendRendering(target: UIElement) { }
                 fun resumeRendering(target: UIElement) { }
             }
@@ -167,6 +185,7 @@ class XamlTemplateConnectorTest {
                 override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) { }
                 override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
             }
+            @OptIn(InternalWinRTApi::class)
             fun exercise(): String {
                 val parent = FrameworkElement()
                 val child = FrameworkElement()
@@ -191,13 +210,41 @@ class XamlTemplateConnectorTest {
                 check(dataOwner.updates == 0)
                 root.setContext(item)
                 check(dataOwner.updates == 1 && root.dataContextChanged.count == 1)
+                val copied = root.dataContextChanged.snapshot()
+                root.dataContextChanged.onRemove = { copied.invoke(root, microsoft.ui.xaml.DataContextChangedEventArgs(Any())) }
                 val next = WinRTOut<Int>()
                 data.processBindings(item, 0, 0, next)
                 check(dataOwner.updates == 2 && root.dataContextChanged.count == 0 && next.value == -1)
                 data.recycle()
                 dataOwner.source = Any()
                 data.processBindings(dataOwner.source, 0, 0, next)
+                copied.invoke(root, microsoft.ui.xaml.DataContextChangedEventArgs(item))
                 check(dataOwner.updates == 3)
+                check(root.templateAttachments == 2)
+                for (exitDuringAdd in listOf(true, false)) {
+                    val parentState = WinUIXamlConnectionState()
+                    val lifetime = WinRTLifetime()
+                    lifetime.capture { registerWinUIXamlComponent(parentState, null) }
+                    val closing = FrameworkElement()
+                    if (exitDuringAdd) closing.dataContextChanged.onAdd = { lifetime.close() }
+                    else closing.onExtension = { lifetime.close() }
+                    val connector = KotlinXamlBindingScopeConnector(dataOwner, 1, closing, false, parentState)
+                    check(closing.dataContextChanged.count == 0)
+                    check(closing.templateAttachments == if (exitDuringAdd) 0 else 1) {
+                        "A closed connector was republished to the SDK"
+                    }
+                    check(connector.getBindingConnector(1, closing) == null)
+                }
+                val failed = FrameworkElement()
+                val primary = IllegalStateException("extension")
+                val removal = IllegalStateException("remove")
+                failed.onExtension = { throw primary }
+                failed.dataContextChanged.onRemove = { throw removal }
+                val error = runCatching {
+                    KotlinXamlBindingScopeConnector(dataOwner, 1, failed, false)
+                }.exceptionOrNull()
+                check(error === primary && primary.suppressedExceptions.singleOrNull() === removal)
+                check(failed.dataContextChanged.count == 0 && failed.templateAttachments == 1)
                 return "control:${'$'}{controlOwner.updates};template:${'$'}{dataOwner.updates}"
             }
             class MainPage : microsoft.ui.xaml.controls.Page() {
@@ -210,7 +257,9 @@ class XamlTemplateConnectorTest {
                 fun BoundClick(sender: Any?, args: Int) { check(args == 7); boundClicks++ }
             }
             fun exerciseGenerated(): String {
-                val page = MainPage()
+                val lifetime = WinRTLifetime()
+                val page = lifetime.capture { MainPage() }
+                check(page.listenerCount == 2)
                 val data = microsoft.ui.xaml.TemplateProbeData
                 // The SDK connects named/event elements to both the page and
                 // its binding object. CSharpPagePass2 assigns each event once.
@@ -229,6 +278,13 @@ class XamlTemplateConnectorTest {
                 data.parent.isEnabled = false
                 check(data.unloads == 1)
                 check(page.getBindingConnector(0, null) == null)
+                check(page.listenerCount == 2)
+                lifetime.close()
+                check(page.listenerCount == 0)
+                data.fileButton.raiseClick()
+                data.templateButton.raiseClick()
+                check(page.ordinaryClicks == 1 && page.boundClicks == 1 && page.templateClicks == 1)
+                check(data.parent.boundClicks == 1)
                 return "lookups:${'$'}{data.lookups};unloads:${'$'}{data.unloads}"
             }
             fun main() {
@@ -316,7 +372,7 @@ class XamlTemplateConnectorTest {
             })
         }.toString()) }
         val output = File(root, "classes")
-        val classpath = listOf(Unit::class.java, WinUIXamlBindingScope::class.java).joinToString(File.pathSeparator) {
+        val classpath = listOf(Unit::class.java, XamlFramework::class.java, WinUIXamlBindingScope::class.java).joinToString(File.pathSeparator) {
             File(it.protectionDomain.codeSource.location.toURI()).absolutePath
         }
         val sources = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.absolutePath }.toList()

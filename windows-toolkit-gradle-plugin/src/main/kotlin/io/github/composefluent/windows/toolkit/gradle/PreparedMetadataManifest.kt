@@ -80,35 +80,32 @@ internal fun writePreparedMetadataCache(path: Path, cache: WinRTMetadataCache) {
     Files.createDirectories(manifestDirectory)
     val lines = buildList {
         add(PREPARED_METADATA_MANIFEST_HEADER)
-        cache.resolvedFiles
-            .sortedBy { resolved -> resolved.file.toString().lowercase() }
-            .forEach { resolved ->
-                val file = resolved.file.toAbsolutePath().normalize()
-                val location = if (file.startsWith(manifestDirectory)) {
-                    manifestDirectory.relativize(file).joinToString("/")
-                } else file.toString()
-                val description = if (resolved.sourceDescription == file.toString()) location else resolved.sourceDescription
-                add(
-                    listOf(
-                        "file",
-                        resolved.sourceKind.name,
-                        encodePreparedMetadataValue(description),
-                        encodePreparedMetadataValue(location),
-                    ).joinToString("\t"),
-                )
-            }
-        cache.windowsSdkSelections
-            .sortedBy { selection -> selection.version }
-            .forEach { selection ->
-                val contracts = selection.contracts
-                    .sortedWith(compareBy({ it.name }, { it.version }))
-                    .joinToString(";") { contract ->
-                        "${encodePreparedMetadataValue(contract.name)}=${encodePreparedMetadataValue(contract.version)}"
-                    }
-                add(
-                    listOf("sdk", selection.version, contracts).joinToString("\t"),
-                )
-            }
+        // Preserve resolver order. It defines WinMD merge precedence and the content cache key.
+        cache.resolvedFiles.forEach { resolved ->
+            val file = resolved.file.toAbsolutePath().normalize()
+            val location = if (file.startsWith(manifestDirectory)) {
+                manifestDirectory.relativize(file).joinToString("/")
+            } else file.toString()
+            val description = if (resolved.sourceDescription == file.toString()) location else resolved.sourceDescription
+            add(
+                listOf(
+                    "file",
+                    resolved.sourceKind.name,
+                    encodePreparedMetadataValue(description),
+                    encodePreparedMetadataValue(location),
+                ).joinToString("\t"),
+            )
+        }
+        cache.windowsSdkSelections.forEach { selection ->
+            val contracts = selection.contracts
+                .sortedWith(compareBy({ it.name }, { it.version }))
+                .joinToString(";") { contract ->
+                    "${encodePreparedMetadataValue(contract.name)}=${encodePreparedMetadataValue(contract.version)}"
+                }
+            add(
+                listOf("sdk", selection.version, contracts).joinToString("\t"),
+            )
+        }
     }
     GradleFileOperations.writeStringIfChanged(path, lines.joinToString(separator = "\n", postfix = "\n"))
 }

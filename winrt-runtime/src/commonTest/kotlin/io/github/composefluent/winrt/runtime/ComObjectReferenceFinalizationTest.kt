@@ -10,6 +10,61 @@ import kotlin.test.assertNull
 
 class ComObjectReferenceFinalizationTest {
     @Test
+    fun deferred_owners_report_failures_after_all_releases_and_the_gc_callback_remains_isolated() {
+        val released = mutableListOf<Int>()
+        val failure = IllegalStateException("release")
+        fun owner(id: Int) = RawComObjectReferenceSupport.create(
+            RawComPtr(1), IID.IUnknown.abiLowBits, IID.IUnknown.abiHighBits, IID.IUnknown,
+            preventReleaseOnDispose = true, trackContext = false, afterRelease = {
+                released += id
+                if (id < 3) throw failure
+            },
+        )
+        owner(0).invoke()
+        val error = assertFailsWith<IllegalStateException> {
+            WaitedFinalizerReleases.runAfter {
+                for (id in 1..3) closeComPtrSupportFromFinalizer(owner(id))
+                assertEquals(listOf(0), released)
+            }
+        }
+        assertEquals(failure, error)
+        assertEquals(listOf(0, 1, 2, 3), released)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun exported_interface_survives_close_and_transfers_exactly_one_reference() {
+        for (legacy in listOf(false, true)) {
+            FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+                val wrapper = host.createReference()
+                val exported = wrapper.use { parent ->
+                    parent.queryInterface(IID.IUnknown).getOrThrow().use { current ->
+                        assertEquals(IID.IUnknown, current.interfaceId)
+                        assertEquals(true, parent.sameIdentity(current))
+                        val balance = host.ownedReferenceBalance
+                        val pointer = if (legacy) current.getRefPointer() else current.acquireOwnedPointer()
+                        assertEquals(current.pointer, pointer)
+                        assertEquals(balance + 1, host.ownedReferenceBalance)
+                        pointer
+                    }
+                }
+                assertEquals(1, host.ownedReferenceBalance)
+                IUnknownReference(exported, IID.IUnknown).use { external ->
+                    external.queryInterface(IID.IInspectable).getOrThrow().use { alias ->
+                        assertEquals(true, external.sameIdentity(alias))
+                    }
+                    assertNull(external.tryQueryInterface(IID.IActivationFactory))
+                    assertFailsWith<WinRTObjectDisposedException> {
+                        if (legacy) wrapper.getRefPointer() else wrapper.acquireOwnedPointer()
+                    }
+                    assertEquals(1, host.ownedReferenceBalance)
+                }
+                assertEquals(0, host.ownedReferenceBalance)
+            }
+        }
+    }
+
+    @Test
     fun owned_abi_disposal_releases_once_without_querying_or_wrapping_the_pointer() {
         // WindowsRuntimeUnknownMarshaller.Free works for any COM ABI pointer and
         // never queries its interfaces, even when the requested projection differs.
@@ -144,43 +199,28 @@ class ComObjectReferenceFinalizationTest {
     // CsWinRT MarshalInspectable.CreateMarshaler2 unwraps an RCW and calls AsValue(iid).
     // Kotlin's public object marshaler also registers its scoped owned QI +1 for forgotten close.
     @Test
-    fun abandoned_projected_object_marshaler_releases_its_owned_query_reference() {
-        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
-            val parent = host.createReference()
-            try {
-                val releaseBaseline = host.releaseCalls
-                val abandoned = abandonProjectedObjectMarshaler(host, parent, releaseBaseline)
-
-                awaitProjectedObjectMarshalerFinalization(host, abandoned, releaseBaseline + 1)
-                assertEquals(1, host.ownedReferenceBalance)
-            } finally {
-                parent.close()
-            }
-            assertEquals(0, host.ownedReferenceBalance)
-        }
+    fun abandoned_object_marshaler_releases_projected_and_explicit_inputs() {
+        checkMarshalerFinalization(projected = true)
+        checkMarshalerFinalization(projected = false)
     }
 
-    // ObjectReferenceValue.Dispose owns one matching Release; Kotlin's shared cleanup once-guard
-    // must preserve that ownership through repeated explicit close and subsequent Cleaner execution.
+    // Repeated close and the subsequent Cleaner must share one release.
     @Test
     fun explicit_close_twice_and_finalization_release_projected_object_marshaler_once() {
-        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
-            val parent = host.createReference()
-            try {
-                val releaseBaseline = host.releaseCalls
-                val abandoned = abandonProjectedObjectMarshaler(
-                    host,
-                    parent,
-                    releaseBaseline,
-                    closeExplicitly = true,
-                )
-                assertEquals(releaseBaseline + 1, host.releaseCalls)
-                assertEquals(1, host.ownedReferenceBalance)
+        checkMarshalerFinalization(projected = true, closeTwice = true)
+    }
 
-                awaitProjectedObjectMarshalerFinalization(host, abandoned, releaseBaseline + 1)
+    private fun checkMarshalerFinalization(projected: Boolean, closeTwice: Boolean = false) {
+        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+            host.createReference().use { parent ->
+                val baseline = host.releaseCalls
+                val abandoned = abandonMarshaler(host, parent, projected, closeTwice)
+                if (closeTwice) {
+                    assertEquals(baseline + 1, host.releaseCalls)
+                    assertEquals(1, host.ownedReferenceBalance)
+                }
+                awaitMarshalerFinalization(host, abandoned, baseline + 1)
                 assertEquals(1, host.ownedReferenceBalance)
-            } finally {
-                parent.close()
             }
             assertEquals(0, host.ownedReferenceBalance)
         }
@@ -254,24 +294,25 @@ class ComObjectReferenceFinalizationTest {
         return PlatformManagedWeakReference(reference)
     }
 
-    private fun abandonProjectedObjectMarshaler(
+    private fun abandonMarshaler(
         host: FakeOwnedReferenceHost,
         parent: ComObjectReference,
-        releaseBaseline: Int,
-        closeExplicitly: Boolean = false,
-    ): AbandonedProjectedObjectMarshaler {
-        val value = ProjectedInspectableObject(parent)
-        val marshaler = WinRTObjectMarshaller.createMarshaler(value)
+        projected: Boolean,
+        closeTwice: Boolean,
+    ): AbandonedObjectMarshaler {
+        val value = if (projected) ProjectedInspectableObject(parent) else null
+        val releaseBaseline = host.releaseCalls
+        val marshaler = WinRTObjectMarshaller.createMarshaler(value ?: parent)
         try {
             assertEquals(releaseBaseline, host.releaseCalls)
             assertEquals(2, host.ownedReferenceBalance)
-            if (closeExplicitly) {
+            if (closeTwice) {
                 marshaler.close()
                 marshaler.close()
             }
-            return AbandonedProjectedObjectMarshaler(
+            return AbandonedObjectMarshaler(
                 marshaler = PlatformManagedWeakReference(marshaler),
-                value = PlatformManagedWeakReference(value),
+                value = value?.let { PlatformManagedWeakReference(it) },
             )
         } finally {
             winRTKeepAlive(marshaler)
@@ -279,14 +320,14 @@ class ComObjectReferenceFinalizationTest {
         }
     }
 
-    private fun awaitProjectedObjectMarshalerFinalization(
+    private fun awaitMarshalerFinalization(
         host: FakeOwnedReferenceHost,
-        abandoned: AbandonedProjectedObjectMarshaler,
+        abandoned: AbandonedObjectMarshaler,
         expectedReleaseCalls: Int,
     ) {
         repeat(20) {
             PlatformFinalization.drain()
-            if (abandoned.marshaler.get() == null && abandoned.value.get() == null &&
+            if (abandoned.marshaler.get() == null && abandoned.value?.get() == null &&
                 host.releaseCalls == expectedReleaseCalls
             ) {
                 return
@@ -295,13 +336,13 @@ class ComObjectReferenceFinalizationTest {
             assertEquals(128, pressure.size)
         }
         assertNull(abandoned.marshaler.get())
-        assertNull(abandoned.value.get())
+        assertNull(abandoned.value?.get())
         assertEquals(expectedReleaseCalls, host.releaseCalls)
     }
 
-    private data class AbandonedProjectedObjectMarshaler(
+    private data class AbandonedObjectMarshaler(
         val marshaler: PlatformManagedWeakReference<WinRTObjectMarshaler>,
-        val value: PlatformManagedWeakReference<ProjectedInspectableObject>,
+        val value: PlatformManagedWeakReference<ProjectedInspectableObject>?,
     )
 
     private class ProjectedInspectableObject(

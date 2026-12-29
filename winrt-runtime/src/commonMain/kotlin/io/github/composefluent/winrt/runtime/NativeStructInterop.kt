@@ -6,6 +6,7 @@ package io.github.composefluent.winrt.runtime
 // value-boxing logic can live in commonMain.
 // ---------------------------------------------------------------------------
 
+@InternalWinRTApi
 data class NativeAbiLayout(
     val byteSize: Long,
     val byteAlignment: Long = byteSize,
@@ -36,6 +37,7 @@ data class NativeAbiLayout(
 }
 
 /** Returns a [NativeAbiLayout] covering this [NativeStructLayout]'s flat binary footprint. */
+@InternalWinRTApi
 val NativeStructLayout.abiLayout: NativeAbiLayout
     get() = NativeAbiLayout(byteSize = sizeBytes, byteAlignment = alignmentBytes)
 
@@ -43,6 +45,7 @@ val NativeStructLayout.abiLayout: NativeAbiLayout
 // NativeStructScalarKind — scalar element sizes for struct field descriptors.
 // ---------------------------------------------------------------------------
 
+@InternalWinRTApi
 enum class NativeStructScalarKind(
     val sizeBytes: Long,
     val alignmentBytes: Long = sizeBytes,
@@ -62,12 +65,14 @@ enum class NativeStructScalarKind(
 // NativeStructLayout — sequential flat struct layout with named fields.
 // ---------------------------------------------------------------------------
 
+@InternalWinRTApi
 sealed interface NativeStructMemberSpec {
     val name: String
     val sizeBytes: Long
     val alignmentBytes: Long
 }
 
+@InternalWinRTApi
 data class NativeScalarFieldSpec(
     override val name: String,
     val kind: NativeStructScalarKind,
@@ -76,6 +81,7 @@ data class NativeScalarFieldSpec(
     override val alignmentBytes: Long get() = kind.alignmentBytes
 }
 
+@InternalWinRTApi
 data class NativeNestedStructFieldSpec(
     override val name: String,
     val layout: NativeStructLayout,
@@ -84,6 +90,7 @@ data class NativeNestedStructFieldSpec(
     override val alignmentBytes: Long get() = layout.alignmentBytes
 }
 
+@InternalWinRTApi
 data class NativeStructField(
     val name: String,
     val offsetBytes: Long,
@@ -101,6 +108,7 @@ internal inline fun writeFloatField(destination: RawAddress, offsetBytes: Long, 
     PlatformAbi.writeFloat(PlatformAbi.slice(destination, offsetBytes, Float.SIZE_BYTES.toLong()), value)
 }
 
+@InternalWinRTApi
 class NativeStructLayout private constructor(
     val fields: List<NativeStructField>,
     val sizeBytes: Long,
@@ -156,6 +164,7 @@ class NativeStructLayout private constructor(
     }
 }
 
+@InternalWinRTApi
 interface NativeStructAdapter<T> {
     val layout: NativeStructLayout
 

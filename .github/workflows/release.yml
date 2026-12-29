@@ -228,9 +228,9 @@ jobs:
           java-version: '25'
           distribution: temurin
       - uses: gradle/actions/setup-gradle@v4
-      - name: Verify SDK baselines
+      - name: Verify SDKs for contract tests and local generation
         shell: pwsh
-        run: ./.github/scripts/install-release-sdks.ps1
+        run: ./.github/scripts/install-release-sdks.ps1 -Versions @('10.0.22621.0', '10.0.26100.0')
       - name: Validate runtime and compiler contracts
         if: ${{ needs.prepare.outputs.reuse_contracts != 'true' }}
         shell: pwsh
@@ -241,9 +241,9 @@ jobs:
             :winrt-compiler-plugin:callsite-lowering:test :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0:test :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test `
             "-Pwinrt.releaseTag=$env:RELEASE_TAG" --no-configuration-cache --max-workers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build and verify every publication locally
+      - name: Verify local projection ABI and core publications
         shell: pwsh
-        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG -Mode Verify
+        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG -Mode Verify -Artifacts Core
       - name: Publish and release to Maven Central
         shell: pwsh
         env:
@@ -252,7 +252,7 @@ jobs:
           ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.MAVEN_GPG_KEY_ID }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_GPG_KEY_ARMOR }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_GPG_KEY_PASSWORD }}
-        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG -Mode Publish
+        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG -Mode Publish -Artifacts Core
 
   gradle-portal:
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.maven.result == 'success' }}

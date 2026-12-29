@@ -18,6 +18,30 @@ import windows.foundation.EventRegistrationToken
 @OptIn(ExperimentalAtomicApi::class)
 class EventRegistrationTokenTableTest {
     @Test
+    fun fresh_tables_issue_distinct_tokens_and_the_facade_preserves_reentrant_removal() {
+        val tables = List(64) { EventRegistrationTokenTable.create<TestHandler>() }
+        val handler = TestHandler("same")
+        val tokens = tables.map { it.addEventHandler(handler) }
+        assertEquals(tables.size, tokens.toSet().size)
+        val table = tables.first()
+        assertNull(table.removeEventHandler(tokens.last()))
+        assertSame(handler, table.removeEventHandler(tokens.first()))
+        val event = winRTAuthoredTableEvent(table, null)
+        val first = event.add(handler)
+        event.add(handler)
+        var calls = 0
+        table.forEachHandler {
+            if (calls++ == 0) {
+                assertTrue(event.remove(handler))
+                event.remove(first)
+            }
+        }
+        assertEquals(2, calls)
+        assertFalse(event.remove(handler))
+        assertNull(table.handlerSnapshot)
+    }
+
+    @Test
     fun single_registration_reuse_and_dictionary_promotion_keep_old_tokens_invalid() {
         // CsWinRT retains the counter across removals and preserves each registration.
         val table = EventRegistrationTokenTable.create<TestHandler>()

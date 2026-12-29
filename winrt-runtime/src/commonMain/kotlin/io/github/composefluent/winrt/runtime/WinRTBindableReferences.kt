@@ -28,9 +28,8 @@ open class WinRTBindableIterableReference(
     preventReleaseOnDispose: Boolean = false,
 ) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
     open fun first(): WinRTBindableIteratorReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.IterableFirst, resultOut) },
-            wrap = { pointer -> createIteratorReference(pointer, WinRTBindableInterfaceIds.IBindableIterator) },
+        createIteratorReference(
+            winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.IterableFirst), WinRTBindableInterfaceIds.IBindableIterator,
         )
 
     protected open fun createIteratorReference(
@@ -52,10 +51,8 @@ open class WinRTBindableIteratorReference(
             )
 
     open fun currentOrNull(): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.IteratorCurrent, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+        winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.IteratorCurrent)
+            .wrapCollectionReference(IID.IInspectable, ::createUnknownReference)
 
     open fun hasCurrent(): Boolean =
         WinRTProjectionIntrinsic.getBoolean(this, WinRTBindableSlots.IteratorHasCurrent)
@@ -94,10 +91,8 @@ open class WinRTBindableVectorViewReference(
             )
 
     open fun getAtOrNull(index: UInt): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetAt, index, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+        readOwnedInterfaceAt(WinRTBindableSlots.VectorGetAt, index)
+            .wrapCollectionReference(IID.IInspectable, ::createUnknownReference)
 
     open fun size(): UInt =
         WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
@@ -107,10 +102,10 @@ open class WinRTBindableVectorViewReference(
             invokeSlot(WinRTBindableSlots.VectorViewIndexOf, valuePointer, indexOut, foundOut)
         }
 
-    open fun asIterable(): WinRTBindableIterableReference =
-        queryInterface(WinRTBindableInterfaceIds.IBindableIterable).getOrThrow().use { reference ->
-            createIterableReference(reference.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableIterable)
-        }
+    open fun asIterable(): WinRTBindableIterableReference {
+        val iid = WinRTBindableInterfaceIds.IBindableIterable
+        return createIterableReference(queryOwnedInterfaceAbi(iid), iid)
+    }
 
     protected open fun createUnknownReference(
         pointer: RawAddress,
@@ -120,7 +115,8 @@ open class WinRTBindableVectorViewReference(
     protected open fun createIterableReference(
         pointer: RawAddress,
         interfaceId: Guid,
-    ): WinRTBindableIterableReference = WinRTBindableIterableReference(pointer, interfaceId)
+    ): WinRTBindableIterableReference =
+        ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableIterableReference(pointer, interfaceId) }
 }
 
 open class WinRTBindableVectorReference(
@@ -136,18 +132,15 @@ open class WinRTBindableVectorReference(
             )
 
     open fun getAtOrNull(index: UInt): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetAt, index, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+        readOwnedInterfaceAt(WinRTBindableSlots.VectorGetAt, index)
+            .wrapCollectionReference(IID.IInspectable, ::createUnknownReference)
 
     open fun size(): UInt =
         WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
 
     open fun getView(): WinRTBindableVectorViewReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetView, resultOut) },
-            wrap = { pointer -> createVectorViewReference(pointer, WinRTBindableInterfaceIds.IBindableVectorView) },
+        createVectorViewReference(
+            winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.VectorGetView), WinRTBindableInterfaceIds.IBindableVectorView,
         )
 
     open fun indexOf(valuePointer: RawAddress): Pair<Boolean, UInt> =
@@ -183,10 +176,10 @@ open class WinRTBindableVectorReference(
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
 
-    open fun asIterable(): WinRTBindableIterableReference =
-        queryInterface(WinRTBindableInterfaceIds.IBindableIterable).getOrThrow().use { reference ->
-            createIterableReference(reference.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableIterable)
-        }
+    open fun asIterable(): WinRTBindableIterableReference {
+        val iid = WinRTBindableInterfaceIds.IBindableIterable
+        return createIterableReference(queryOwnedInterfaceAbi(iid), iid)
+    }
 
     protected open fun createUnknownReference(
         pointer: RawAddress,
@@ -201,7 +194,8 @@ open class WinRTBindableVectorReference(
     protected open fun createIterableReference(
         pointer: RawAddress,
         interfaceId: Guid,
-    ): WinRTBindableIterableReference = WinRTBindableIterableReference(pointer, interfaceId)
+    ): WinRTBindableIterableReference =
+        ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableIterableReference(pointer, interfaceId) }
 
     private fun invokeNullableInspectableMethod(
         slot: Int,

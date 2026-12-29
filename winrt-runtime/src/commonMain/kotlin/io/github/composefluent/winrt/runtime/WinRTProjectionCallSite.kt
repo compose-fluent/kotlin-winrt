@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 /** HRESULT handling is a WinMD method fact; the lowering selects the platform implementation. */
+@InternalWinRTApi
 enum class WinRTCallSiteHResultPolicy {
     CHECK,
     IGNORE,
@@ -8,6 +9,7 @@ enum class WinRTCallSiteHResultPolicy {
 }
 
 /** One projected parameter's WinMD passing semantics. */
+@InternalWinRTApi
 enum class WinRTCallSiteParameterDirection {
     IN,
     REF,
@@ -17,6 +19,7 @@ enum class WinRTCallSiteParameterDirection {
 }
 
 /** Result shapes that cannot be inferred from the typed Kotlin return alone. */
+@InternalWinRTApi
 enum class WinRTCallSiteResultKind {
     INFER,
     CALLER_OWNED,
@@ -29,6 +32,7 @@ enum class WinRTCallSiteResultKind {
  */
 @Target(AnnotationTarget.FUNCTION, AnnotationTarget.LOCAL_VARIABLE)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionCallSite(
     val hResult: WinRTCallSiteHResultPolicy = WinRTCallSiteHResultPolicy.CHECK,
     val result: WinRTCallSiteResultKind = WinRTCallSiteResultKind.INFER,
@@ -42,26 +46,49 @@ annotation class WinRTProjectionCallSite(
 /** A fixed ABI signature: borrowed RawComPtr, vtable slot, carriers, and an Int HRESULT. */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTAbiCallSite
 
 /** A sealed default-interface getter returning an owned, closed IVector or IVectorView. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTVectorResultGetter(val slot: Int, val iid: String, val view: Boolean)
 
 /** The reader provider identifies the exact closed Kotlin collection mapping used by the getter. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTMappedVectorResultGetter(val slot: Int, val view: Boolean, val readerProvider: String)
 
 /** A sealed default-interface getter returning one ABI-owned delegate pointer. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTDelegateResultGetter(val slot: Int)
+
+/** A sealed agile projection whose no-argument activation and default Int32 getter support scoped registration. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
+annotation class WinRTActivationInt32Getter
+
+/** Slots returning borrowed base interfaces on this sealed Fast ABI class. */
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
+annotation class WinRTFastAbiBaseSlots(val firstSlot: Int, val count: Int)
+
+/** Checked scalar getter on the default interface of a Fast ABI base. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
+annotation class WinRTFastAbiInt32Getter(val hierarchyIndex: Int, val slot: Int)
 
 /** A checked Int32 getter dispatched through a fixed secondary WinRT interface. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTSecondaryInt32Getter(val iid: String, val slot: Int)
 
 /**
@@ -69,6 +96,7 @@ annotation class WinRTSecondaryInt32Getter(val iid: String, val slot: Int)
  * Used only as the initializer of a @WinRTProjectionCallSite local. Lowering removes this
  * marker and its vararg array; arguments must be local variables in the same function.
  */
+@InternalWinRTApi
 fun <T> winRTProjectionCallSiteArguments(vararg arguments: Any?): T =
     error("WinRT call-site argument marker was not lowered (${arguments.size} arguments)")
 
@@ -79,6 +107,7 @@ fun <T> winRTProjectionCallSiteArguments(vararg arguments: Any?): T =
  */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionInboundCallSite(
     val returnAbiType: String = "",
 )
@@ -87,18 +116,21 @@ annotation class WinRTProjectionInboundCallSite(
  * Compiler marker that resolves one semantic inbound CallSite to its statically generated ABI
  * callback. The function reference is consumed by the compiler plugin and never reaches runtime.
  */
+@InternalWinRTApi
 fun winRTProjectionInboundEntryPoint(callSite: Any): RawAddress =
     error("WinRT projected-interface inbound CallSite was not lowered by the compiler plugin: $callSite")
 
 /** Adds WinMD direction or an otherwise ambiguous WinMD ABI type to one typed parameter. */
 @Target(AnnotationTarget.VALUE_PARAMETER, AnnotationTarget.LOCAL_VARIABLE)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionParameter(
     val direction: WinRTCallSiteParameterDirection = WinRTCallSiteParameterDirection.IN,
     val abiType: String = "",
 )
 
 /** ABI facts attached once to a generated type or closed type helper, never to each call site. */
+@InternalWinRTApi
 enum class WinRTProjectionAbiTypeKind {
     ENUM,
     STRUCT,
@@ -107,6 +139,7 @@ enum class WinRTProjectionAbiTypeKind {
     ARRAY,
 }
 
+@InternalWinRTApi
 enum class WinRTProjectionAbiCarrier {
     ADDRESS,
     INT8,
@@ -117,6 +150,7 @@ enum class WinRTProjectionAbiCarrier {
     FLOAT64,
 }
 
+@InternalWinRTApi
 enum class WinRTProjectionAbiValueTransform {
     IDENTITY,
     BOOLEAN,
@@ -124,6 +158,7 @@ enum class WinRTProjectionAbiValueTransform {
     CHAR16,
 }
 
+@InternalWinRTApi
 enum class WinRTProjectionAbiReferenceKind {
     NONE,
     UNKNOWN,
@@ -132,6 +167,7 @@ enum class WinRTProjectionAbiReferenceKind {
 
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionAbiType(
     val name: String = "",
     val kind: WinRTProjectionAbiTypeKind,
@@ -142,6 +178,7 @@ annotation class WinRTProjectionAbiType(
     val reference: WinRTProjectionAbiReferenceKind = WinRTProjectionAbiReferenceKind.NONE,
 )
 
+@InternalWinRTApi
 enum class WinRTProjectionAbiCodecRole {
     TO_ABI,
     FROM_ABI,
@@ -166,6 +203,7 @@ enum class WinRTProjectionAbiCodecRole {
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionInputAdapter(
     val abiName: String,
     val owner: String,
@@ -174,6 +212,7 @@ annotation class WinRTProjectionInputAdapter(
 
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionAbiCodec(
     val role: WinRTProjectionAbiCodecRole,
     val type: String = "",
@@ -186,6 +225,7 @@ annotation class WinRTProjectionAbiCodec(
 /** Exact WinMD enum-member bits retained on the compatibility getter for use-site folding. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTEnumConstant(
     val valueBits: Long,
 )
@@ -193,4 +233,5 @@ annotation class WinRTEnumConstant(
 /** The primary constructor parameters are ordered caller-owned ABI outputs. */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTCallerOwnedResult

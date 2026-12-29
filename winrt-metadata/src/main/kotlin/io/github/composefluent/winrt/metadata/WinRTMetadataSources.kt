@@ -796,27 +796,21 @@ data class WinRTMetadataCache(
     /** Loads the normalized model from a content-keyed persistent cache when possible. */
     fun load(modelCacheDirectory: Path): WinRTMetadataModel {
         val cacheFile = modelCacheDirectory.resolve(
-            "${WinRTMetadataModelCodec.cacheKey(files)}.json",
+            "${WinRTMetadataModelCodec.cacheKey(files)}.bin",
         )
         if (Files.isRegularFile(cacheFile)) {
             runCatching { WinRTMetadataModelCodec.read(cacheFile) }
-                .onSuccess { cached ->
-                    // The codec already normalized and resolved layouts. Do not
-                    // copy away that snapshot for an unchanged SDK selection.
-                    return if (cached.windowsSdkSelections == windowsSdkSelections) cached
-                        else cached.copy(windowsSdkSelections = windowsSdkSelections).normalized()
-                }
+                .onSuccess { cached -> return cached.withWindowsSdkSelections(windowsSdkSelections) }
                 .onFailure { Files.deleteIfExists(cacheFile) }
         }
 
         val model = loadParsedModel()
-        WinRTMetadataModelCodec.writeAtomic(cacheFile, model.copy(windowsSdkSelections = emptyList()))
+        WinRTMetadataModelCodec.writeBinaryAtomic(cacheFile, model.withWindowsSdkSelections(emptyList()))
         return model
     }
 
     private fun loadParsedModel(): WinRTMetadataModel = WinRTMetadataLoader.loadDiscoveredFiles(files)
-        .copy(windowsSdkSelections = windowsSdkSelections)
-        .normalized()
+        .withWindowsSdkSelections(windowsSdkSelections)
 }
 
 object WinRTMetadataSourceResolver {

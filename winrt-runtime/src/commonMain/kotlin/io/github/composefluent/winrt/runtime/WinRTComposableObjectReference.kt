@@ -4,6 +4,7 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 @OptIn(ExperimentalAtomicApi::class)
+@InternalWinRTApi
 class WinRTComposableObjectReference internal constructor(
     val instance: IInspectableReference,
     val inner: IInspectableReference?,
@@ -21,7 +22,7 @@ class WinRTComposableObjectReference internal constructor(
     private val outerInterfacePointer = outerHost.tryBorrowCachedInterfacePointer(outerInterfaceId)
 
     private val cleanupState = ComposableObjectCleanup(
-        listOfNotNull(instance.comPtr.support, inner?.comPtr?.support, composed?.comPtr?.support, outer.comPtr.support).distinct(),
+        instance.comPtr.support, inner?.comPtr?.support, composed?.comPtr?.support, outer.comPtr.support,
         cleanup,
     )
     private val finalizationRegistration = registerComposableObjectFinalizer(
@@ -81,10 +82,7 @@ class WinRTComposableObjectReference internal constructor(
 
     override fun close() {
         try {
-            cleanupState.close(
-                fromFinalizer = false,
-                references = listOfNotNull(instance, inner, composed, outer).distinct(),
-            )
+            cleanupState.closeReferences(instance, inner, composed, outer)
         } finally {
             try { finalizationRegistration.close() } finally { winRTKeepAlive(managedValue) }
         }
@@ -128,35 +126,33 @@ private object ActiveComposableObjectReferences {
 
 @OptIn(ExperimentalAtomicApi::class)
 private class ComposableObjectCleanup(
-    private val supports: List<RawComObjectReferenceSupport>,
+    private val instance: RawComObjectReferenceSupport,
+    private val inner: RawComObjectReferenceSupport?,
+    private val composed: RawComObjectReferenceSupport?,
+    private val outer: RawComObjectReferenceSupport,
     private val cleanup: () -> Unit,
 ) {
     private val closed = AtomicInt(0)
 
-    fun close(fromFinalizer: Boolean, references: List<ComObjectReference>? = null) {
+    // The cleaner owns only raw support states. Explicit close must also dispose
+    // each wrapper's own cached interface views, even when two wrappers share support.
+    fun closeFromFinalizer() = closeDistinct(instance, inner, composed, outer) { closeComPtrSupportFromFinalizer(it) }
+
+    fun closeReferences(
+        instance: ComObjectReference, inner: ComObjectReference?, composed: ComObjectReference?, outer: ComObjectReference,
+    ) = closeDistinct(instance, inner, composed, outer) { it.close() }
+
+    private fun <T : Any> closeDistinct(first: T, inner: T?, composed: T?, outer: T, release: (T) -> Unit) {
+        // Select the first occurrence before closing anything. Pointer equality would
+        // conflate separate owners of the same COM interface.
+        val second = inner?.takeUnless { it == first }
+        val third = composed?.takeUnless { it == first || it == second }
+        val fourth = outer.takeUnless { it == first || it == second || it == third }
         if (!closed.compareAndSet(0, 1)) return
-        var failure: Throwable? = null
-        // Explicit close must include the owner's cached interface references. The
-        // cleaner retains only raw support states, never the managed owner graph.
-        if (references != null) {
-            try {
-                closeAllAutoCloseables(references)
-            } catch (error: Throwable) {
-                failure = error
-            }
-        } else supports.forEach { support ->
-            try {
-                if (fromFinalizer) closeComPtrSupportFromFinalizer(support) else closeComPtrSupport(support)
-            } catch (error: Throwable) {
-                failure?.addSuppressed(error) ?: run { failure = error }
-            }
-        }
-        try {
-            cleanup()
-        } catch (error: Throwable) {
-            failure?.addSuppressed(error) ?: run { failure = error }
-        }
-        failure?.let { throw it }
+
+        fun Throwable?.closePart(part: T?): Throwable? = if (part == null) this else attemptRelease { release(part) }
+        null.closePart(first).closePart(second).closePart(third).closePart(fourth)
+            .attemptRelease(cleanup)?.let { throw it }
     }
 }
 
@@ -169,7 +165,7 @@ private fun registerComposableObjectFinalizer(
     registration: PlatformManagedWeakReference<WinRTComposableObjectReference>,
 ): AutoCloseable = composableObjectFinalizationHook.create {
     try {
-        cleanup.close(fromFinalizer = true)
+        cleanup.closeFromFinalizer()
     } finally {
         ActiveComposableObjectReferences.unregister(registration)
     }

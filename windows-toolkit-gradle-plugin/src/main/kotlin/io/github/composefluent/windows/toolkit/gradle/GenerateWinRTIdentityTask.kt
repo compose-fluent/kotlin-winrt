@@ -1,5 +1,8 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.renderAuthoringMetadataIndexRow
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
@@ -127,6 +130,9 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val compilerSupportManifestFiles: ConfigurableFileCollection
 
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    val compilerSupportTableFiles get() = compilerSupportManifestFiles.compilerSupportTables()
+
     @TaskAction
     fun generate() {
         val target = outputFile.get().asFile.toPath()
@@ -156,8 +162,9 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
                 appendLine("  \"metadataInputs\": ${portablePublishedMetadataInputs(metadataInputs.get()).toJsonArray()},")
                 appendLine("  \"includeNamespaces\": ${includeNamespaces.get().toJsonArray()},")
                 appendLine("  \"includeTypes\": ${includeTypes.get().toJsonArray()},")
-                appendLine("  \"projectedTypes\": ${readProjectedTypeNames(projectionRegistrarFiles.files, typeShapeDescriptorFiles.files).toJsonArray()},")
-                appendLine("  \"internalProjectedTypes\": ${readInternalProjectedTypeNames(typeShapeDescriptorFiles.files).toJsonArray()},")
+                val (projectedTypes, internalTypes) = readProjectionVisibility(projectionRegistrarFiles.files, typeShapeDescriptorFiles.files)
+                appendLine("  \"projectedTypes\": ${projectedTypes.toJsonArray()},")
+                appendLine("  \"internalProjectedTypes\": ${internalTypes.toJsonArray()},")
                 appendLine("  \"authoredTypes\": ${authoredTypes.toJsonArray()},")
                 appendLine("  \"sourceAdditions\": ${readGeneratedSourceAdditionTypeNames(sourceAdditionManifestFiles.files).toJsonArray()},")
                 appendLine("  \"excludeNamespaces\": ${excludeNamespaces.get().toJsonArray()},")
@@ -182,20 +189,20 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
     }
 }
 
-internal fun readProjectedTypeNames(
-    projectionRegistrarFiles: Iterable<File>,
-    typeShapeDescriptorFiles: Iterable<File> = emptyList(),
-): List<String> =
-    (
-        projectionRegistrarFiles
-        .filter(File::isFile)
-        .flatMap(::readProjectionRegistrarProjectedTypeNames) +
-            typeShapeDescriptorFiles
-                .filter(File::isFile)
-                .flatMap(::readTypeShapeDescriptorProjectedTypeNames)
-        )
-            .distinct()
-            .sorted()
+private fun readProjectionVisibility(registrars: Iterable<File>, descriptors: Iterable<File>): Pair<List<String>, List<String>> {
+    val projected = hashSetOf<String>()
+    val internalTypes = hashSetOf<String>()
+    for (file in registrars) if (file.isFile) {
+        file.forEachProjectionEntry { entry, _ -> projected += entry.projectedTypeName }
+    }
+    for (file in descriptors) if (file.isFile) {
+        file.forEachTypeShape { name, hidden ->
+            projected += name
+            if (hidden) internalTypes += name
+        }
+    }
+    return projected.sorted() to internalTypes.sorted()
+}
 
 internal fun readGeneratedSourceAdditionTypeNames(
     sourceAdditionManifestFiles: Iterable<File>,
@@ -258,156 +265,69 @@ private fun effectiveWindowsSdkIdentity(
     )
 }
 
-private val projectionRegistrarHeader = listOf(
-    "kotlinClassName",
-    "projectedTypeName",
-    "kind",
-    "baseTypeName",
-    "metadataClassName",
-    "interfaceIid",
-    "guidSignature",
-)
-
-private val interfaceIidProjectionRegistrarHeader = projectionRegistrarHeader.dropLast(1)
-
-private val legacyProjectionRegistrarHeader = interfaceIidProjectionRegistrarHeader.dropLast(1)
-
-private val supportedProjectionRegistrarHeaders = setOf(
-    projectionRegistrarHeader,
-    interfaceIidProjectionRegistrarHeader,
-    legacyProjectionRegistrarHeader,
-)
-
-private fun readProjectionRegistrarProjectedTypeNames(file: File): List<String> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Projection registrar '${file.absolutePath}' is missing a header.")
-    if (header !in supportedProjectionRegistrarHeaders) {
-        throw GradleException(
-            "Projection registrar '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
+private inline fun File.forEachProjectionEntry(accept: (KotlinWinRTProjectionRegistrarEntry, Int) -> Unit) {
+    bufferedReader().use { reader ->
+        val header = reader.readLine()
+            ?: throw GradleException("Projection registrar '$absolutePath' is missing a header.")
+        if (header !in KotlinWinRTProjectionRegistrarEntry.identityHeaders) {
+            throw GradleException("Projection registrar '$absolutePath' has malformed header '$header'.")
         }
-        val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
-        if (parts.size != header.size || parts.take(3).any(String::isBlank)) {
-            throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed row $rowNumber.",
-            )
+        var number = 1
+        while (true) {
+            val line = reader.readLine() ?: break
+            number++
+            if (line.isBlank()) continue
+            val entry = KotlinWinRTProjectionRegistrarEntry.decode(header, line)
+                ?: throw GradleException("Projection registrar '$absolutePath' has malformed row $number.")
+            accept(entry, number)
         }
-        parts[1]
     }
 }
 
 internal fun readProjectionRegistrarInterfaceIids(files: Iterable<File>): Map<String, Guid> {
     val result = linkedMapOf<String, Guid>()
-    files
-        .filter(File::isFile)
-        .forEach { file ->
-            readProjectionRegistrarInterfaceIids(file).forEach { (typeName, iid) ->
-                val previous = result.putIfAbsent(typeName, iid)
-                if (previous != null && previous != iid) {
-                    throw GradleException(
-                        "Projection registrar interface '$typeName' has conflicting IIDs: $previous and $iid.",
-                    )
-                }
-            }
+    for (file in files) {
+        if (!file.isFile) continue
+        file.forEachProjectionEntry { entry, number ->
+            if (entry.kind != "Interface" || entry.interfaceIid.isBlank()) return@forEachProjectionEntry
+            val iid = runCatching { Guid(entry.interfaceIid) }.getOrNull() ?: throw GradleException(
+                "Projection registrar '${file.absolutePath}' has malformed interface IID on row $number.",
+            )
+            val previous = result.putIfAbsent(entry.projectedTypeName, iid)
+            if (previous != null && previous != iid) throw GradleException(
+                "Projection registrar interface '${entry.projectedTypeName}' has conflicting IIDs: $previous and $iid.",
+            )
         }
+    }
     return result
 }
 
-private fun readProjectionRegistrarInterfaceIids(file: File): Map<String, Guid> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Projection registrar '${file.absolutePath}' is missing a header.")
-    if (header !in supportedProjectionRegistrarHeaders) {
-        throw GradleException(
-            "Projection registrar '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    if (header == legacyProjectionRegistrarHeader) {
-        return emptyMap()
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
+private inline fun File.forEachTypeShape(accept: (String, Boolean) -> Unit) {
+    bufferedReader().use { reader ->
+        val header = reader.readLine()
+            ?: throw GradleException("Type shape descriptor '$absolutePath' is missing a header.")
+        if (header != "projectedTypeName\tkey\tvalue") {
+            throw GradleException("Type shape descriptor '$absolutePath' has malformed header '$header'.")
         }
-        val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
-        if (parts.size != header.size || parts.take(3).any(String::isBlank)) {
-            throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed row $rowNumber.",
-            )
+        var number = 1
+        while (true) {
+            val line = reader.readLine() ?: break
+            number++
+            if (line.isBlank()) continue
+            // Most rows carry large ABI descriptors. Validate all three columns without copying the value.
+            val nameEnd = line.indexOf('\t')
+            val keyEnd = line.indexOf('\t', nameEnd + 1)
+            val name = if (nameEnd > 0) line.substring(0, nameEnd) else ""
+            if (name.isBlank() || keyEnd <= nameEnd + 1 || line.indexOf('\t', keyEnd + 1) >= 0 ||
+                line.substring(nameEnd + 1, keyEnd).isBlank()
+            ) throw GradleException("Type shape descriptor '$absolutePath' has malformed row $number.")
+            accept(name, line.endsWith("\tPROJECTION_VISIBILITY\tinternal"))
         }
-        if (parts[2] != "Interface" || parts[5].isBlank()) {
-            return@mapIndexedNotNull null
-        }
-        val iid = runCatching { Guid(parts[5]) }.getOrNull()
-            ?: throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed interface IID on row $rowNumber.",
-            )
-        parts[1] to iid
-    }.toMap()
-}
-
-private val typeShapeDescriptorHeader = listOf(
-    "projectedTypeName",
-    "key",
-    "value",
-)
-
-private fun readTypeShapeDescriptorProjectedTypeNames(file: File): List<String> =
-    readTypeShapeDescriptorRows(file).map { it[0] }
-
-internal fun readInternalProjectedTypeNames(files: Iterable<File>): List<String> =
-    files.filter(File::isFile).flatMap(::readTypeShapeDescriptorRows)
-        .filter { it[1] == "PROJECTION_VISIBILITY" && it[2] == "internal" }
-        .map { it[0] }.distinct().sorted()
-
-private fun readTypeShapeDescriptorRows(file: File): List<List<String>> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Type shape descriptor '${file.absolutePath}' is missing a header.")
-    if (header != typeShapeDescriptorHeader) {
-        throw GradleException(
-            "Type shape descriptor '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
-        }
-        val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
-        if (parts.size != typeShapeDescriptorHeader.size || parts.take(2).any(String::isBlank)) {
-            throw GradleException(
-                "Type shape descriptor '${file.absolutePath}' has malformed row $rowNumber.",
-            )
-        }
-        parts
     }
 }
 
-private fun splitProjectionRegistrarRow(line: String): List<String> {
-    val parts = mutableListOf<String>()
-    var start = 0
-    line.forEachIndexed { index, char ->
-        if (char == '\t') {
-            parts += line.substring(start, index)
-            start = index + 1
-        }
-    }
-    parts += line.substring(start)
-    return parts
-}
-
-internal fun readAuthoringMetadataIndexRows(identityFile: File): List<String> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    return readIdentityJsonStringArray(content, "authoringMetadataIndexRows")
-}
+internal fun readAuthoringMetadataIndexRows(identityFile: File): List<String> =
+    readProjectionIdentityDocument(identityFile).identityStrings("authoringMetadataIndexRows")
 
 private fun readAuthoringMetadataIndexRows(authoringMetadataIndexFiles: Iterable<File>): List<String> =
     authoringMetadataIndexFiles
@@ -416,39 +336,6 @@ private fun readAuthoringMetadataIndexRows(authoringMetadataIndexFiles: Iterable
         .distinctBy { type -> type.qualifiedName }
         .sortedBy { type -> type.qualifiedName }
         .map(::renderAuthoringMetadataIndexRow)
-
-private fun readIdentityJsonStringArray(content: String, propertyName: String): List<String> {
-    val match = Regex(""""${Regex.escape(propertyName)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeIdentityJsonString() }
-        .toList()
-}
-
-private fun String.decodeIdentityJsonString(): String =
-    buildString {
-        var index = 0
-        while (index < this@decodeIdentityJsonString.length) {
-            val char = this@decodeIdentityJsonString[index++]
-            if (char != '\\' || index >= this@decodeIdentityJsonString.length) {
-                append(char)
-                continue
-            }
-            when (val escaped = this@decodeIdentityJsonString[index++]) {
-                '\\' -> append('\\')
-                '"' -> append('"')
-                'b' -> append('\b')
-                'n' -> append('\n')
-                'r' -> append('\r')
-                't' -> append('\t')
-                else -> {
-                    append('\\')
-                    append(escaped)
-                }
-            }
-        }
-    }
 
 internal fun List<String>.toJsonArray(): String =
     joinToString(prefix = "[", postfix = "]") { it.toJsonString() }
@@ -530,9 +417,6 @@ private fun readAuthoredTypeNames(files: Iterable<File>): List<String> = files.f
         .flatMap { namespace -> namespace.types.map { it.qualifiedName } }.distinct().sorted()
 }
 
-internal fun readDependencyAuthoredTypeNames(identityFile: File): List<String> =
-    readIdentityJsonStringArray(identityFile.takeIf(File::isFile)?.readText().orEmpty(), "authoredTypes")
-
 internal data class RuntimeAssetRecord(
     val fileName: String,
     val contentBase64: String,
@@ -600,7 +484,25 @@ private fun readCompilerSupportFileRecordsFromManifest(manifest: File, group: St
     val records = mutableListOf(
         CompilerSupportFileRecord(group = group, fileName = manifestPath.name, content = manifestContent),
     )
-    manifestContent
+    compilerSupportTables(manifestRoot, manifestContent).forEach { source ->
+        records += CompilerSupportFileRecord(group = group, fileName = source.name, content = Files.readString(source))
+    }
+    return records
+}
+
+// The manifest stores row counts, not table contents. Preserve producer dependencies
+// and resolve its references only when Gradle snapshots the consumer's inputs.
+internal fun ConfigurableFileCollection.compilerSupportTables() =
+    elements.map { manifests -> manifests.flatMap { compilerSupportTables(it.asFile) } }
+
+internal fun compilerSupportTables(manifest: File): List<File> {
+    val root = manifest.toPath().parent ?: return emptyList()
+    if (!manifest.isFile) return emptyList()
+    return compilerSupportTables(root, manifest.readText()).map { it.toFile() }.toList()
+}
+
+private fun compilerSupportTables(manifestRoot: java.nio.file.Path, content: String) =
+    content
         .lineSequence()
         .drop(1)
         .filter(String::isNotBlank)
@@ -609,11 +511,6 @@ private fun readCompilerSupportFileRecordsFromManifest(manifest: File, group: St
         .distinct()
         .map { sourceFile -> manifestRoot.resolve(sourceFile) }
         .filter { source -> Files.isRegularFile(source) }
-        .forEach { source ->
-            records += CompilerSupportFileRecord(group = group, fileName = source.name, content = Files.readString(source))
-        }
-    return records
-}
 
 private fun AuthoredMetadataRecord.toJsonObject(): String =
     buildString {
@@ -657,46 +554,16 @@ private fun CompilerSupportFileRecord.toJsonObject(): String =
         append("}")
     }
 
-internal data class AuthoredHostManifestRecord(
-    val assemblyName: String,
-    val hostExportsClass: String?,
-    val targetArtifact: String,
-    val activatableClasses: List<String>,
-    val activatableClassTargets: Map<String, String>,
-)
-
 internal fun readAuthoredHostManifestRecords(files: Iterable<File>): List<AuthoredHostManifestRecord> =
     files
         .filter(File::isFile)
-        .mapNotNull { file -> readAuthoredHostManifestRecord(file.readText()) }
+        .mapNotNull { file -> readAuthoredHostManifestRecord(file.readManifestJson()) }
         .distinctBy(AuthoredHostManifestRecord::recordIdentity)
         .sortedWith(
             compareBy<AuthoredHostManifestRecord> { it.assemblyName.lowercase() }
                 .thenBy { it.targetArtifact.lowercase() }
                 .thenBy { it.hostExportsClass.orEmpty() },
         )
-
-internal fun readAuthoredHostManifestRecord(content: String): AuthoredHostManifestRecord? {
-    val assemblyName = readIdentityJsonStringField(content, "assemblyName")?.takeIf(String::isNotBlank)
-        ?: return null
-    val activatableClasses = readIdentityJsonStringArrayField(content, "activatableClasses")
-        .filter(String::isNotBlank)
-        .distinct()
-        .sorted()
-    val activatableClassTargets = readIdentityJsonStringMapField(content, "activatableClassTargets")
-        .filterKeys(String::isNotBlank)
-        .toSortedMap()
-    if (activatableClasses.isEmpty() && activatableClassTargets.isEmpty()) {
-        return null
-    }
-    return AuthoredHostManifestRecord(
-        assemblyName = assemblyName,
-        hostExportsClass = readIdentityJsonStringField(content, "hostExportsClass")?.takeIf(String::isNotBlank),
-        targetArtifact = readIdentityJsonStringField(content, "targetArtifact").orEmpty(),
-        activatableClasses = activatableClasses,
-        activatableClassTargets = activatableClassTargets,
-    )
-}
 
 private fun AuthoredHostManifestRecord.toJsonObject(): String =
     buildString {
@@ -725,30 +592,3 @@ private fun Map<String, String>.toJsonObject(): String =
         .joinToString(prefix = "{", postfix = "}") { (key, value) ->
             "${key.toJsonString()}:${value.toJsonString()}"
         }
-
-private fun readIdentityJsonStringField(content: String, name: String): String? =
-    Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .find(content)
-        ?.groupValues
-        ?.get(1)
-        ?.decodeIdentityJsonString()
-
-private fun readIdentityJsonStringArrayField(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeIdentityJsonString() }
-        .toList()
-}
-
-private fun readIdentityJsonStringMapField(content: String, name: String): Map<String, String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyMap()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .associate { matchResult ->
-            matchResult.groupValues[1].decodeIdentityJsonString() to
-                matchResult.groupValues[2].decodeIdentityJsonString()
-        }
-}

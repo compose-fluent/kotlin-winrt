@@ -18,6 +18,14 @@ internal inline fun <T : Any> consumeIfProjected(pointer: RawAddress, project: (
 
 internal object WinRTValueBoxing {
     internal sealed interface RuntimeClassProjectionPlan {
+        val referenceCode: Int get() = 0
+        val referenceIid: Guid? get() = null
+
+        fun projectDirectPrimary(pointer: RawAddress): Any? = null
+
+        fun projectOwnedDirectPrimaryOrReturnOnMiss(pointer: RawAddress): Any? =
+            consumeIfProjected(pointer) { projectDirectPrimary(pointer) }
+
         fun project(inspectablePointer: RawAddress): Any?
 
         fun projectOwnedOrReturnOnMiss(pointer: RawAddress): Any? =
@@ -33,6 +41,12 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val reader: WinRTScalarValueReader<*>,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = interfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? =
+            reader.fromBits(readReferenceScalarBits(pointer))
+
+        override val referenceCode = BuiltInValueTypes.byNullableIid[interfaceId]?.propertyType?.code ?: 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
             tryReadQueriedReferenceScalar(inspectablePointer, interfaceId, reader)
 
@@ -44,6 +58,17 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>?,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = interfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? {
+            val codec = adapter ?: return ValueBoxingInterop.readReferenceValue(interfaceId, pointer)
+            return WinRTReferenceProjection.readValue(
+                pointer, codec.abiLayout.byteSize, codec.abiLayout.byteAlignment,
+                readValue = { codec.readValue(it) }, disposeValue = { codec.disposeValue(it) },
+            )
+        }
+
+        override val referenceCode = if (interfaceId == propertyReferenceIid(12)) 12 else 0
+
         override fun project(inspectablePointer: RawAddress): Any? {
             val adapter = adapter
                 // Keep the optional QI probe ahead of the unsupported-adapter error.
@@ -67,6 +92,10 @@ internal object WinRTValueBoxing {
     private data class EnumReferencePlan(
         val metadata: WinRTEnumBoxingMetadata,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = metadata.nullableInterfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? =
+            readEnumReferenceValue(pointer, metadata)
+
         override fun project(inspectablePointer: RawAddress): Any? =
             withQueriedInterface(inspectablePointer, metadata.nullableInterfaceId) {
                 readEnumReferenceValue(it, metadata)
@@ -76,6 +105,10 @@ internal object WinRTValueBoxing {
     private data class DelegateReferencePlan(
         val projection: WinRTDelegateBoxingProjection<Any>,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = projection.descriptor.referenceInterfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? =
+            readDelegateReferenceValue(pointer, projection)
+
         override fun project(inspectablePointer: RawAddress): Any? =
             withQueriedInterface(inspectablePointer, projection.descriptor.referenceInterfaceId) {
                 readDelegateReferenceValue(it, projection)
@@ -86,6 +119,12 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = interfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? =
+            ValueBoxingInterop.readReferenceArrayValue(adapter, pointer)
+
+        override val referenceCode = BuiltInValueTypes.byArrayIid[interfaceId]?.propertyTypeArray?.code ?: 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
             tryReadQueriedScalarArray(inspectablePointer, interfaceId, adapter)
 
@@ -97,11 +136,15 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>?,
     ) : RuntimeClassProjectionPlan {
+        override val referenceIid get() = interfaceId
+        override fun projectDirectPrimary(pointer: RawAddress): Any? =
+            if (adapter == null) ValueBoxingInterop.readReferenceArrayValue(interfaceId, pointer)
+            else ValueBoxingInterop.readReferenceArrayValue(adapter, pointer)
+
+        override val referenceCode = if (interfaceId == propertyReferenceIid(1036)) 1036 else 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
-            withQueriedInterface(inspectablePointer, interfaceId) { referencePointer ->
-                if (adapter == null) ValueBoxingInterop.readReferenceArrayValue(interfaceId, referencePointer)
-                else ValueBoxingInterop.readReferenceArrayValue(adapter, referencePointer)
-            }
+            withQueriedInterface(inspectablePointer, interfaceId) { projectDirectPrimary(it) }
     }
 
     /**

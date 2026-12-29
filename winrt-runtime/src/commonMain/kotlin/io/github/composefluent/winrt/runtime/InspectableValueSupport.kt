@@ -9,17 +9,28 @@ internal fun createSyntheticValueCcwDefinition(
 ): WinRTCcwDefinition? =
     ValueBoxingMetadata.valueHostDefinition(value, implementationType, declaredReferenceArrayElementType)
 
-internal class PreparedReferenceArrayHost(val elementName: String, val definition: WinRTCcwDefinition)
+// These hosts share an element name, but not necessarily a default interface.
+internal class PreparedReferenceArrayHost(val elementName: String) {
+    val runtimeClassName = WinRTReferenceTypeNames.boxedReferenceArray(elementName)
+
+    @kotlin.concurrent.Volatile
+    var reference: WinRTCcwDefinition? = null
+    @kotlin.concurrent.Volatile
+    var property: WinRTCcwDefinition? = null
+    @kotlin.concurrent.Volatile
+    var explicit: WinRTCcwDefinition? = null
+}
 
 internal fun syntheticValueHostDefinition(
     kind: ValueHostShapeKind,
     iid: Guid?,
     propertyType: PropertyType?,
     runtimeClassName: String?,
+    defaultInterfaceId: Guid = if (propertyType != null) IID.IPropertyValue else requireNotNull(iid),
 ): WinRTCcwDefinition {
     val shape = ValueHostShapeKey(
         kind = kind,
-        defaultInterfaceId = if (propertyType != null) IID.IPropertyValue else requireNotNull(iid),
+        defaultInterfaceId = defaultInterfaceId,
         valueInterfaceId = iid,
         propertyType = propertyType,
         runtimeClassName = runtimeClassName,
@@ -42,15 +53,10 @@ internal fun syntheticValueHostDefinition(
 internal fun createSyntheticInspectableCcwDefinition(
     value: Any,
     declaredReferenceArrayElementType: KClass<*>? = null,
-    registration: CcwRegistrationResolution? = null,
-): WinRTCcwDefinition? {
-    val type = registration?.implementationType ?: value::class
-    createSyntheticValueCcwDefinition(value, declaredReferenceArrayElementType, type)?.let { return it }
-    if (registration != null) return registration.unregisteredInterfaceLayoutFor(value)
-    val interfaces = syntheticInterfaceDefinitions(value)
-    if (interfaces.isEmpty()) return null
-    return syntheticInterfaceCcwDefinition(interfaces, defaultInspectableRuntimeClassNameFor(value))
-}
+    registration: CcwRegistrationResolution,
+): WinRTCcwDefinition? =
+    createSyntheticValueCcwDefinition(value, declaredReferenceArrayElementType, registration.implementationType)
+        ?: registration.unregisteredInterfaceLayoutFor(value)
 
 /** CsWinRT GetInterfaceTableEntries includes projected interfaces alongside authored ones.
  * Keep interface adaptation separate from value boxing so notification registrations
@@ -136,6 +142,11 @@ internal fun tryProjectInspectableValue(
         }
     }
 
+    return projectUnknownInspectableValue(inspectable)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun projectUnknownInspectableValue(inspectable: IInspectableReference): Any? {
     WinRTPropertyValueProjection.tryFromBorrowedAbi(inspectable.pointer.asRawAddress())?.let { return it }
     WinRTValueBoxing.tryProjectInspectableReference(inspectable)?.let { return it }
     WinRTValueBoxing.tryProjectInspectableReferenceArray(inspectable)?.let { return it }
@@ -143,24 +154,10 @@ internal fun tryProjectInspectableValue(
 }
 
 internal fun tryProjectBorrowedInspectableValue(pointer: RawAddress): Any? {
-    if (PlatformAbi.isNull(pointer)) {
+    val inspectable = try {
+        acquireBorrowedInspectableReference(pointer)
+    } catch (_: Throwable) {
         return null
     }
-    val borrowed = IUnknownReference(pointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true)
-    val inspectable =
-        try {
-            borrowed.asInspectable()
-        } catch (_: Throwable) {
-            borrowed.close()
-            return null
-        }
-    return try {
-        tryProjectInspectableValue(inspectable)
-    } finally {
-        try {
-            inspectable.close()
-        } finally {
-            borrowed.close()
-        }
-    }
+    return inspectable?.use { tryProjectInspectableValue(it) }
 }

@@ -28,7 +28,8 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
     @get:Internal
     abstract val sourceRoots: ConfigurableFileCollection
 
-    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    // Moving an unchanged declaration can change its source set and its adjacent XAML page.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
     val inputKotlinFiles get() = objects.fileCollection().from(sourceRoots.elements.map { roots ->
         roots.map { it.asFile }.filterNot { isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(it.toPath()) }
     }).asFileTree.matching { it.include("**/*.kt") }
@@ -54,10 +55,9 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
     abstract val referenceManifests: ConfigurableFileCollection
     @get:InputFiles @get:Optional @get:PathSensitive(PathSensitivity.NONE)
     abstract val dependencyIdentityFiles: ConfigurableFileCollection
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
-    val inputReferenceFiles get() = objects.fileCollection().from(
-        preparedMetadataManifest.map { readPreparedMetadataCache(it.asFile.toPath()).files }, referenceFiles,
-        referenceManifests.elements.map { files -> files.flatMap { it.asFile.readLines().filter(String::isNotBlank).map { path -> java.io.File(path) } } })
+    // references.txt records absolute paths, including manually supplied references.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    val inputReferenceFiles get() = objects.xamlReferenceFiles(preparedMetadataManifest, referenceFiles, referenceManifests)
 
     @get:Classpath abstract val scannerClasspath: ConfigurableFileCollection
     @get:Input abstract val scannerJvmArgs: ListProperty<String>
@@ -85,7 +85,7 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
         val sourceOutput = sourceOutputDirectory.get().asFile
         fileSystem.delete { it.delete(sourceOutput) }
         sourceOutput.mkdirs()
-        val records = dependencyIdentityFiles.files.flatMap { readDependencyAuthoredMetadataRecords(it, "xamlSchemaRecords") }
+        val (records, registrars) = readDependencyXamlInputs(dependencyIdentityFiles.files, previewHost.get())
         records.groupBy { it.fileName.lowercase() }.forEach { (name, copies) ->
             require(copies.map { it.contentBase64 }.distinct().size == 1) { "Conflicting dependency XAML schema: $name" }
         }
@@ -104,7 +104,7 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
                 add("--xaml-header")
                 if (previewHost.get()) {
                     add("--xaml-preview-host")
-                    dependencyXamlRegistrarNames(dependencyIdentityFiles.files).forEach {
+                    registrars.forEach {
                         add("--xaml-preview-registrar"); add(it)
                     }
                 }

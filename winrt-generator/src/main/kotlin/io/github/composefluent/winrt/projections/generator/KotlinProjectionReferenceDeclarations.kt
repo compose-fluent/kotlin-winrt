@@ -13,36 +13,80 @@ import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_INBOUND
  */
 fun FileSpec.referenceDeclarations(): FileSpec = toBuilder().apply {
     members.clear()
+    val body = if (imports.none { (it.alias ?: it.qualifiedName.substringAfterLast('.')) == referenceStub.name } &&
+        this@referenceDeclarations.canShareStub()
+    ) stubCall else referenceBody
     this@referenceDeclarations.members.forEach { member ->
         when (member) {
-            is TypeSpec -> addType(member.referenceDeclaration())
-            is FunSpec -> addFunction(member.referenceDeclaration())
-            is PropertySpec -> addProperty(member.referenceDeclaration(emptySet(), false))
+            is TypeSpec -> addType(member.referenceDeclaration(body))
+            is FunSpec -> if (member !== referenceStub) addFunction(member.referenceDeclaration(body))
+            is PropertySpec -> addProperty(member.referenceDeclaration(emptySet(), false, body))
             is TypeAliasSpec -> addTypeAlias(member)
             else -> error("Unsupported reference declaration: ${member::class}")
         }
     }
+    if (body === stubCall) addFunction(referenceStub)
 }.build()
+
+internal fun FileSpec.requiresImplementationLayout(): Boolean =
+    members.any { it !is TypeSpec || it.hasInlineDeclarations() }
+
+private fun TypeSpec.hasInlineDeclarations(): Boolean =
+    KModifier.INLINE in modifiers ||
+        funSpecs.any { KModifier.INLINE in it.modifiers } ||
+        propertySpecs.any { it.hasInlineAccessor() } ||
+        typeSpecs.any { it.hasInlineDeclarations() } ||
+        enumConstants.values.any { it.hasInlineDeclarations() }
+
+private fun PropertySpec.hasInlineAccessor(): Boolean =
+    KModifier.INLINE in modifiers ||
+        getter?.modifiers?.contains(KModifier.INLINE) == true ||
+        setter?.modifiers?.contains(KModifier.INLINE) == true
 
 private val referenceBody = CodeBlock.of("throw %T(%S)", ClassName("kotlin", "UnsupportedOperationException"), "WinRT reference projection")
 
-private fun FunSpec.referenceDeclaration(): FunSpec {
-    // Inbound recipes contain compiler protocol placeholders, not executable Kotlin bodies.
-    // Preserve them until the compiler has lowered their ABI-facing signatures.
-    if (annotations.any { it.typeName.toString() == WINRT_PROJECTION_INBOUND_CALL_SITE_ANNOTATION_FQ_NAME }) return this
-    if (KModifier.INLINE in modifiers || KModifier.EXPECT in modifiers ||
-        KModifier.ABSTRACT in modifiers || KModifier.EXTERNAL in modifiers || body.isEmpty()) return this
-    return toBuilder().clearBody().addStatement("%L", referenceBody).build()
+private val referenceStub = FunSpec.builder("__winrtStub").addModifiers(KModifier.PRIVATE)
+    .returns(NOTHING).addStatement("%L", referenceBody).build()
+private val stubCall = CodeBlock.of("%N()", referenceStub)
+
+// A file-local function keeps the exception and message out of thousands of bodies.
+// Use the original expression in small files or if a declaration could shadow the call.
+private fun FileSpec.canShareStub(): Boolean {
+    var count = 0
+    val name = referenceStub.name
+    fun shadows(member: Any): Boolean = when (member) {
+        is FunSpec -> {
+            if (count < 3 && member.canReplaceBody()) count++
+            member.name == name || member.parameters.any { it.name == name }
+        }
+        is PropertySpec -> member.name == name || member.getter?.let(::shadows) == true || member.setter?.let(::shadows) == true
+        is TypeAliasSpec -> member.name == name
+        is TypeSpec -> member.name == name || member.primaryConstructor?.parameters?.any { it.name == name } == true ||
+            name in member.enumConstants || member.enumConstants.values.any(::shadows) ||
+            member.propertySpecs.any(::shadows) || member.funSpecs.any(::shadows) || member.typeSpecs.any(::shadows)
+        else -> false
+    }
+    return members.none { it !== referenceStub && shadows(it) } && count >= 3
 }
 
-private fun PropertySpec.referenceDeclaration(constructorParameters: Set<String>, inInterface: Boolean): PropertySpec {
+// Some ordinary functions determine compiler-generated ABI, e.g. a private
+// constructor bridge or the exact placeholder required by call-site lowering.
+internal object RetainReferenceBody
+
+private fun FunSpec.canReplaceBody(): Boolean =
+    !body.isEmpty() && KModifier.INLINE !in modifiers && KModifier.EXPECT !in modifiers &&
+        KModifier.ABSTRACT !in modifiers && KModifier.EXTERNAL !in modifiers && tag(RetainReferenceBody::class) == null &&
+        annotations.none { it.typeName.toString() == WINRT_PROJECTION_INBOUND_CALL_SITE_ANNOTATION_FQ_NAME }
+
+private fun FunSpec.referenceDeclaration(stub: CodeBlock): FunSpec =
+    if (canReplaceBody()) toBuilder().clearBody().addStatement("%L", stub).build() else this
+
+private fun PropertySpec.referenceDeclaration(constructorParameters: Set<String>, inInterface: Boolean, stub: CodeBlock): PropertySpec {
     // Preserve primary-constructor property promotion, data/value classes and constants.
     // Delegation is encoded in Kotlin metadata; retaining only accessor signatures is insufficient.
-    if (delegated || KModifier.CONST in modifiers || KModifier.INLINE in modifiers ||
-        getter?.modifiers?.contains(KModifier.INLINE) == true ||
-        setter?.modifiers?.contains(KModifier.INLINE) == true ||
-        initializer?.toString()?.let {
-            name in constructorParameters && (it == name || it == CodeBlock.of("%N", name).toString())
+    if (delegated || KModifier.CONST in modifiers || hasInlineAccessor() ||
+        name in constructorParameters && initializer?.toString()?.let {
+            it == name || it == CodeBlock.of("%N", name).toString()
         } == true) return this
     val declaration = PropertySpec.builder(name, type, modifiers)
         .mutable(mutable)
@@ -51,16 +95,16 @@ private fun PropertySpec.referenceDeclaration(constructorParameters: Set<String>
         .addKdoc(kdoc)
     receiverType?.let(declaration::receiver)
     declaration.contextReceiverTypes.addAll(contextReceiverTypes)
-    getter?.let { declaration.getter(it.referenceDeclaration()) }
-    setter?.let { declaration.setter(it.referenceDeclaration()) }
+    getter?.let { declaration.getter(it.referenceDeclaration(stub)) }
+    setter?.let { declaration.setter(it.referenceDeclaration(stub)) }
     if (initializer != null || (getter == null && !inInterface &&
             modifiers.none { it == KModifier.ABSTRACT || it == KModifier.EXPECT || it == KModifier.LATEINIT })) {
-        declaration.initializer(referenceBody)
+        declaration.initializer(stub)
     }
     return declaration.build()
 }
 
-private fun TypeSpec.referenceDeclaration(): TypeSpec {
+private fun TypeSpec.referenceDeclaration(stub: CodeBlock): TypeSpec {
     val declaration = when {
         isAnonymousClass -> TypeSpec.anonymousClassBuilder()
         isCompanion -> TypeSpec.companionObjectBuilder(name)
@@ -77,10 +121,10 @@ private fun TypeSpec.referenceDeclaration(): TypeSpec {
     superinterfaces.forEach { (type, delegate) ->
         if (delegate == null) declaration.addSuperinterface(type) else declaration.addSuperinterface(type, delegate)
     }
-    enumConstants.forEach { (name, type) -> declaration.addEnumConstant(name, type.referenceDeclaration()) }
+    enumConstants.forEach { (name, type) -> declaration.addEnumConstant(name, type.referenceDeclaration(stub)) }
     val parameters = primaryConstructor?.parameters.orEmpty().mapTo(mutableSetOf()) { it.name }
-    propertySpecs.forEach { declaration.addProperty(it.referenceDeclaration(parameters, kind == TypeSpec.Kind.INTERFACE)) }
-    funSpecs.forEach { declaration.addFunction(it.referenceDeclaration()) }
-    typeSpecs.forEach { declaration.addType(it.referenceDeclaration()) }
+    propertySpecs.forEach { declaration.addProperty(it.referenceDeclaration(parameters, kind == TypeSpec.Kind.INTERFACE, stub)) }
+    funSpecs.forEach { declaration.addFunction(it.referenceDeclaration(stub)) }
+    typeSpecs.forEach { declaration.addType(it.referenceDeclaration(stub)) }
     return declaration.build()
 }

@@ -1,118 +1,46 @@
 package io.github.composefluent.winrt.runtime
 
 import java.lang.foreign.Arena
-import java.lang.foreign.FunctionDescriptor
-import java.lang.foreign.Linker
-import java.lang.foreign.MemorySegment
-import java.lang.foreign.SymbolLookup
-import java.lang.foreign.ValueLayout
-import java.lang.invoke.MethodHandle
+import java.lang.foreign.ValueLayout.JAVA_LONG
 
-internal actual fun allocateWin64ExecutableCode(
-    code: ByteArray,
-    description: String,
-): RawAddress {
-    check(PlatformRuntime.isWindows) { "Win64 executable stubs require Windows." }
-    val memory = win64ExecutableCodeSupport.virtualAlloc(
-        MemorySegment.NULL,
-        code.size.toLong(),
-        memCommit or memReserve,
-        pageReadWrite,
-    ) as MemorySegment
-    check(memory != MemorySegment.NULL) { "VirtualAllocFromApp failed for $description." }
+internal actual const val managedComQueryInterfaceTableHeaderWordCount = 5
 
-    try {
-        memory.reinterpret(code.size.toLong()).copyFrom(MemorySegment.ofArray(code))
-        Arena.ofConfined().use { arena ->
-            val oldProtect = arena.allocate(ValueLayout.JAVA_INT)
-            check(
-                (win64ExecutableCodeSupport.virtualProtect(
-                    memory,
-                    code.size.toLong(),
-                    pageExecuteRead,
-                    oldProtect,
-                ) as Int) != 0,
-            ) { "VirtualProtectFromApp failed for $description. AppContainer hosts require the codeGeneration capability." }
-        }
-        val process = win64ExecutableCodeSupport.getCurrentProcess() as MemorySegment
-        check(
-            (win64ExecutableCodeSupport.flushInstructionCache(
-                process,
-                memory,
-                code.size.toLong(),
-            ) as Int) != 0,
-        ) { "FlushInstructionCache failed for $description." }
-    } catch (failure: Throwable) {
-        win64ExecutableCodeSupport.virtualFree(memory, 0L, memRelease)
-        throw failure
+// All callback handles live as long as this loader's shared vtables. The DLL
+// obtains them from the receiver even when another runtime uses the same code.
+private object ManagedEntries {
+    val callbacks = arrayOf(fallbackQueryInterface(), fallbackAddRef(), fallbackRelease(), fallbackDelegateValue(),
+        ComAbiInteropBridge.createRawWordComMethodCallback(ComMethodSignature.of(ComAbiValueKind.Pointer)) {
+                self, out, _, _, _, _, _ ->
+            if (self == 0L || out == 0L) KnownHResults.E_POINTER.value else {
+                PlatformAbi.writeInt32(RawAddress(out), 0)
+                0
+            }
+        })
+    fun table(handles: Array<NativeCallbackHandle>) = Arena.global().allocate(32, 8).also { table ->
+        for (i in 0..3) table.setAtIndex(JAVA_LONG, i.toLong(), handles[i].pointer.value)
     }
-    return RawAddress(memory.address())
+    val full = table(callbacks)
 }
 
-private object win64ExecutableCodeSupport {
-    private val linker = Linker.nativeLinker()
-    private val kernel32 = SymbolLookup.libraryLookup("kernel32", Arena.global())
-    // WindowsApp.lib imports these functions from this API set, not kernel32's exports.
-    // FromApp also supports desktop; AppContainer RX requires the codeGeneration capability.
-    private val appMemory = SymbolLookup.libraryLookup("api-ms-win-core-memory-l1-1-3.dll", Arena.global())
-
-    val virtualAlloc: MethodHandle = downcall(
-        "VirtualAllocFromApp",
-        FunctionDescriptor.of(
-            ValueLayout.ADDRESS,
-            ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG,
-            ValueLayout.JAVA_INT,
-            ValueLayout.JAVA_INT,
-        ),
-        appMemory,
-    )
-    val virtualProtect: MethodHandle = downcall(
-        "VirtualProtectFromApp",
-        FunctionDescriptor.of(
-            ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG,
-            ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS,
-        ),
-        appMemory,
-    )
-    val flushInstructionCache: MethodHandle = downcall(
-        "FlushInstructionCache",
-        FunctionDescriptor.of(
-            ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS,
-            ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG,
-        ),
-    )
-    val getCurrentProcess: MethodHandle = downcall(
-        "GetCurrentProcess",
-        FunctionDescriptor.of(ValueLayout.ADDRESS),
-    )
-    val virtualFree: MethodHandle = downcall(
-        "VirtualFree",
-        FunctionDescriptor.of(
-            ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG,
-            ValueLayout.JAVA_INT,
-        ),
-    )
-
-    private fun downcall(
-        name: String,
-        descriptor: FunctionDescriptor,
-        library: SymbolLookup = kernel32,
-    ): MethodHandle = linker.downcallHandle(
-        library.find(name).orElseThrow { UnsatisfiedLinkError("Missing Windows executable-memory entry point: $name") },
-        descriptor,
-    )
+// The compact template routes transitions directly to its loader. Weak and
+// metadata callbacks use the existing shape entries and adopt on demand.
+private object CompactEntries {
+    val callbacks = ManagedEntries.callbacks.copyOf().apply {
+        this[1] = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.AddRef) { self, _, _, _, _, _, _ ->
+            addJvmCompact(self)
+        }
+        this[2] = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.Release) { self, _, _, _, _, _, _ ->
+            releaseJvmCompact(self)
+        }
+    }
+    val table = ManagedEntries.table(callbacks)
 }
 
-private const val memCommit = 0x00001000
-private const val memReserve = 0x00002000
-private const val memRelease = 0x00008000
-private const val pageReadWrite = 0x04
-private const val pageExecuteRead = 0x20
+internal actual val managedComFallbacks: Long
+    get() = if (JvmNativeBridge.isAvailable) ManagedEntries.full.address() else 0L
+
+internal val managedCompactFallbacks: Long get() = CompactEntries.table.address()
+
+internal fun managedEntry(index: Int): NativeCallbackHandle =
+    if (JvmNativeBridge.isAvailable) NativeCallbackHandle(JvmNativeBridge.fullEntry(index)) {}
+    else ManagedEntries.callbacks[index]

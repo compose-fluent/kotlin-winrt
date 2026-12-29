@@ -12,3 +12,10 @@ internal actual var currentRuntimeApartment: RuntimeApartment?
     set(value) {
         if (value == null) runtimeApartment.remove() else runtimeApartment.set(value)
     }
+
+private val activeLifetime = ThreadLocal<WinRTLifetime>()
+internal actual var currentWinRTLifetime: WinRTLifetime?
+    get() = activeLifetime.get()
+    set(value) {
+        if (value == null) activeLifetime.remove() else activeLifetime.set(value)
+    }

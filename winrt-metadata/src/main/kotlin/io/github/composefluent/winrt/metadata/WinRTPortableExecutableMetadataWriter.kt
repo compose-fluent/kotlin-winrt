@@ -85,6 +85,7 @@ data class WinRTPortableExecutableInterfaceDescriptor(
     val implementedInterfaceNames: List<String> = emptyList(),
 )
 
+@kotlinx.serialization.Serializable
 data class WinUIXamlApplicationTypeDescriptor(
     val runtimeClassName: String,
     val baseRuntimeClassName: String? = null,

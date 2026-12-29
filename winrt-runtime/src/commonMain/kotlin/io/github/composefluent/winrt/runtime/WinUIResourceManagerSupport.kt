@@ -117,27 +117,14 @@ object WinUIResourceManagerSupport {
     private fun createResourceManager(priPath: Path): ComObjectReference {
         val factory = ActivationFactory.get(resourceManagerClassName, iidIResourceManagerFactory)
         return factory.use { resourceManagerFactory ->
-            HString.create(priPath.canonicalString()).use { priFileName ->
-                RawObjectAbiSupport.nullableObjectResult(
-                    invoke = { resultOut ->
-                        resourceManagerFactory.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                            leasedPointer,
-                            createResourceManagerSlot,
-                            priFileName.handle,
-                            resultOut,
-                        ) }
-                    },
-                    wrap = { createdResourceManager ->
-                        IUnknownReference(createdResourceManager.asRawComPtr())
-                            .queryInterface(iidIResourceManager)
-                            .getOrThrow()
-                    },
-                ) ?: throw WinRTUnsupportedOperationException(
+            withWinRTHStringReference(priPath.canonicalString()) { fileName ->
+                val created = resourceManagerFactory.readOwnedInterfaceResult(createResourceManagerSlot, fileName)
+                if (PlatformAbi.isNull(created)) throw WinRTUnsupportedOperationException(
                     "ResourceManager.CreateResourceManager returned a null object reference.",
                     KnownHResults.E_POINTER,
                 )
+                winRTAdoptProjectedInterfaceReference(created, IID.IUnknown).use { it.queryInterface(iidIResourceManager).getOrThrow() }
             }
         }
     }
 }
-

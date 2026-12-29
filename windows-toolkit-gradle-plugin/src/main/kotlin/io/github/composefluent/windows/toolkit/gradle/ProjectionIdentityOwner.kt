@@ -1,7 +1,6 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.serialization.json.*
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
@@ -34,9 +33,10 @@ internal fun projectionDependencyOwners(files: Iterable<File>): JsonArray {
     } })
 }
 
-internal fun readProjectionDependencyOwners(file: File): List<ProjectionIdentityOwner> {
-    if (!file.isFile) return emptyList()
-    val document = readProjectionIdentityDocument(file.readText(), file)
+internal fun readProjectionDependencyOwners(file: File): List<ProjectionIdentityOwner> =
+    readProjectionDependencyOwners(file, readProjectionIdentityDocument(file))
+
+internal fun readProjectionDependencyOwners(file: File, document: JsonObject): List<ProjectionIdentityOwner> {
     val records = document["dependencyOwners"] ?: return emptyList()
     check(records is JsonArray) { "Malformed dependencyOwners in WinRT identity '$file'" }
     return records.map { record ->
@@ -73,7 +73,6 @@ internal fun readProjectionIdentityOwner(document: JsonObject, file: File): Proj
     val name = required("projectionOwner")
     val version = required("projectionOwnerVersion")
     val projectionContract = JsonObject(document + ("authoredTargetArtifactRecords" to JsonArray(emptyList())))
-    val fingerprint = MessageDigest.getInstance("SHA-256").digest(canonical(projectionContract).toString().toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    val fingerprint = projectionContractDigest(canonical(projectionContract).toString())
     return ProjectionIdentityOwner(name, version, fingerprint)
 }

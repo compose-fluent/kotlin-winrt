@@ -17,6 +17,7 @@ object XamlRuntime {
 }
 
 /** ABI identities for the selected XAML implementation; WinUIXamlInterfaceIds stays WinUI-only. */
+@InternalWinRTApi
 object XamlInterfaceIds {
     val IXamlMetadataProvider: Guid
         get() = XamlProjectionConfiguration.abi.metadataProvider

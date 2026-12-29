@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
+@InternalWinRTApi
 expect class NativeScope : AutoCloseable {
     override fun close()
 }
@@ -33,7 +34,7 @@ internal expect class NativeScalarScratchFrame : AutoCloseable {
 internal expect fun acquireNativeScalarScratchFrame(clear: Boolean = true): NativeScalarScratchFrame
 
 /**
- * Native-only probe for an ABI-owned plain runtime-class result. A null result leaves ownership
+ * Hot cache probe for an ABI-owned plain runtime-class result. A null result leaves ownership
  * with the caller so it can run the ordinary inspectable-wrapper path.
  */
 @PublishedApi
@@ -51,8 +52,7 @@ internal expect inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddr
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun isLiveRuntimeClassRcwCandidate(value: WinRTObjectBase<*>): Boolean {
-    val reference = value.tryGetInitializedNativeObject() ?: return false
-    return !reference.isDisposed
+    return value.hasInitializedNativeObject && !value.isObjectDisposed
 }
 
 @PublishedApi
@@ -117,6 +117,7 @@ internal expect fun acquireNativeHStringReferenceFrame(value: String): NativeHSt
 internal expect inline fun acquireScopedNativeHStringReferenceFrame(
     value: String,
     length: Int,
+    copyToScratch: Boolean = false,
 ): RawAddress
 
 internal expect inline fun scopedNativeHStringReferenceHandle(
@@ -128,6 +129,9 @@ internal expect inline fun scopedNativeHStringReferenceOut(frame: RawAddress): R
 
 /** A 16-byte, 8-byte-aligned ABI value sharing this HSTRING scope's lifetime. */
 internal expect inline fun scopedNativeHStringReferenceScratch(frame: RawAddress): RawAddress
+
+internal const val scopedHStringScratchWords = 2
+internal const val scopedHStringScratchUnits = scopedHStringScratchWords * Long.SIZE_BYTES / Char.SIZE_BYTES
 
 internal expect inline fun releaseScopedNativeHStringReferenceFrame(frame: RawAddress)
 
@@ -141,13 +145,21 @@ internal fun interface RawAddressPairAction<R> {
  */
 internal inline fun <R> withNativeHStringReferenceAbi(
     value: String,
-    action: RawAddressPairAction<R>,
+    // Inline the caller here. A capturing SAM boxes primitive results such as a vector index.
+    action: (input: RawAddress, output: RawAddress) -> R,
 ): R {
     val length = winRTStringLength(value)
-    val pinnedValue = winRTPinString(value, length)
-    val frame = acquireScopedNativeHStringReferenceFrame(pinnedValue, length)
+    val cached = cachedInputString(value)
+    if (cached.value != 0L || length == 0) {
+        return acquireNativeScalarScratchFrame().use { action(cached, it.pointer) }
+    }
+    // This operation exposes only the handle and the separate output word.
+    // TypeName acquires its own frame and needs both scratch words for its ABI value.
+    val copyToScratch = length in 1 until scopedHStringScratchUnits
+    val pinnedValue = if (copyToScratch) value else winRTPinString(value, length)
+    val frame = acquireScopedNativeHStringReferenceFrame(pinnedValue, length, copyToScratch)
     return try {
-        action.invoke(
+        action(
             scopedNativeHStringReferenceHandle(frame, length),
             scopedNativeHStringReferenceOut(frame),
         )
@@ -183,6 +195,7 @@ internal inline fun winRTStringLength(value: String): Int = value.length
  * A native allocation whose backing memory is owned and can be freed by closing this handle.
  * This is used when transferring ownership of heap allocations (e.g. array marshalling).
  */
+@InternalWinRTApi
 expect class OwnedNativeAllocation : AutoCloseable {
     val pointer: RawAddress
 
@@ -223,6 +236,7 @@ internal expect fun rememberManagedComHostLayout(
 
 internal expect fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation)
 
+@InternalWinRTApi
 expect class NativeCallbackHandle : AutoCloseable {
     val pointer: RawAddress
 
@@ -244,6 +258,24 @@ internal const val hStringBufferOffsetBytes: Long = 16L
 @PublishedApi
 internal const val hStringReferenceFlag: Int = 1
 
+/** Native can read and append built-in strings through the vector owner itself. */
+internal expect val preferDirectVectorSlots: Boolean
+internal expect fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(value: String, literal: Boolean = false)
+
+/** IReferenceArray<Int32> transfers the buffer even when the element count is zero. */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun consumeOwnedInt32Array(data: RawAddress, count: Int): Array<Any?>? {
+    if (data == RawAddress.Null) return null
+    return try {
+        readBoxedInt32Array(data, count)
+    } finally {
+        WinRTPlatformApi.coTaskMemFreeRaw(data)
+    }
+}
+
+/** Signed values share immutable boxes on Native. Each returned array is independent. */
+internal expect fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?>
+
 /** Reads the contiguous ABI words of an Int32, UInt32, or Single array. */
 internal expect inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,
@@ -258,6 +290,7 @@ internal expect fun copyPackedArrayToAbi(values: DoubleArray, destination: RawAd
 internal expect fun copyPackedArrayToAbi(values: CharArray, destination: RawAddress)
 internal expect fun copyPackedArrayToAbi(values: BooleanArray, destination: RawAddress)
 
+@InternalWinRTApi
 expect object PlatformAbi {
     val nullPointer: RawAddress
     val nullComPtr: RawComPtr
@@ -354,19 +387,24 @@ expect object PlatformAbi {
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline val PlatformAbi.hStringHeaderSizeBytes: Long
     get() = io.github.composefluent.winrt.runtime.hStringHeaderSizeBytes
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.samePointer(first: RawAddress, second: RawAddress): Boolean = first.value == second.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.samePointer(first: RawComPtr, second: RawComPtr): Boolean = first.value == second.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.pointerKey(pointer: RawAddress): Long = pointer.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.pointerKey(pointer: RawComPtr): Long = pointer.value
 
 internal expect fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int?
@@ -378,6 +416,8 @@ internal fun ComPtr.readOptionalQueriedInt32WithLease(active: RawComPtr, interfa
 
 /** Queries a live COM pointer and releases the returned interface before returning. */
 internal expect fun supportsComInterface(unknown: RawAddress, interfaceId: Guid): Boolean
+
+internal expect fun createTypeNameInput(name: String, kind: Int): TypeNameInput
 
 internal expect fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?)
 
@@ -393,17 +433,6 @@ internal expect fun classifyComAgility(pointer: RawComPtr): Boolean
  * IReferenceTracker discovery. Native keeps the IID and output on the C stack.
  */
 internal expect fun tryQueryComInterface(unknown: RawAddress, interfaceId: Guid): RawAddress
-
-/**
- * QI transport for activation and caller-scoped object-reference ownership.
- * CsWinRT keeps HRESULT and pointer local. Native inlines the temporary carrier so
- * it can be eliminated; JVM retains its QI call boundary rather than expanding FFM
- * scratch handling into these callers. Other QI consumers keep their existing shape.
- */
-internal expect inline fun queryObjectReferenceInterface(
-    unknown: RawAddress,
-    interfaceId: Guid,
-): NativePointerResult
 
 private const val queryInterfaceScratchSizeBytes = Guid.BYTE_SIZE + Long.SIZE_BYTES
 
@@ -427,8 +456,19 @@ internal expect inline fun <T> withResolvedInterfaceResult(
     consume: (Int, RawAddress) -> T,
 ): T
 
+// Only the managed call count is acquired here. Resolve and any apartment
+// transitions begin after the caller has released its identity table lock.
+internal fun ComObjectReference.beginResolveCall(): RawComObjectReferenceSupport? = beginCallWithState()
+
 internal fun ComObjectReference.resolveOwnedInterface(iid: Guid, operation: String): RawAddress =
-    readOwnedAbiResult { instance ->
+    resolveReservedOwnedInterface(iid, operation, beginResolveCall())
+
+internal fun ComObjectReference.resolveReservedOwnedInterface(
+    iid: Guid,
+    operation: String,
+    lease: RawComObjectReferenceSupport?,
+): RawAddress =
+    readReservedOwnedAbiResult(lease) { instance ->
         withResolvedInterfaceResult(instance, iid) { hr, pointer ->
             if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, operation)
             pointer
@@ -441,6 +481,21 @@ internal fun ComObjectReference.resolveOwnedInterface(iid: Guid, operation: Stri
  * Preserve the RCW cache's missing-interface/null-output fallback to the input identity.
  */
 internal expect fun queryComIdentityKey(pointer: RawAddress): Long
+
+@PublishedApi
+internal expect inline fun probeIdentityAndAgility(pointer: RawAddress, classify: (WinRTObjectReferenceMarshalingType) -> Unit): Long
+
+@PublishedApi
+internal inline fun decodeIdentityAndAgility(
+    key: Long, code: Int, classify: (WinRTObjectReferenceMarshalingType) -> Unit,
+): Long {
+    if (code < 0) {
+        if (key != 0L) throwOwnedInterfaceResultFailure(code, RawAddress(key), "IMarshal.GetUnmarshalClass")
+        HResult(code).requireSuccess()
+    }
+    classify(if (code == 1) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Standard)
+    return key
+}
 
 /**
  * CsWinRT CreateObject reads a stack HSTRING and falls back when the method fails.
@@ -577,6 +632,7 @@ internal inline fun <T> withIidResultScratch(
     return consume(hResult, result)
 }
 
+@InternalWinRTApi
 expect object WinRTPlatformApi {
     fun roGetActivationFactoryRaw(runtimeClassId: RawAddress, interfaceId: Guid): NativePointerResult
 
@@ -672,6 +728,17 @@ expect object WinRTPlatformApi {
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun WinRTPlatformApi.checkSucceededRaw(result: Int) {
     HResult(result).requireSuccess()
+}
+
+internal expect fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject?
+
+@PublishedApi
+internal expect fun winRTReleaseRawPointer(pointer: RawAddress)
+
+internal expect class PendingHotKeyCell() {
+    inline fun get(): Long
+    inline fun set(v: Long)
 }

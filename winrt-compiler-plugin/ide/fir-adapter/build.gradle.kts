@@ -49,6 +49,8 @@ tasks.named<Jar>("jar") {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     // Kotlin loads a replacement compiler plugin in an isolated class loader.
     // Include its model dependencies, but use the IDE's Kotlin and compiler classes.
+    // Mapping files to zip trees loses the included build's artifact dependencies.
+    dependsOn(configurations.runtimeClasspath)
     from(configurations.runtimeClasspath.map { classpath ->
         classpath.filterNot { it.name.startsWith("kotlin-stdlib") || it.name.startsWith("annotations-") ||
             it.name.startsWith("kotlinx-coroutines-") }

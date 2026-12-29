@@ -84,6 +84,62 @@ class NativePointerMemoryTest {
     }
 
     @Test
+    fun string_map_membership_checks_the_slot_and_reads_the_low_byte() {
+        val hasKey = staticCFunction { _: COpaquePointer?, input: COpaquePointer?, out: COpaquePointer? ->
+            val value = if (input == null) 0.toByte() else Byte.MIN_VALUE
+            PlatformAbi.writeInt8(RawAddress(checkNotNull(out).rawValue.toLong()), value)
+            1 // S_FALSE is still success. HasKey returns its Boolean through out.
+        }
+        withCollectionSlot(WinRTCollectionSlots.MapHasKey) { map, install ->
+            assertFailsWith<IllegalStateException> { map.hasProjectedStringKey("a") }
+            install(RawAddress(hasKey.rawValue.toLong()))
+            assertEquals(true, map.hasProjectedStringKey("a\u0000b"))
+            assertEquals(false, map.hasProjectedStringKey(""))
+        }
+    }
+
+    @Test
+    fun string_vector_search_distinguishes_miss_large_index_and_failure() {
+        val indexOf = staticCFunction { _: COpaquePointer?, input: COpaquePointer?, index: COpaquePointer?, found: COpaquePointer? ->
+            val length = if (input == null) 0 else NativeStringMarshaller.fromAbi(RawAddress(input.rawValue.toLong())).length
+            val value = when (length) {
+                1 -> 0
+                2 -> Int.MAX_VALUE
+                else -> -1
+            }
+            PlatformAbi.writeInt32(RawAddress(checkNotNull(index).rawValue.toLong()), value)
+            PlatformAbi.writeInt8(RawAddress(checkNotNull(found).rawValue.toLong()), if (length == 0) 0 else Byte.MIN_VALUE)
+            if (length == 256) KnownHResults.E_BOUNDS.value else 1
+        }
+        val slot = WinRTCollectionSlots.VectorIndexOf
+        withCollectionSlot(slot) { vector, install ->
+            fun search(value: String) = vector.comPtr.projectedStringIndexOf(value, slot, "IVector.IndexOf")
+            assertFailsWith<IllegalStateException> { search("a") }
+            install(RawAddress(indexOf.rawValue.toLong()))
+            assertEquals(-1, search(""))
+            assertEquals(0, search("a"))
+            assertEquals(Int.MAX_VALUE, search("ab"))
+            assertFailsWith<IllegalStateException> { search("abc") }
+            val failure = assertFailsWith<WinRTRuntimeException> { search("x".repeat(256)) }
+            assertEquals(KnownHResults.E_BOUNDS, failure.hResult)
+        }
+    }
+
+    private fun withCollectionSlot(slot: Int, test: (WinRTCollectionReferenceBase, (RawAddress) -> Unit) -> Unit) {
+        PlatformAbi.allocateBytesOwned((slot + 2) * 8L, 8).use { storage ->
+            storage.writePointer(0, RawAddress(storage.pointer.value + 8))
+            storage.writePointer((slot + 1) * 8L, RawAddress.Null)
+            val owner = ComPtr.create(
+                storage.pointer.asRawComPtr(), IID.IUnknown, ComOwnershipMode.Borrowed,
+                trackContext = false, knownFreeThreaded = true,
+            )
+            WinRTCollectionReferenceBase(owner).use { reference ->
+                test(reference) { entry -> storage.writePointer((slot + 1) * 8L, entry) }
+            }
+        }
+    }
+
+    @Test
     fun unknown_reference_count_calls_reject_null_object_vtable_and_slot() {
         for (slot in listOf(IUnknownVftblSlots.AddRef, IUnknownVftblSlots.Release)) {
             assertFailsWith<IllegalStateException> {

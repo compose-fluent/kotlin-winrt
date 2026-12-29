@@ -22,6 +22,11 @@ internal class IconographyPage : Page() {
         set(value) { setValue(SelectedItemProperty, value); value?.let(::SetSampleCodePresenterCode) }
     override fun initializeComponent() {
         super.initializeComponent()
+// #if WINUI3
+        // ItemsView needs a XamlRoot before its scroll presenter can arrange the icon grid.
+        IconsItemsView.visibility = Visibility.Collapsed
+        loaded.add { _, _ -> IconsItemsView.visibility = Visibility.Visible }
+// #endif
         IconsItemsView.loaded.add(::IconsItemsView_Loaded)
     }
     private fun IconsItemsView_Loaded(sender: Any?, args: RoutedEventArgs?) {

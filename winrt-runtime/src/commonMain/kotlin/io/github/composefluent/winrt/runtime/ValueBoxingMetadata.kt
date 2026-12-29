@@ -23,8 +23,13 @@ internal data class WinRTValueTypeMetadata(
      */
     val projectedTypeName: String? = null,
     // A generated immutable struct with no padding or owned fields can snapshot its ABI value.
-    val packedStructWriter: WinRTValueAdapter<*>? = null,
+    val isPackedStruct: Boolean = false,
+    val isBlittableStruct: Boolean = false,
+    val hstringMask: Int = 0,
 ) {
+    // Populated only for built-ins, once a caller needs the type's ABI codec.
+    @kotlin.concurrent.Volatile
+    internal var builtInAdapter: WinRTValueAdapter<*>? = null
     // CsWinRT 3 WindowsRuntimeMarshallingInfo retains exact per-type facts.
     // Classify lazily to avoid initializing the intrinsic registry while its
     // metadata is being built. Concurrent initializers compute the same result.
@@ -33,6 +38,17 @@ internal data class WinRTValueTypeMetadata(
 
     @kotlin.concurrent.Volatile
     internal var preparedArrayHost: PreparedReferenceArrayHost? = null
+
+    // One descriptor generation owns both closed host shapes. Late publishers
+    // can only populate their own generation, never a replacement's cache.
+    @kotlin.concurrent.Volatile
+    internal var referenceHost: CachedReferenceHostDefinition? = null
+
+    @kotlin.concurrent.Volatile
+    internal var compactBox: CompactValueBox? = null
+
+    @kotlin.concurrent.Volatile
+    internal var referenceMarshalerHost: CachedReferenceHostDefinition? = null
 
     internal val isPrimitiveArrayType: Boolean
         get() {
@@ -52,8 +68,20 @@ internal data class WinRTEnumBoxingMetadata(
     val fromAbiBits: (Int) -> Any,
 )
 
-internal object ValueBoxingMetadata {
-    private val objectMetadata =
+// Two Kotlin classes can share a WinRT identity. Retiring one class must not
+// remove an index now owned by the other, or expose a gap for an unchanged key.
+internal fun <K : Any, V : Any> ConcurrentCacheMap<K, V>.replaceBoxingIndex(
+    previous: V?, oldKey: K?, replacement: V, newKey: K?,
+) {
+    if (oldKey != null && oldKey != newKey) {
+        compute(oldKey) { _, current -> current.takeUnless { it === previous } }
+    }
+    if (newKey != null) this[newKey] = replacement
+}
+
+// Metadata lookup never initializes ABI codecs or the replaceable registration tables.
+internal object BuiltInValueTypes {
+    val objectMetadata =
         WinRTValueTypeMetadata(
             projectedClass = Any::class,
             nullableInterfaceId = IID.NullableObject,
@@ -62,7 +90,7 @@ internal object ValueBoxingMetadata {
             propertyTypeArray = PropertyType.InspectableArray,
         )
 
-    private val exceptionMetadata =
+    val exceptionMetadata =
         WinRTValueTypeMetadata(
             projectedClass = Exception::class,
             nullableInterfaceId = IID.NullableException,
@@ -71,16 +99,7 @@ internal object ValueBoxingMetadata {
             propertyTypeArray = null,
         )
 
-    private val dynamicDescriptorsByClass = ConcurrentCacheMap<KClass<*>, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByProjectedName = ConcurrentCacheMap<String, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByNullableInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByReferenceArrayInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
-
-    @kotlin.concurrent.Volatile
-    internal var referenceArgumentGeneration: Any = Any()
-        private set
-
-    private val builtInDescriptors =
+    val descriptors =
         listOf(
             WinRTValueTypeMetadata(Byte::class, IID.NullableSByte, IID.IReferenceArrayOfSByte, null, null),
             WinRTValueTypeMetadata(UByte::class, IID.NullableByte, IID.IReferenceArrayOfByte, PropertyType.UInt8, PropertyType.UInt8Array, isNumericScalar = true),
@@ -103,34 +122,48 @@ internal object ValueBoxingMetadata {
             objectMetadata,
         )
 
-    private val builtInDescriptorsByClass = builtInDescriptors.associateBy(WinRTValueTypeMetadata::projectedClass)
-    private val builtInDescriptorsByNullableInterfaceId =
-        builtInDescriptors.mapNotNull { descriptor ->
-            descriptor.nullableInterfaceId?.let { interfaceId -> interfaceId to descriptor }
-        }.toMap()
-    private val builtInDescriptorsByReferenceArrayInterfaceId =
-        builtInDescriptors.mapNotNull { descriptor ->
-            descriptor.referenceArrayInterfaceId?.let { interfaceId -> interfaceId to descriptor }
-        }.toMap()
+    val byClass = descriptors.associateBy(WinRTValueTypeMetadata::projectedClass)
+    val byNullableIid = descriptors.associateBy { checkNotNull(it.nullableInterfaceId) }
+    val byArrayIid = descriptors.associateBy { checkNotNull(it.referenceArrayInterfaceId) }
+
+    private object Properties {
+        val scalar = arrayOfNulls<WinRTValueTypeMetadata>(PropertyType.entries.size)
+        val array = arrayOfNulls<WinRTValueTypeMetadata>(PropertyType.entries.size)
+
+        init {
+            for (descriptor in descriptors) {
+                descriptor.propertyType?.let { scalar[it.ordinal] = descriptor }
+                descriptor.propertyTypeArray?.let { array[it.ordinal] = descriptor }
+            }
+        }
+    }
+
+    fun scalarProperty(type: PropertyType): WinRTValueTypeMetadata? = Properties.scalar[type.ordinal]
+    fun arrayProperty(type: PropertyType): WinRTValueTypeMetadata? = Properties.array[type.ordinal]
+}
+
+internal object ValueBoxingMetadata {
+    private val dynamicDescriptorsByClass = ConcurrentCacheMap<KClass<*>, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByProjectedName = ConcurrentCacheMap<String, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByNullableInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByReferenceArrayInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
+
+    @kotlin.concurrent.Volatile
+    internal var referenceArgumentGeneration: Any = Any()
+        private set
 
     fun registerDescriptor(descriptor: WinRTValueTypeMetadata) {
         val previous = dynamicDescriptorsByClass[descriptor.projectedClass]
-        previous?.let(::removeDynamicInterfaceIndexes)
-        previous?.projectedTypeName?.let { previousName ->
-            if (previousName != descriptor.projectedTypeName) {
-                dynamicDescriptorsByProjectedName.remove(previousName)
-            }
-        }
         dynamicDescriptorsByClass[descriptor.projectedClass] = descriptor
-        descriptor.nullableInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByNullableInterfaceId[interfaceId] = descriptor
-        }
-        descriptor.referenceArrayInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByReferenceArrayInterfaceId[interfaceId] = descriptor
-        }
-        descriptor.projectedTypeName?.let { projectedName ->
-            dynamicDescriptorsByProjectedName[projectedName] = descriptor
-        }
+        dynamicDescriptorsByNullableInterfaceId.replaceBoxingIndex(
+            previous, previous?.nullableInterfaceId, descriptor, descriptor.nullableInterfaceId,
+        )
+        dynamicDescriptorsByReferenceArrayInterfaceId.replaceBoxingIndex(
+            previous, previous?.referenceArrayInterfaceId, descriptor, descriptor.referenceArrayInterfaceId,
+        )
+        dynamicDescriptorsByProjectedName.replaceBoxingIndex(
+            previous, previous?.projectedTypeName, descriptor, descriptor.projectedTypeName,
+        )
         referenceArgumentGeneration = Any()
     }
 
@@ -156,8 +189,10 @@ internal object ValueBoxingMetadata {
     fun boxedRuntimeClassNameForValue(
         value: Any,
         declaredElementType: KClass<*>? = null,
-    ): String? =
-        arrayDescriptor(value, declaredElementType)?.let { descriptor ->
+    ): String? = boxedName(value, arrayDescriptor(value, declaredElementType))
+
+    fun boxedName(value: Any, array: WinRTValueTypeMetadata?): String? =
+        array?.let { descriptor ->
             descriptor.referenceArrayInterfaceId?.let { interfaceId ->
                 boxedReferenceArrayRuntimeClassName(interfaceId, descriptor)
             }
@@ -191,8 +226,21 @@ internal object ValueBoxingMetadata {
     fun propertyTypeOf(
         value: Any,
         declaredElementType: KClass<*>? = null,
-    ): PropertyType {
-        arrayDescriptor(value, declaredElementType)?.let { return it.propertyTypeArray ?: PropertyType.OtherTypeArray }
+    ): PropertyType = propertyType(value, arrayDescriptor(value, declaredElementType))
+
+    // An erased array can change between calls. Its type and name on one
+    // IPropertyValue must come from the same scan of the elements.
+    inline fun <T> withPropertyMetadata(
+        value: Any, compatibleOnly: Boolean, create: (PropertyType, WinRTValueTypeMetadata?) -> T,
+    ): T? {
+        val array = arrayDescriptor(value)
+        val type = propertyType(value, array)
+        if (compatibleOnly && type.asCompatiblePropertyType() == null) return null
+        return create(type, array)
+    }
+
+    private fun propertyType(value: Any, array: WinRTValueTypeMetadata?): PropertyType {
+        if (array != null) return array.propertyTypeArray ?: PropertyType.OtherTypeArray
         if (isSupportedArrayValue(value)) {
             return PropertyType.OtherTypeArray
         }
@@ -217,22 +265,43 @@ internal object ValueBoxingMetadata {
     fun normalizedManagedArrayElements(value: Any): Array<*>? =
         value as? Array<*> ?: WinRTTypeClassifier.boxPrimitiveArray(value)
 
+    private fun preparedArrayHost(array: WinRTValueTypeMetadata): PreparedReferenceArrayHost {
+        // A name can be remapped independently of the descriptor. A late writer
+        // can populate only the record for the name it observed.
+        val name = TypeNameSupport.getNameForType(array.projectedClass)
+        return array.preparedArrayHost?.takeIf { it.elementName == name }
+            ?: PreparedReferenceArrayHost(name).also { array.preparedArrayHost = it }
+    }
+
+    fun explicitArrayHostDefinition(interfaceId: Guid): WinRTCcwDefinition {
+        val array = descriptorForReferenceArrayInterface(interfaceId)
+        val prepared = array?.let {
+            check(it.referenceArrayInterfaceId == interfaceId)
+            preparedArrayHost(it)
+        }
+        return prepared?.explicit ?: syntheticValueHostDefinition(
+            ValueHostShapeKind.REFERENCE_ARRAY, interfaceId, array?.propertyTypeArray, prepared?.runtimeClassName,
+            defaultInterfaceId = interfaceId,
+        ).also { prepared?.explicit = it }
+    }
+
+    fun arrayHostDefinition(array: WinRTValueTypeMetadata, propertyOnly: Boolean): WinRTCcwDefinition {
+        val prepared = preparedArrayHost(array)
+        if (propertyOnly) {
+            return prepared.property ?: syntheticValueHostDefinition(
+                ValueHostShapeKind.PROPERTY_VALUE, null, array.propertyTypeArray ?: PropertyType.OtherTypeArray,
+                prepared.runtimeClassName,
+            ).also { prepared.property = it }
+        }
+        return prepared.reference ?: syntheticValueHostDefinition(
+            ValueHostShapeKind.REFERENCE_ARRAY, array.referenceArrayInterfaceId,
+            array.propertyTypeArray?.asCompatiblePropertyType(), prepared.runtimeClassName,
+        ).also { prepared.reference = it }
+    }
+
     fun valueHostDefinition(value: Any, type: KClass<*>, declaredElementType: KClass<*>?): WinRTCcwDefinition? {
         val array = arrayDescriptor(value, declaredElementType, type)
-        val arrayId = array?.referenceArrayInterfaceId
-        if (arrayId != null) {
-            // An erased array can change element type. Reuse the layout only after
-            // selecting this value's descriptor and observing the current projected name.
-            val elementName = TypeNameSupport.getNameForType(array.projectedClass)
-            val prepared = array.preparedArrayHost
-            if (prepared != null && prepared.elementName == elementName) return prepared.definition
-            val definition = syntheticValueHostDefinition(
-                ValueHostShapeKind.REFERENCE_ARRAY, arrayId, array.propertyTypeArray?.asCompatiblePropertyType(),
-                WinRTReferenceTypeNames.boxedReferenceArray(elementName),
-            )
-            array.preparedArrayHost = PreparedReferenceArrayHost(elementName, definition)
-            return definition
-        }
+        if (array?.referenceArrayInterfaceId != null) return arrayHostDefinition(array, propertyOnly = false)
         val scalar = descriptorForValue(value, type)
         val enum = if (array == null) enumMetadataForClass(type) else null
         val propertyType = (if (array != null) array.propertyTypeArray else enum?.propertyType ?: scalar?.propertyType)
@@ -247,11 +316,11 @@ internal object ValueBoxingMetadata {
 
     fun descriptorForPropertyType(propertyType: PropertyType): WinRTValueTypeMetadata? =
         dynamicDescriptorsByClass.values.firstOrNull { it.propertyType == propertyType }
-            ?: builtInDescriptors.firstOrNull { it.propertyType == propertyType }
+            ?: BuiltInValueTypes.scalarProperty(propertyType)
 
     fun descriptorForPropertyTypeArray(propertyType: PropertyType): WinRTValueTypeMetadata? =
         dynamicDescriptorsByClass.values.firstOrNull { it.propertyTypeArray == propertyType }
-            ?: builtInDescriptors.firstOrNull { it.propertyTypeArray == propertyType }
+            ?: BuiltInValueTypes.arrayProperty(propertyType)
 
     fun propertyTypeForReferenceArrayInterface(interfaceId: Guid): PropertyType? =
         descriptorForReferenceArrayInterface(interfaceId)?.propertyTypeArray
@@ -284,12 +353,17 @@ internal object ValueBoxingMetadata {
         }
     }
 
-    fun inspectableArrayMetadata(): WinRTValueTypeMetadata = objectMetadata
+    fun inspectableArrayMetadata(): WinRTValueTypeMetadata = BuiltInValueTypes.objectMetadata
 
-    fun descriptorForClass(type: KClass<*>): WinRTValueTypeMetadata? =
-        dynamicDescriptorsByClass[type]
-            ?: builtInDescriptorsByClass[type]
-            ?: if (isAssignableFrom(Exception::class, type)) exceptionMetadata else null
+    fun descriptorForClass(type: KClass<*>): WinRTValueTypeMetadata? {
+        dynamicDescriptorsByClass[type]?.let { return it }
+        BuiltInValueTypes.byClass[type]?.let { return it }
+        projectionTypeDirectory?.let { directory ->
+            directory.ensureClass(type)
+            dynamicDescriptorsByClass[type]?.let { return it }
+        }
+        return if (isAssignableFrom(Exception::class, type)) BuiltInValueTypes.exceptionMetadata else null
+    }
 
     /**
      * Resolves a descriptor from the closed WinRT element name.  Generated descriptors are
@@ -301,7 +375,7 @@ internal object ValueBoxingMetadata {
             ?: TypeNameSupport.findKClassByNameCached(projectedTypeName)?.let(::descriptorForClass)
 
     fun referenceTypeDescriptors(): List<WinRTValueTypeMetadata> =
-        builtInDescriptors + dynamicDescriptorsByClass.values
+        BuiltInValueTypes.descriptors + dynamicDescriptorsByClass.values
 
     fun clearDynamicDescriptorsForTests() {
         dynamicDescriptorsByClass.clear()
@@ -365,8 +439,8 @@ internal object ValueBoxingMetadata {
         // implementations. Use a value check so both Kotlin targets normalize
         // KClass implementations without depending on JVM reflection.
         when (value) {
-            is KClass<*> -> builtInDescriptorsByClass[KClass::class]
-            is Exception -> exceptionMetadata
+            is KClass<*> -> BuiltInValueTypes.byClass[KClass::class]
+            is Exception -> BuiltInValueTypes.exceptionMetadata
             else -> descriptorForClass(type ?: value::class)
         }
 
@@ -385,41 +459,48 @@ internal object ValueBoxingMetadata {
         value: Array<*>,
         declaredElementType: KClass<*>? = null,
     ): WinRTValueTypeMetadata {
-        declaredElementType?.let { return descriptorForClass(it) ?: objectMetadata }
+        declaredElementType?.let { return descriptorForClass(it) ?: BuiltInValueTypes.objectMetadata }
         var inferredDescriptor: WinRTValueTypeMetadata? = null
+        val generation = referenceArgumentGeneration
+        var intrinsic: KClass<*>? = null
         value.forEach { element ->
             if (element == null) {
                 return@forEach
             }
-            val descriptor = descriptorForValue(element) ?: return objectMetadata
-            if (inferredDescriptor != null && inferredDescriptor != descriptor) {
-                return objectMetadata
+            // Reuse only an exact class within this scan. A registration can
+            // change the descriptor even when the next class is unchanged.
+            val previous = inferredDescriptor
+            var actual: KClass<*>? = null
+            if (previous != null && generation === referenceArgumentGeneration) {
+                // All built-in scalars are final. Custom types need an exact
+                // match to keep a subclass's own ABI descriptor.
+                val known = intrinsic
+                if (known != null) {
+                    if (known.isInstance(element)) return@forEach
+                } else {
+                    actual = element::class
+                    if (previous.projectedClass == actual) return@forEach
+                }
+            }
+            val descriptor = descriptorForValue(element, actual) ?: return BuiltInValueTypes.objectMetadata
+            if (previous == null && descriptor.propertyType?.let(BuiltInValueTypes::scalarProperty) === descriptor) {
+                intrinsic = descriptor.projectedClass
+            }
+            if (previous != null && previous != descriptor) {
+                return BuiltInValueTypes.objectMetadata
             }
             inferredDescriptor = descriptor
         }
-        return inferredDescriptor ?: objectMetadata
+        return inferredDescriptor ?: BuiltInValueTypes.objectMetadata
     }
 
     private fun descriptorForReferenceArrayInterface(interfaceId: Guid): WinRTValueTypeMetadata? =
-        builtInDescriptorsByReferenceArrayInterfaceId[interfaceId]
+        BuiltInValueTypes.byArrayIid[interfaceId]
             ?: dynamicDescriptorsByReferenceArrayInterfaceId[interfaceId]
 
     private fun descriptorForReferenceInterface(interfaceId: Guid): WinRTValueTypeMetadata? =
-        builtInDescriptorsByNullableInterfaceId[interfaceId]
+        BuiltInValueTypes.byNullableIid[interfaceId]
             ?: dynamicDescriptorsByNullableInterfaceId[interfaceId]
-
-    private fun removeDynamicInterfaceIndexes(descriptor: WinRTValueTypeMetadata) {
-        descriptor.nullableInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByNullableInterfaceId.compute(interfaceId) { _, current ->
-                current.takeUnless { it === descriptor }
-            }
-        }
-        descriptor.referenceArrayInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByReferenceArrayInterfaceId.compute(interfaceId) { _, current ->
-                current.takeUnless { it === descriptor }
-            }
-        }
-    }
 
     private fun isSupportedArrayValue(
         value: Any,

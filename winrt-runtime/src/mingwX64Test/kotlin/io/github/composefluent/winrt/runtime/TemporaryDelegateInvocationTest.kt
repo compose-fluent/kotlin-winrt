@@ -19,7 +19,7 @@ private fun interface TemporaryNumber {
                 override val primaryTypeHandle get() = type
                 override fun invoke() = WinRTProjectionIntrinsic.getInt32(nativeObject, WinRTDelegateVftblSlots.Invoke)
             }
-        private object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw, reusable = true)
+        object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw, reusable = true)
         fun __winrtReadTemporaryDelegate(receiver: IWinRTObject, slot: Int) = Invocation.readOwnedPointer(receiver, slot)
         fun __winrtInvokeTemporary(pointer: Long): Int =
             Invocation.consumeScalarAfterLookup(pointer, Invocation.cachedCandidate(pointer), Long::toInt) {
@@ -28,14 +28,44 @@ private fun interface TemporaryNumber {
     }
 }
 
+// Matching names and arity do not give a synchronous temporary helper ownership across suspension.
+private fun interface SuspendingNumber {
+    suspend operator fun invoke(): Int
+
+    companion object {
+        fun __winrtReadTemporaryDelegate(receiver: IWinRTObject, slot: Int): Long = error("unexpected temporary read")
+        fun __winrtInvokeTemporary(pointer: Long): Int = error("unexpected temporary invocation")
+    }
+}
+
 private class TemporaryDelegateSource(override val nativeObject: ComObjectReference) : IWinRTObject {
     // The distinct values expose which public expression was lowered. An escaping
     // result, or a user-supplied message for its null check, keeps its ordinary getter.
     @get:WinRTDelegateResultGetter(6)
     val callback: TemporaryNumber? get() = TemporaryNumber { -127 }
+
+    @get:WinRTDelegateResultGetter(6)
+    val suspending: SuspendingNumber? get() = SuspendingNumber {
+        kotlinx.coroutines.yield()
+        27
+    }
 }
 
 class TemporaryDelegateInvocationTest {
+    @Test
+    fun a_suspending_invoke_keeps_the_original_getter_and_continuation() = kotlinx.coroutines.runBlocking {
+        val iid = Guid("47f1d855-6e24-431b-9f92-b082cf90aa47")
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))).use { host ->
+            host.createReference(iid).use { owner ->
+                val source = TemporaryDelegateSource(owner)
+                assertEquals(27, source.suspending!!())
+                assertEquals(27, source.suspending?.invoke())
+                val held = source.suspending
+                assertEquals(27, requireNotNull(held)())
+            }
+        }
+    }
+
     @Test
     fun fresh_delegate_keeps_its_reference_when_promoted_and_closed_inside_invoke() {
         verifyCloseDuringInvoke { it() }
@@ -92,6 +122,18 @@ class TemporaryDelegateInvocationTest {
                 result = KnownHResults.E_FAIL
                 assertEquals(result, assertFailsWith<WinRTRuntimeException> { call() }.hResult)
                 assertEquals(initial + 1, countAfterClose)
+                assertEquals(initial, host.currentReferenceCount())
+
+                // Force the narrower race between successful publication and
+                // entry. A reserved call must not override the observer's close.
+                val invocation = TemporaryNumber.Companion.Invocation
+                val pointer = source.acquireOwnedPointer().value
+                assertFailsWith<WinRTObjectDisposedException> {
+                    invocation.consumeWithScope(pointer, invocation.cachedCandidate(pointer), { error("Unexpected cached result") }) { key, candidate ->
+                        dispatch(observe)
+                        ComWrappersSupport.invokeTemporaryScalar(key, candidate, invocation)
+                    }
+                }
                 assertEquals(initial, host.currentReferenceCount())
             }
         }
@@ -186,16 +228,21 @@ class TemporaryDelegateInvocationTest {
                 assertEquals(initial, host.currentReferenceCount())
                 repeat(3) { call(false) }
                 assertEquals(2, constructions)
+                var otherConstructions = 0
                 val other = object : WinRTTemporaryDelegateInvocation(type, { owner ->
+                    otherConstructions++
                     object : WinRTGeneratedDelegateReference(owner), TemporaryNumber {
                         override val primaryTypeHandle get() = type
                         override fun invoke() = 71
                     }
                 }, reusable = true) {}
-                val pointer = source.acquireOwnedPointer().value
-                assertEquals(71, other.consumeAfterLookup(pointer, other.cachedCandidate(pointer)) { (it as TemporaryNumber)() })
-                call(false)
-                assertEquals(3, constructions)
+                repeat(3) {
+                    val pointer = source.acquireOwnedPointer().value
+                    assertEquals(71, other.consumeAfterLookup(pointer, other.cachedCandidate(pointer)) { (it as TemporaryNumber)() })
+                    call(false)
+                }
+                assertEquals(2, constructions)
+                assertEquals(1, otherConstructions)
                 assertEquals(initial, host.currentReferenceCount())
             }
         }
@@ -299,18 +346,42 @@ class TemporaryDelegateInvocationTest {
                     assertEquals(Int.MAX_VALUE, safeLocal())
                     assertEquals(Int.MAX_VALUE, source.callback?.invoke() ?: fallback())
                     assertEquals(0, fallbacks)
+                    assertEquals(initial, target.currentReferenceCount())
+
+                    // Clearing the cache inside Invoke must not strand the unobserved
+                    // apartment-bound owner until collection, even if Invoke fails.
+                    observe = { ComWrappersSupport.clearRuntimeCache() }
+                    assertEquals(Int.MAX_VALUE, checkedLocal())
+                    assertEquals(initial, target.currentReferenceCount())
+                    invokeHr = KnownHResults.E_FAIL.value
+                    assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { checkedLocal() }.hResult)
+                    assertEquals(initial, target.currentReferenceCount())
+                    invokeHr = KnownHResults.S_OK.value
+
                     target.createReference(iid).use { witness ->
                         var observed: TemporaryNumber? = null
-                        observe = { observed = checkNotNull(ComWrappersSupport.findObject(witness.pointer.asRawAddress(), TemporaryNumber::class)) }
+                        val capture = {
+                            observed = checkNotNull(ComWrappersSupport.findObject(witness.pointer.asRawAddress(), TemporaryNumber::class))
+                        }
+                        observe = capture
                         assertEquals(Int.MAX_VALUE, checkNotNull(source.callback)())
                         assertEquals(Int.MAX_VALUE, checkedLocal())
                         val held = checkNotNull(observed)
                         assertEquals(Int.MAX_VALUE, held())
                         kotlin.test.assertSame(held, observed)
                         (held as IWinRTObject).nativeObject.close()
+
+                        // An observed owner must survive the same clear.
+                        observe = {
+                            capture()
+                            ComWrappersSupport.clearRuntimeCache()
+                        }
+                        assertEquals(Int.MAX_VALUE, checkedLocal())
                         observe = {}
+                        val escaped = checkNotNull(observed)
+                        assertEquals(Int.MAX_VALUE, escaped())
+                        (escaped as IWinRTObject).nativeObject.close()
                     }
-                    repeat(6) { WaitedFinalizerReleases.runAfter { kotlin.native.runtime.GC.collect() } }
                     assertEquals(initial, target.currentReferenceCount())
                     val escaping = source.callback
                     assertEquals(-127, checkNotNull(escaping)())

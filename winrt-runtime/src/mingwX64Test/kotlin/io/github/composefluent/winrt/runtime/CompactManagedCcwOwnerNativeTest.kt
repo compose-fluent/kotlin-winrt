@@ -31,6 +31,159 @@ import kotlin.test.assertTrue
 // validate that GC contract or the unchanged identity after host adoption.
 class CompactManagedCcwOwnerNativeTest {
     @Test
+    fun borrowed_handlers_transfer_or_collect_each_agile_count_once() {
+        val id = Guid("E902362B-904E-46DA-BFB1-080579F66594")
+        val descriptor = WinRTDelegateDescriptor(id, emptyList())
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, _, _, _, _, _, _ ->
+            KnownHResults.S_OK.value
+        }.use { entry ->
+            val owner = WinRTDelegateBridge.prepareDelegateStatic(descriptor, entry.pointer).createTransferredReference(Any())
+            val pointer = owner.pointer.asRawAddress()
+            // A stale close after churn must leave each replacement count intact.
+            val stale = object : WinRTBorrowedDelegateReference(pointer, id) {}
+            stale.close()
+            val replacements = List(4) { object : WinRTBorrowedDelegateReference(pointer, id) {} }
+            stale.close()
+            assertEquals(6u, WinRTPlatformApi.addRefRaw(pointer))
+            WinRTPlatformApi.releaseRaw(pointer)
+            replacements.forEach { it.close() }
+            val workers = List(3) { Worker.start() }
+            try {
+                val shared = List(128) { object : WinRTBorrowedDelegateReference(pointer, id) {} }
+                val jobs = workers.mapIndexed { index, worker ->
+                    worker.execute(TransferMode.SAFE, { Triple(index, shared, pointer to id) }) { (role, handlers, args) ->
+                        val (raw, iid) = args
+                        handlers.forEach { if (role == 0) it.close() else it.comPtr }
+                        repeat(1536) { i ->
+                            val handler = object : WinRTBorrowedDelegateReference(raw, iid) {}
+                            when (i % 4) {
+                                0 -> handler.close()
+                                1 -> assertSame(handler.comPtr, handler.comPtr)
+                                2 -> {
+                                    handler.comPtr.close()
+                                    handler.close()
+                                }
+                            }
+                        }
+                    }
+                }
+                repeat(4) { GC.collect() }
+                jobs.forEach { it.result }
+                shared.forEach { it.close() }
+            } finally {
+                workers.forEach { it.requestTermination().result; waitWorkerTermination(it) }
+            }
+            repeat(8) { PlatformFinalization.drain() }
+            assertEquals(2u, WinRTPlatformApi.addRefRaw(pointer))
+            owner.close()
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    @Test
+    fun compact_registration_races_explicit_release_clear_and_collection() {
+        registerCompactOwner()
+        val workers = List(3) { Worker.start() }
+        try {
+            val jobs = workers.map { worker ->
+                worker.execute(TransferMode.SAFE, { Unit }) {
+                    List(384) { index ->
+                        val target = CompactOwnerTarget(index)
+                        val layout = checkNotNull(CcwFactoryRegistry.findRegistration(target).augmentedStaticDefinition)
+                        val owner = checkNotNull(createCompactManagedCcwOwner(target, layout, compactOwnerIid))
+                        val count = kotlin.concurrent.atomics.AtomicInt(0)
+                        val resource = object : ManagedProjectionCcwCleanup() {
+                            override val compactLifetime = owner
+                            override fun releaseCacheRoots() {
+                                count.fetchAndAdd(1)
+                                owner.releaseBaseline()
+                            }
+                        }
+                        val registration = createManagedProjectionCcwFinalizationRegistration(target, resource)
+                        ManagedProjectionCcwRegistry.register(resource, registration)
+                        if (index % 2 == 0) ManagedProjectionCcwRegistry.release(resource)
+                        if (index % 73 == 0) ManagedProjectionCcwRegistry.clear()
+                        winRTKeepAlive(target)
+                        resource to count
+                    }
+                }
+            }
+            repeat(5) { GC.collect() }
+            val results = jobs.flatMap { it.result }
+            ManagedProjectionCcwRegistry.clear()
+            results.forEach { (resource, count) ->
+                ManagedProjectionCcwRegistry.release(resource)
+                assertEquals(1, count.load())
+            }
+        } finally {
+            workers.forEach { it.requestTermination().result; waitWorkerTermination(it) }
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun concurrent_borrowed_handlers_release_only_their_own_counts() {
+        val id = Guid("E902362B-904E-46DA-BFB1-080579F66594")
+        val descriptor = WinRTDelegateDescriptor(id, emptyList())
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, _, _, _, _, _, _ ->
+            KnownHResults.S_OK.value
+        }.use { entry ->
+            val factory = WinRTDelegateBridge.prepareDelegateStatic(descriptor, entry.pointer)
+            val owner = factory.createTransferredReference(Any())
+            val pointer = owner.pointer.asRawAddress()
+            val workers = List(3) { Worker.start() }
+            try {
+                val jobs = workers.map { worker ->
+                    worker.execute(TransferMode.SAFE, { pointer to id }) { (raw, iid) ->
+                        repeat(64) {
+                            val handler = object : WinRTBorrowedDelegateReference(raw, iid) {}
+                            handler.use {
+                                assertTrue(it.hasEmbeddedOwner)
+                                assertEquals(raw, it.pointer.asRawAddress())
+                            }
+                            handler.close()
+                        }
+                    }
+                }
+                jobs.forEach { it.result }
+                assertEquals(2u, WinRTPlatformApi.addRefRaw(pointer))
+            } finally {
+                workers.forEach { it.requestTermination().result }
+                owner.close()
+            }
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    @Test
+    fun scoped_query_and_strong_acquisition_share_the_unadopted_counter() {
+        registerCompactOwner()
+        val target = CompactOwnerTarget(73)
+        try {
+            val pointer = scopedCompactOwner(target).use { it.abi }
+            val counter = PlatformAbi.readPointerAt(pointer, managedComReferenceCounterSlot)
+            repeat(2) {
+                val lease = checkNotNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(target, compactOwnerIid))
+                lease.use {
+                    assertTrue(it is CompactCallLease)
+                    assertEquals(pointer, tryQueryComInterface(it.abi, compactOwnerIid))
+                    assertEquals(managedComBorrowReadyBaseline + 1, PlatformAbi.readInt64(counter))
+                    ComWrappersSupport.createCCWForObject(target, compactOwnerIid).use {
+                        assertEquals(3L, PlatformAbi.readInt64(counter))
+                    }
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+                assertEquals(0L, kotlin_winrt_capture_binding(pointer.value))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(target)
+        }
+    }
+
+    @Test
     fun transferred_managed_delegate_has_one_native_owner_before_and_after_host_adoption() {
         // C++/WinRT implements_delegate publishes one initial ABI owner. A
         // native witness must still call the original capture after typed close.
@@ -294,7 +447,7 @@ class CompactManagedCcwOwnerNativeTest {
                 assertEquals(index, readCompactOwner(lease.abi))
                 assertEquals(lease.abi, state.tryBorrowAbi(compactOwnerIid))
             }
-            return checkNotNull(state.binding.load()).cache as ManagedProjectionCcwCleanup
+            return checkNotNull(state.snapshot()).cache as ManagedProjectionCcwCleanup
         }
         try {
             ordinary(0)
@@ -318,6 +471,36 @@ class CompactManagedCcwOwnerNativeTest {
         }
     }
 
+
+    @Test
+    fun direct_compact_binding_retires_after_target_collection() {
+        registerCompactOwner()
+        try {
+            val worker = Worker.start()
+            val abandoned = try {
+                worker.execute(TransferMode.SAFE, { Unit }) {
+                    val target: Any = CompactOwnerTarget(41)
+                    val type = WinRTTypeHandle("test.Owner", compactOwnerIid)
+                    val call = checkNotNull(beginManagedProjectionCall(target, type))
+                    try {
+                        assertEquals(41, readCompactOwner(call.abi))
+                    } finally {
+                        endManagedProjectionCall(call, target)
+                    }
+                    (call as CompactCallOwner) to WeakReference(target)
+                }.result
+            } finally {
+                worker.requestTermination().result
+                waitWorkerTermination(worker)
+            }
+            repeat(12) { PlatformFinalization.drain() }
+            assertNull(abandoned.second.get())
+            assertTrue(!abandoned.first.registered)
+            assertNull(abandoned.first.beginCall(compactOwnerIid))
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
 
     // C++/WinRT weak control outlives a dead target, including after QI.
     // A retained Kotlin state view can likewise outlive the source object's
@@ -352,7 +535,7 @@ class CompactManagedCcwOwnerNativeTest {
             repeat(12) { PlatformFinalization.drain() }
             for ((state, weak) in abandoned) {
                 assertNull(weak.get())
-                assertNull(state.binding.load())
+                assertNull(state.snapshot())
                 assertEquals(RawAddress.Null, state.tryBorrowAbi(compactOwnerIid))
             }
             assertEquals(479, readCompactOwner(retained.pointer))
@@ -589,6 +772,20 @@ class CompactManagedCcwOwnerNativeTest {
             val second = scopedCompactOwner(target)
             try {
                 assertEquals(pointer, second.abi)
+                val state = checkNotNull(target.winRTManagedProjectionState())
+                repeat(8) {
+                    scopedCompactOwner(target).use { assertEquals(pointer, it.abi) }
+                    checkNotNull(state.tryAcquireCallLease(target, compactOwnerIid)).use {
+                        assertEquals(pointer, it.abi)
+                        assertEquals(pointer, state.tryBorrowAbi(compactOwnerIid))
+                    }
+                }
+                assertEquals(0L, kotlin_winrt_capture_binding(pointer.value))
+                borrowedCompactOwner(pointer).use { reference ->
+                    reference.queryInterface(IID.IReferenceTrackerTarget).getOrThrow().use { tracker ->
+                        checkNotNull(platformTryWinRTProjectionInboundBinding(tracker.pointer.value))
+                    }
+                }
                 assertNotEquals(0L, kotlin_winrt_capture_binding(pointer.value))
                 assertEquals(2, nativeOwnerKind(pointer.value)) // adoption preserves the vtable identity
                 assertSame(target, WinRTInspectableComObject.findManagedValue(pointer))
@@ -708,6 +905,8 @@ class CompactManagedCcwOwnerNativeTest {
                 assertEquals(0L, kotlin_winrt_capture_binding(address.value))
                 scopedCompactOwner(target).close()
                 scopedCompactOwner(target).close()
+                assertEquals(0L, kotlin_winrt_capture_binding(address.value))
+                checkNotNull(platformTryWinRTProjectionInboundBinding(address.value))
                 assertNotEquals(0L, kotlin_winrt_capture_binding(address.value))
                 val jobs = workers.map { worker ->
                     worker.execute(TransferMode.SAFE, { address.value }) { word ->

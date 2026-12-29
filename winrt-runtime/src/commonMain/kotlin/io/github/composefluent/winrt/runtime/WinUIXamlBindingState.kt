@@ -8,18 +8,22 @@ package io.github.composefluent.winrt.runtime
  * CsWinRT EventSource owns the actual projected delegate and token mechanics.
  * The generated code supplies typed accessors and subscriptions, never paths.
  */
-class WinUIXamlBindingState {
+class WinUIXamlBindingState : AutoCloseable {
     // Event x:Bind connections outlive a tracking refresh and template recycling.
     // DisconnectUnloadedObject, rather than StopTracking, owns their removal.
     val eventConnections = WinUIXamlConnectionState()
     private var designSuppressed = emptySet<String>()
-    private val designTargets = mutableMapOf<Int, Any>()
+    private var designTargets: MutableMap<Int, Any>? = null
     @InternalWinRTApi
-    fun registerDesignTarget(connectionId: Int, target: Any?) { if (target != null) designTargets[connectionId] = target }
+    fun registerDesignTarget(connectionId: Int, target: Any?) {
+        if (closed || target == null) return
+        val targets = designTargets ?: mutableMapOf<Int, Any>().also { designTargets = it }
+        targets[connectionId] = target
+    }
     @InternalWinRTApi
-    fun designTarget(connectionId: Int): Any? = designTargets[connectionId]
+    fun designTarget(connectionId: Int): Any? = designTargets?.get(connectionId)
     @InternalWinRTApi
-    fun stopDesignBindings() { stopTracking(); designTargets.clear() }
+    fun stopDesignBindings() { stopTracking(); designTargets = null }
     @InternalWinRTApi
     fun configureDesignBindings(suppressed: String) {
         stopTracking()
@@ -30,15 +34,27 @@ class WinUIXamlBindingState {
     @InternalWinRTApi
     fun isDesignBindingEnabled(connectionId: Int, member: String): Boolean =
         designSuppressed.isEmpty() || "$connectionId:$member" !in designSuppressed
+    private var closed = false
     private var active = false
     private var updating = false
-    private data class Subscription(val phase: Int, val remove: () -> Unit)
-    private val subscriptions = mutableListOf<Subscription>()
+    // Only listeners that escape into native code need a generation. The callback
+    // retains this flag, never the binding state, page, lifetime or data item.
+    internal class Generation(@kotlin.concurrent.Volatile var live: Boolean)
+    private var generation: Generation? = null
+    private var laterPhases: MutableMap<Int, Generation>? = null
+    internal fun listenerGeneration(): Generation {
+        if (!active || closed) return Generation(false)
+        // Ordinary pages and unphased templates need only the first slot.
+        if (trackingPhase == 0) return generation ?: Generation(true).also { generation = it }
+        val phases = laterPhases ?: mutableMapOf<Int, Generation>().also { laterPhases = it }
+        return phases.getOrPut(trackingPhase) { Generation(true) }
+    }
+    private var subscriptions: XamlSubscription? = null
     private var trackingPhase = 0
-    private val deferredAssignments = mutableMapOf<Pair<Int, String>, () -> Unit>()
+    private var deferredAssignments: MutableMap<Int, MutableMap<String, () -> Unit>>? = null
 
     fun initialize(update: (Boolean) -> Unit) {
-        if (active) return
+        if (closed || active) return
         active = true
         refresh(true, update)
     }
@@ -49,12 +65,14 @@ class WinUIXamlBindingState {
 
     /** Explicit Bindings.Update refreshes OneTime bindings too, as in CSharpPagePass2. */
     fun updateAll(update: (Boolean) -> Unit) {
+        if (closed) return
         active = true
         refresh(true, update)
     }
 
     /** A later template phase keeps listeners installed by earlier phases. */
     fun updatePhase(phase: Int, update: (Boolean) -> Unit) {
+        if (closed) return
         active = true
         refresh(true, update, phase)
     }
@@ -63,19 +81,25 @@ class WinUIXamlBindingState {
 
     /** XamlCompiler stores typed values until a deferred element is connected. */
     fun defer(connectionId: Int, member: String, assignment: () -> Unit) {
-        if (active) deferredAssignments[connectionId to member] = assignment
+        if (!active) return
+        val deferred = deferredAssignments ?: mutableMapOf<Int, MutableMap<String, () -> Unit>>()
+            .also { deferredAssignments = it }
+        deferred.getOrPut(connectionId) { linkedMapOf() }[member] = assignment
     }
 
     fun connected(connectionId: Int): Boolean {
-        val pending = deferredAssignments.filterKeys { it.first == connectionId }
-        if (pending.isEmpty()) return false
-        pending.keys.forEach(deferredAssignments::remove)
+        val deferred = deferredAssignments ?: return false
+        val pending = deferred.remove(connectionId) ?: return false
+        if (deferred.isEmpty()) deferredAssignments = null
+        val activation = listenerGeneration()
         // CSharpPagePass2.Connect applies deferred values before installing
         // TwoWay listeners. Reconnection is still a source-to-target update.
         val wasUpdating = updating
         updating = true
         try {
-            pending.values.forEach { it() }
+            eventConnections.runConnected {
+                for (assignment in pending.values) if (activation.live) assignment()
+            }
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -93,11 +117,11 @@ class WinUIXamlBindingState {
     }
 
     private fun refresh(initial: Boolean, update: (Boolean) -> Unit, phase: Int? = null) {
-        if (updating) return
+        if (closed || updating) return
         updating = true
         try {
             disconnect(phase)
-            update(initial)
+            if (active) eventConnections.runConnected { update(initial) }
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -107,8 +131,18 @@ class WinUIXamlBindingState {
 
     fun stopTracking() {
         active = false
-        deferredAssignments.clear()
+        deferredAssignments = null
         disconnect()
+    }
+
+    /** Unlike StopTracking, permanent exit also seals late connections and binding events. */
+    override fun close() {
+        if (closed) return
+        closed = true
+        designTargets = null
+        designSuppressed = emptySet()
+        val failure = null.attemptRelease { stopTracking() }
+        failure.attemptRelease { eventConnections.close() }?.let { throw it }
     }
 
     private fun failUpdate(error: Throwable): Nothing {
@@ -119,19 +153,19 @@ class WinUIXamlBindingState {
     }
 
     private fun disconnect(phase: Int? = null) {
-        val pending = subscriptions.filter { phase == null || it.phase == phase }
-        subscriptions.removeAll(pending.toSet())
-        var failure: Throwable? = null
-        pending.asReversed().forEach { subscription ->
-            try { subscription.remove() } catch (error: Throwable) {
-                if (failure == null) failure = error else failure!!.addSuppressed(error)
-            }
+        // A native publisher may already have copied these delegates. Revoke the
+        // whole selection before the first remover can re-enter another listener.
+        if (phase == null || phase == 0) {
+            generation?.live = false
+            generation = null
         }
-        failure?.let { throw it }
-    }
-
-    private fun track(remove: () -> Unit) {
-        if (active) subscriptions += Subscription(trackingPhase, remove) else remove()
+        if (phase == null) {
+            laterPhases?.values?.forEach { it.live = false }
+            laterPhases = null
+        } else if (phase != 0) {
+            laterPhases?.remove(phase)?.live = false
+        }
+        subscriptions?.drain(phase) { subscriptions = it }?.let { throw it }
     }
 
     fun <Source : Any, Property : Any> trackProperty(
@@ -139,13 +173,20 @@ class WinUIXamlBindingState {
         property: Property,
         token: Long,
         remove: (Source, Property, Long) -> Unit,
-    ) = track { remove(source, property, token) }
+    ) {
+        if (!active) return remove(source, property, token)
+        subscriptions = XamlSubscription.Property(trackingPhase, subscriptions, source, property, token, remove)
+    }
 
     fun <Source : Any, Handler : Any> trackEvent(
         source: Source,
         handler: Handler,
         remove: (Source, Handler) -> Unit,
-    ) = track { remove(source, handler) }
+    ) {
+        if (!active) return remove(source, handler)
+        subscriptions = XamlSubscription.Event<Source, Handler>(trackingPhase, subscriptions, source)
+            .also { it.attach(handler, remove) }
+    }
 }
 
 /** Mirrors the weak binding receiver used by XamlCompiler's generated tracking callbacks. */
@@ -155,4 +196,19 @@ fun <Target : Any, A, B> weakXamlBindingCallback(
 ): (A, B) -> Unit {
     val reference = WeakReference(target)
     return { first, second -> reference.tryGetTarget()?.let { invoke(it, first, second) } }
+}
+
+/** A delayed write-back from a previous activation must not edit a recycled data item. */
+@InternalWinRTApi
+fun <Target : Any, A, B> weakTrackedXamlBindingCallback(
+    state: WinUIXamlBindingState,
+    target: Target,
+    invoke: (Target, A, B) -> Unit,
+): (A, B) -> Unit {
+    val generation = state.listenerGeneration()
+    val reference = WeakReference(target)
+    return { first, second ->
+        // Resolving a native weak reference may itself re-enter a refresh.
+        if (generation.live) reference.tryGetTarget()?.let { if (generation.live) invoke(it, first, second) }
+    }
 }

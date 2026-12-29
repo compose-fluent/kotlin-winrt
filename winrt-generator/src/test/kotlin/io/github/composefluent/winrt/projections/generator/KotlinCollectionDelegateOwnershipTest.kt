@@ -9,6 +9,32 @@ import org.junit.Test
 
 class KotlinCollectionDelegateOwnershipTest {
     @Test
+    fun delegate_collection_inputs_are_borrowed_and_results_transfer_the_closed_interface() {
+        val renderer = KotlinProjectionRenderer()
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
+        val collection = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedMap, "Windows.Foundation.Collections.IMap`2",
+            typeArguments = listOf(string, string), referenceNullable = true,
+        )
+        val shape = KotlinProjectionDelegateInvokeShape(
+            parameterBindings = listOf("first", "second").map { KotlinProjectionAbiParameterBinding(it, collection) },
+            returnBinding = collection,
+        )
+        val callback = renderer.delegateCallbackInvocationCode(shape).toString()
+        assertTrue(callback, callback.contains("WinRTDictionaryProjection.fromManaged(this("))
+        assertTrue(callback, callback.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__args[0])"))
+        assertFalse(callback, callback.contains(".pointer.asRawAddress()"))
+        assertFalse(callback, callback.contains("acquireOwnedPointer()"))
+
+        val invoke = renderer.dynamicDelegateInvokeBodyCode(shape).toString()
+        val first = invoke.indexOf(".use { __firstMarshaler ->")
+        val second = invoke.indexOf("createMarshaler(second,")
+        assertTrue(invoke, first >= 0 && second > first)
+        assertTrue(invoke, invoke.contains("?.use { __reference ->"))
+        assertTrue(invoke, invoke.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__reference)"))
+    }
+
+    @Test
     fun nested_collection_callbacks_use_the_runtime_ownership_adapter() {
         val renderer = KotlinProjectionRenderer()
         val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
@@ -49,8 +75,16 @@ class KotlinCollectionDelegateOwnershipTest {
         val view = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.MappedVectorView,
             "Windows.Foundation.Collections.IVectorView<String>", typeArguments = listOf(string))
         val substituted = view.substituteGenericTypeArguments(listOf(string))
-        val direct = renderer.buildCallSiteRecipe(view).outputCodecs.values.single().body
-        assertTrue(renderer.buildCallSiteRecipe(substituted).outputCodecs.values.single().body == direct)
+        val direct = renderer.buildCallSiteRecipe(view, category = null).outputCodecs.values.single().body
+        assertTrue(renderer.buildCallSiteRecipe(substituted, category = null).outputCodecs.values.single().body == direct)
+        // A discarded recipe must not pin its IID. An IR provider, however, names the
+        // same reader from outside the generated Kotlin source and needs its dependencies.
+        val layout = KotlinProjectionGenerationLayout.SingleSourceSet
+        assertTrue(support.renderFiles(layout).isEmpty())
+        val provider = requireNotNull(renderer.vectorSizeReaderProvider(view))
+        val source = support.renderFiles(layout).joinToString("\n") { it.contents }
+        assertTrue(source, source.contains("val ${provider.substringAfterLast('.')}"))
+        assertTrue(source, source.contains(WinRTCollectionInterfaceIds.vectorView(WinRTTypeSignature.string()).toString()))
     }
 
     @Test

@@ -7,16 +7,8 @@ data class WinRTResolvedTypeReference(
     val definitionType: WinRTTypeDefinition?,
 )
 
-internal fun buildTypesByQualifiedName(model: WinRTMetadataModel): Map<String, WinRTTypeDefinition> {
-    val normalizedModel = model.normalized()
-    return buildMap {
-        normalizedModel.namespaces.forEach { namespace ->
-            namespace.types.forEach { type ->
-                put(type.qualifiedName, type)
-            }
-        }
-    }
-}
+internal fun buildTypesByQualifiedName(model: WinRTMetadataModel): Map<String, WinRTTypeDefinition> =
+    model.normalized().typesByQualifiedName
 
 internal fun resolveTypeReference(
     type: WinRTTypeRef,

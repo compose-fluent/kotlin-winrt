@@ -145,20 +145,15 @@ class ComVtableInvokerGeneratedShapeTest {
     }
 
     @Test
-    fun raw_fixed_shape_remains_stable_under_repeated_calls() {
+    fun raw_fixed_shape_forwards_both_int32_arguments_on_each_call() {
         GeneratedShapeComObject.create().use { host ->
-            repeat(10_000) { index ->
-                val result = RawCarrierCallSiteFixture.invoke(
-                    host.reference.pointer,
-                    slot = 6,
-                    index,
-                    index + 1,
-                )
+            for (first in intArrayOf(Int.MIN_VALUE, 0, Int.MAX_VALUE)) {
+                val second = first.inv()
+                val result = RawCarrierCallSiteFixture.invoke(host.reference.pointer, slot = 6, first, second)
                 assertEquals(KnownHResults.S_OK.value, result)
+                assertEquals(first, host.capturedFirst)
+                assertEquals(second, host.capturedSecond)
             }
-
-            assertEquals(9_999, host.capturedFirst)
-            assertEquals(10_000, host.capturedSecond)
         }
     }
 

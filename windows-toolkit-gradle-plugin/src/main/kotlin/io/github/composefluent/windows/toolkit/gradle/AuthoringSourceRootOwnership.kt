@@ -6,6 +6,7 @@ import org.gradle.api.Project
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
+import org.jetbrains.kotlin.gradle.plugin.KotlinTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 
@@ -27,10 +28,12 @@ internal fun isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(path: Path): B
     }
 }
 
-/** CsWinRT's CompilationProvider scope, adapted to KMP's original source fragments. */
+internal fun KotlinTarget.isWinRTTarget(): Boolean =
+    this is KotlinJvmTarget || this is KotlinNativeTarget && isMingwX64Target()
+
 internal fun winRTMainSourceSets(project: Project): Set<KotlinSourceSet> {
     val kotlin = project.extensions.findByType(KotlinMultiplatformExtension::class.java) ?: return emptySet()
-    return kotlin.targets.filter { it is KotlinJvmTarget || it is KotlinNativeTarget && it.konanTarget.name == "mingw_x64" }
+    return kotlin.targets.filter { it.isWinRTTarget() }
         .flatMap { it.compilations.filter { compilation -> compilation.name == "main" }.flatMap { compilation -> compilation.allKotlinSourceSets } }
         .toSet()
 }
@@ -51,9 +54,25 @@ internal fun nonJvmTargetCompileTaskNames(project: Project): Set<String> {
         .toSet()
 }
 
+private fun Project.generatedWinRTSourceRoots(): List<Path> =
+    extensions.findByType(WindowsExtension::class.java)?.generatedSourceRoots?.get().orEmpty()
+
+/** Apply the same ownership rules to source-set roots, legacy sourceRoots overrides and XAML.
+ * The actual producer locations also cover outputs outside the reserved generated directories. */
+internal fun filterPluginOwnedAuthoringSourceRoots(roots: Iterable<File>, generatedRoots: List<Path>): List<File> =
+    buildMap<Path, File> {
+        for (root in roots) {
+            val path = root.toPath().toAbsolutePath().normalize()
+            if (generatedRoots.none(path::startsWith) && !isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(path)) {
+                putIfAbsent(path, root)
+            }
+        }
+    }.values.toList()
+
 internal fun winRTSourceRootOwners(project: Project): Map<String, String> = buildMap {
+    val generatedRoots = project.generatedWinRTSourceRoots()
     winRTMainSourceSets(project).sortedBy { it.name }.forEach { sourceSet ->
-        sourceSet.kotlin.srcDirs.filterNot { isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(it.toPath()) }.forEach { root ->
+        filterPluginOwnedAuthoringSourceRoots(sourceSet.kotlin.srcDirs, generatedRoots).forEach { root ->
             val path = root.toPath().toAbsolutePath().normalize().toString()
             val previous = put(path, sourceSet.name)
             require(previous == null || previous == sourceSet.name) { "Kotlin source root $path belongs to both $previous and ${sourceSet.name}" }
@@ -62,7 +81,8 @@ internal fun winRTSourceRootOwners(project: Project): Map<String, String> = buil
 }
 
 internal fun winUIXamlCompilationSourceRoots(project: Project, compilation: KotlinCompilation<*>): List<File> =
-    (compilation.allKotlinSourceSets.flatMap { it.kotlin.srcDirs + it.resources.srcDirs } +
-        appxResourceRoots(project, listOf(compilation.defaultSourceSet.name)).map(Path::toFile))
-    .filterNot { isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(it.toPath()) }
-    .distinctBy { it.toPath().toAbsolutePath().normalize() }
+    filterPluginOwnedAuthoringSourceRoots(
+        compilation.allKotlinSourceSets.flatMap { it.kotlin.srcDirs + it.resources.srcDirs } +
+            appxResourceRoots(project, listOf(compilation.defaultSourceSet.name)).map(Path::toFile),
+        project.generatedWinRTSourceRoots(),
+    )

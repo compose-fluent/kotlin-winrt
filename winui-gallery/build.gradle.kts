@@ -1,17 +1,24 @@
 import java.security.MessageDigest
 import io.github.composefluent.windows.toolkit.gradle.SignWinAppPackageTask
+import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType
 import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel
 import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     id("io.github.compose-fluent.windows-toolkit")
-    id("com.google.devtools.ksp") version "2.3.10"
+    alias(libs.plugins.ksp)
 }
 
 val galleryWinUIVersion = providers.gradleProperty("kotlinWinRT.gallery.winuiVersion").orElse("3").get()
 require(galleryWinUIVersion in setOf("2", "3")) { "kotlinWinRT.gallery.winuiVersion must be 2 or 3" }
 val galleryUsesWinUI2 = galleryWinUIVersion == "2"
+val galleryUnpackaged = when (providers.gradleProperty("kotlinWinRT.gallery.packageType").orNull?.lowercase()) {
+    null, "packaged" -> false
+    "none" -> true
+    else -> error("kotlinWinRT.gallery.packageType must be 'packaged' or 'none'")
+}
+require(!galleryUsesWinUI2 || !galleryUnpackaged) { "The UWP Gallery requires a package identity." }
 // Select at build time: UWP and desktop XAML have different base classes and
 // activation contracts. A runtime Boolean cannot hide unavailable SDK symbols.
 if (galleryUsesWinUI2) layout.buildDirectory = layout.projectDirectory.dir("build/winui2")
@@ -136,6 +143,7 @@ kotlin {
         // reference KLIB and must not acquire the full SDK generator as a source producer.
         getByName("winuiJvmMain").kotlin.srcDir(tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTProjectionsTask>("generateWinRTProjections").flatMap { it.outputDirectory })
         getByName("winuiMain").dependencies {
+                if (!galleryUsesWinUI2) implementation(libs.kotlinx.io.core)
                 implementation(project(":winui-gallery:code-document"))
                 implementation(project(":winui-gallery:models"))
                 implementation(project(":winui-gallery:resources"))
@@ -203,7 +211,7 @@ windows {
         mainClass = "io.github.composefluent.winrt.gallery.MainKt"
         launcherIcon = layout.projectDirectory.file("src/winuiMain/appxResources/Assets/Tiles/GalleryIcon.ico")
         minWindowsVersion = "10.0.19041.0"
-        if (!gallerySigningCertificateThumbprint.isNullOrBlank()) {
+        if (!galleryUnpackaged && !gallerySigningCertificateThumbprint.isNullOrBlank()) {
             signPackage = true
             signingCertificateThumbprint = gallerySigningCertificateThumbprint
         }
@@ -216,6 +224,9 @@ windows {
             windowsAppSdkDeployment = WindowsAppSdkDeployment.None
             executableBaseName = "kotlin-winui2-gallery"
             appxManifest(layout.projectDirectory.file("src/uwpMain/AppxManifest.xml"))
+        } else if (galleryUnpackaged) {
+            packageType = WindowsPackageType.None
+            selfContained()
         }
     }
     packageReferences {

@@ -61,6 +61,30 @@ class CallSiteOwnershipParityTest {
     }
 
     @Test
+    fun ordinary_getters_release_a_written_result_on_the_calling_thread_when_the_call_fails() {
+        fun checkRead(indexed: Boolean = false, read: (ComObjectReference) -> Unit) {
+            OwnedInspectableGetterHost.create(KnownHResults.E_FAIL.value, indexed).use { host ->
+                val error = assertFailsWith<WinRTRuntimeException> { read(host.receiver) }
+                assertEquals(KnownHResults.E_FAIL, error.hResult)
+                assertEquals(1, host.addRefCalls)
+                assertEquals(1, host.releaseCalls)
+                assertEquals(platformCurrentThreadToken(), host.releaseThread)
+            }
+        }
+        checkRead { WinRTReferenceProjectionInterop.getReferenceValue<Any?>(it, GET_RESULT_SLOT, IID.IInspectable) }
+        checkRead { WinRTAsyncActionReference(it.comPtr).getCompletedHandler() }
+        checkRead {
+            WinRTIterableReference(it.pointer.asRawAddress(), IID.IInspectable, true).use { ref -> ref.first(IID.IUnknown) }
+        }
+        checkRead {
+            WinRTBindableIteratorReference(it.pointer.asRawAddress(), preventReleaseOnDispose = true).use { ref -> ref.currentOrNull() }
+        }
+        checkRead(indexed = true) {
+            WinRTBindableVectorReference(it.pointer.asRawAddress(), preventReleaseOnDispose = true).use { ref -> ref.getAtOrNull(0u) }
+        }
+    }
+
+    @Test
     fun owned_com_result_matches_reference_abi_transfer_balance() {
         OwnedInspectableGetterHost.create(KnownHResults.S_OK.value).use { host ->
             host.invokeReferenceAbi().use { result ->
@@ -113,6 +137,9 @@ private class OwnedInspectableGetterHost private constructor(
     var releaseCalls: Int = 0
         private set
 
+    var releaseThread: Long = 0L
+        private set
+
     var referenceCount: Int = 0
         private set
 
@@ -145,7 +172,7 @@ private class OwnedInspectableGetterHost private constructor(
     }
 
     companion object {
-        fun create(hResult: Int): OwnedInspectableGetterHost {
+        fun create(hResult: Int, indexed: Boolean = false): OwnedInspectableGetterHost {
             val scope = PlatformAbi.confinedScope()
             lateinit var host: OwnedInspectableGetterHost
 
@@ -159,6 +186,7 @@ private class OwnedInspectableGetterHost private constructor(
             val releaseCallback = ComAbiInteropBridge.createRawInt32Callback(
                 listOf(ComAbiValueKind.Pointer),
             ) {
+                host.releaseThread = platformCurrentThreadToken()
                 host.releaseCalls += 1
                 host.referenceCount -= 1
                 check(host.referenceCount >= 0) { "Owned COM output was released more than once." }
@@ -171,14 +199,16 @@ private class OwnedInspectableGetterHost private constructor(
             PlatformAbi.writePointer(resultPointer, resultVtable)
 
             val getterCallback = ComAbiInteropBridge.createRawInt32Callback(
-                listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
+                if (indexed) listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer)
+                else listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
             ) { args ->
                 WinRTPlatformApi.addRefRaw(resultPointer)
-                PlatformAbi.writePointer(args[1] as RawAddress, resultPointer)
+                PlatformAbi.writePointer(args.last() as RawAddress, resultPointer)
                 hResult
             }
-            val receiverVtable = PlatformAbi.allocatePointerArray(scope, GET_RESULT_SLOT + 1)
+            val receiverVtable = PlatformAbi.allocatePointerArray(scope, WinRTAsyncActionVftblSlots.GetCompleted + 1)
             PlatformAbi.writePointerAt(receiverVtable, GET_RESULT_SLOT, getterCallback.pointer)
+            PlatformAbi.writePointerAt(receiverVtable, WinRTAsyncActionVftblSlots.GetCompleted, getterCallback.pointer)
             val receiverPointer = PlatformAbi.allocatePointerSlot(scope)
             PlatformAbi.writePointer(receiverPointer, receiverVtable)
             val receiver = ComObjectReference(

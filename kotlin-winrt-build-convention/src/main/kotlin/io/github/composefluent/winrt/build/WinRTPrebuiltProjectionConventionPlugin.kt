@@ -21,26 +21,35 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 import org.w3c.dom.Element
 
-class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
+class WinRTPrebuiltProjectionConventionPlugin : WinRTProjectionConventionPlugin(aggregate = false)
+
+class WinRTProjectionAggregatorConventionPlugin : WinRTProjectionConventionPlugin(aggregate = true)
+
+abstract class WinRTProjectionConventionPlugin(private val aggregate: Boolean) : Plugin<Project> {
     override fun apply(project: Project) {
         project.pluginManager.apply("build-convention")
         project.pluginManager.apply("winrt.publish")
         project.pluginManager.withPlugin(PUBLIC_WINDOWS_TOOLKIT_PLUGIN_ID) {
             project.pluginManager.withPlugin(KOTLIN_MULTIPLATFORM_PLUGIN_ID) {
-                configurePrebuiltProjection(project)
+                // Aggregators forward identity and API dependencies but own no projection or overlays.
+                if (aggregate) configurePublication(project, null) else configurePrebuiltProjection(project)
             }
         }
     }
 
     private fun configurePrebuiltProjection(project: Project) {
-        val identityConfiguration = project.configurations.named(IDENTITY_CONFIGURATION_NAME)
         val compileOnlyConfiguration = project.configurations.named(COMMON_MAIN_COMPILE_ONLY_CONFIGURATION)
-        val apiConfiguration = project.configurations.named(COMMON_MAIN_API_CONFIGURATION)
         val publishedArtifactName = project.extensions.getByType(BasePluginExtension::class.java).archivesName
-        val compiledJvmProjectionClasses = project.layout.buildDirectory.dir(
-            "classes/kotlin-winrt/projection/compileKotlinJvm",
-        )
         val compileJvmProjectionTaskName = "compileKotlinWinRTProjectionJvm"
+        val strip = project.tasks.register(STRIP_TASK, StripPrebuiltProjectionBytecodeTask::class.java) {
+            dependsOn(compileJvmProjectionTaskName)
+            inputDirectory.set(project.layout.buildDirectory.dir("classes/kotlin-winrt/projection/compileKotlinJvm"))
+            outputDirectory.set(project.layout.buildDirectory.dir(STRIPPED_CLASSES))
+        }
+        val compiledJvmProjectionClasses = project.objects.directoryProperty().apply {
+            set(strip.flatMap { it.outputDirectory })
+        }
+        project.extensions.add("${compileJvmProjectionTaskName}PackagedClasses", compiledJvmProjectionClasses)
         // CsWinRT's WinAppSDK projection compiles against its Windows
         // ProjectReference. Supply those references to the standalone compiler
         // classpaths without exporting them through source-set dependencies.
@@ -124,30 +133,19 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
                 artifactDescription.set("compiled JVM module call-site owners")
             },
         )
-        project.tasks.matching { task -> task.name == "jvmJar" }.configureEach(
-            Action<Task> { dependsOn(verifyJvmCallSiteLowering, verifyJvmDirectCallSiteLowering) },
-        )
+        val consumerRules = project.tasks.register("generateWinRTProjectionRules", ProjectionConsumerRulesTask::class.java) {
+            classes.set(compiledJvmProjectionClasses)
+            rules.set(project.layout.buildDirectory.file(publishedArtifactName.map { "generated/proguard/$it.pro" }))
+        }
+        project.tasks.withType(org.gradle.jvm.tasks.Jar::class.java).matching { it.name == "jvmJar" }.configureEach {
+            dependsOn(verifyJvmCallSiteLowering, verifyJvmDirectCallSiteLowering)
+            from(consumerRules.flatMap { it.rules }) { into("META-INF/proguard") }
+        }
         project.tasks.matching { task ->
             task.name == "mingwX64MainKlibrary" || task.name == "mingwX64Klib"
         }.configureEach(
             Action<Task> { dependsOn(verifyMingwX64CallSiteLowering) },
         )
-
-        compileOnlyConfiguration.configure(Action<Configuration> {
-            dependencies.withType(ProjectDependency::class.java).all(Action<ProjectDependency> {
-                val dependency = this
-                identityConfiguration.configure(Action<Configuration> {
-                    if (state == org.gradle.api.artifacts.Configuration.State.UNRESOLVED &&
-                        dependencies.withType(ProjectDependency::class.java).none { it.path == dependency.path }
-                    ) {
-                        dependencies.add(dependency.copy())
-                    }
-                })
-            })
-        })
-
-        val apiArtifactNames = linkedMapOf<String, Provider<String>>()
-        val compileOnlyArtifactNames = linkedMapOf<String, Provider<String>>()
 
         val audit = project.tasks.register(
             OUTPUT_AUDIT_TASK_NAME,
@@ -170,6 +168,30 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
             crossArtifactClassDirectories.from(compiledJvmProjectionClasses)
         })
         project.tasks.named("check").configure(Action<Task> { dependsOn(audit) })
+
+        configurePublication(project, audit)
+    }
+
+    private fun configurePublication(project: Project, audit: TaskProvider<ValidatePrebuiltProjectionOutputTask>?) {
+        val compileOnlyConfiguration = project.configurations.named(COMMON_MAIN_COMPILE_ONLY_CONFIGURATION)
+        val apiConfiguration = project.configurations.named(COMMON_MAIN_API_CONFIGURATION)
+        val publishedArtifactName = project.extensions.getByType(BasePluginExtension::class.java).archivesName
+        val identityConfiguration = project.configurations.named(IDENTITY_CONFIGURATION_NAME)
+        compileOnlyConfiguration.configure(Action<Configuration> {
+            dependencies.withType(ProjectDependency::class.java).all(Action<ProjectDependency> {
+                val dependency = this
+                identityConfiguration.configure(Action<Configuration> {
+                    if (state == org.gradle.api.artifacts.Configuration.State.UNRESOLVED &&
+                        dependencies.withType(ProjectDependency::class.java).none { it.path == dependency.path }
+                    ) {
+                        dependencies.add(dependency.copy())
+                    }
+                })
+            })
+        })
+
+        val apiArtifactNames = linkedMapOf<String, Provider<String>>()
+        val compileOnlyArtifactNames = linkedMapOf<String, Provider<String>>()
 
         val publicationValidation = project.tasks.register(
             PUBLICATION_VALIDATION_TASK_NAME,
@@ -217,11 +239,11 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
         fun configureProjectionReference(dependency: ProjectDependency) {
             val reference = project.findProject(dependency.path) ?: return
             if (!configuredReferencePaths.add(reference.path)) return
-            audit.configure(Action<ValidatePrebuiltProjectionOutputTask> {
-                dependsOn("${reference.path}:$compileJvmProjectionTaskName")
+            audit?.configure(Action<ValidatePrebuiltProjectionOutputTask> {
+                dependsOn("${reference.path}:$STRIP_TASK")
                 crossArtifactClassOwners.add(reference.name)
                 crossArtifactClassDirectories.from(
-                    reference.layout.buildDirectory.dir("classes/kotlin-winrt/projection/compileKotlinJvm"),
+                    reference.layout.buildDirectory.dir(STRIPPED_CLASSES),
                 )
             })
         }
@@ -329,9 +351,11 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
         const val IDENTITY_CONFIGURATION_NAME = "kotlinWinRTLibraryDependencyIdentity"
         const val COMMON_MAIN_COMPILE_ONLY_CONFIGURATION = "commonMainCompileOnly"
         const val COMMON_MAIN_API_CONFIGURATION = "commonMainApi"
+        private const val STRIP_TASK = "stripPrebuiltProjectionBytecode"
+        private const val STRIPPED_CLASSES = "classes/kotlin-winrt/projection-stripped/compileKotlinJvm"
         const val OUTPUT_AUDIT_TASK_NAME = "auditGeneratedWinRTProjectionOutput"
         const val PUBLICATION_VALIDATION_TASK_NAME = "validatePrebuiltProjectionPublication"
-        val NATIVE_OVERLAY_PROJECTION_MODULES = setOf("windows-sdk", "windows-app-sdk")
+        val NATIVE_OVERLAY_PROJECTION_MODULES = setOf("windows-sdk", "windows-app-sdk-interactive-experiences")
         const val PREBUILT_MAX_TOTAL_CLASS_BYTES = 150_000_000L
         const val PREBUILT_MAX_CLASS_FILE_BYTES = 1_200_000L
         const val JVM_CALL_SITE_VERIFICATION_TASK_NAME = "verifyJvmProjectionCallSiteLowering"

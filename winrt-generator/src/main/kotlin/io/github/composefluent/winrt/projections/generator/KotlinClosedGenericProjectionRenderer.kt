@@ -8,32 +8,20 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.asClassName
-import io.github.composefluent.winrt.metadata.WinRTGenericTypeInstantiationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.runtime.ComObjectReference
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
 import java.security.MessageDigest
 
 private const val CLOSED_GENERIC_SUPPORT_PACKAGE = "io.github.composefluent.winrt.projections.support"
 
+private fun KotlinProjectionAbiTypeBinding.requiresClosedGenericHelper(): Boolean =
+    (kind == KotlinProjectionAbiValueKind.ProjectedInterface || kind == KotlinProjectionAbiValueKind.MappedKeyValuePair) &&
+        typeArguments.isNotEmpty() && !containsOpenGenericShape()
+
 internal fun KotlinProjectionAbiTypeBinding.closedGenericProjectionHelperClassName(
     supportOwnerIdentity: String?,
 ): ClassName? {
-    if (
-        kind != KotlinProjectionAbiValueKind.ProjectedInterface &&
-        kind != KotlinProjectionAbiValueKind.MappedKeyValuePair
-    ) {
-        return null
-    }
-    if (typeArguments.isEmpty() || containsOpenGenericShape()) {
-        return null
-    }
+    if (!requiresClosedGenericHelper()) return null
     val rawName = resolvedTypeName
         .removeSuffix("?")
         .substringBefore('<')
@@ -75,171 +63,80 @@ private fun KotlinProjectionAbiTypeBinding.closedGenericProjectionIdentity(): St
 internal fun KotlinProjectionAbiTypeBinding.hasClosedGenericProjectionHelper(
     plansByType: Map<String, KotlinTypeProjectionPlan>,
 ): Boolean {
-    if (closedGenericProjectionHelperClassName(supportOwnerIdentity = null) == null) return false
+    if (!requiresClosedGenericHelper()) return false
     val rawName = resolvedTypeName.removeSuffix("?").substringBefore('<')
     val plan = plansByType[rawName] ?: return false
     return plan.type.kind == WinRTTypeKind.Interface && plan.type.genericParameterCount == typeArguments.size
 }
 
-internal fun renderClosedGenericProjectionHelpers(
-    planner: KotlinProjectionPlanner,
-    model: WinRTMetadataModel,
-    plans: List<KotlinTypeProjectionPlan>,
-    instantiations: List<WinRTGenericTypeInstantiationDescriptor>,
-    modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-    supportOwnerIdentity: String?,
-): List<KotlinProjectionFile> {
-    val helperTypes = collectClosedGenericProjectionHelperTypes(
-        planner = planner,
-        model = model,
-        plans = plans,
-        instantiations = instantiations,
-        modulePlatformAbiCalls = modulePlatformAbiCalls,
-        supportOwnerIdentity = supportOwnerIdentity,
-    )
-    if (helperTypes.isEmpty()) return emptyList()
-
-    val filePrefix = buildString {
-        append("WinRTClosedGenericProjectionHelper")
-        winRTSupportOwnerIdentifierSuffix(supportOwnerIdentity)?.let { suffix -> append('_').append(suffix) }
-    }
-    return helperTypes.chunked(96).mapIndexed { index, chunk ->
-        val fileName = "${filePrefix}_${index.toString().padStart(3, '0')}"
-        val fileSpec = FileSpec.builder(CLOSED_GENERIC_SUPPORT_PACKAGE, fileName)
-            .addGeneratedProjectionSuppressions()
-            .addGeneratedProjectionAtomicOptIn()
-            .addFileComment("Metadata-composed closed generic projection helpers.")
-            .apply { chunk.forEach(::addType) }
-            .build()
-        KotlinProjectionFile(
-            relativePath = "io/github/composefluent/winrt/projections/support/$fileName.kt",
-            packageName = CLOSED_GENERIC_SUPPORT_PACKAGE,
-            contents = fileSpec.toString(),
-            kotlinPoetFile = fileSpec,
-        )
-    }
-}
-
-internal fun collectClosedGenericProjectionHelpers(
-    planner: KotlinProjectionPlanner,
-    model: WinRTMetadataModel,
-    plans: List<KotlinTypeProjectionPlan>,
-    instantiations: List<WinRTGenericTypeInstantiationDescriptor>,
-    modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-    supportOwnerIdentity: String?,
+/** One closed-interface inventory per declaration set. Only the call recorder changes between passes. */
+internal class KotlinClosedGenericProjections(
+    private val inputs: KotlinProjectionInputs,
+    private val plans: List<KotlinTypeProjectionPlan>,
+    private val supportOwnerIdentity: String?,
+    private val planner: KotlinProjectionPlanner? = null,
 ) {
-    val (renderer, inputs) = closedGenericProjectionHelperInputs(
-        planner = planner,
-        model = model,
-        plans = plans,
-        instantiations = instantiations,
-        modulePlatformAbiCalls = modulePlatformAbiCalls,
-        supportOwnerIdentity = supportOwnerIdentity,
-    )
-    inputs.forEach { input ->
-        renderer.collectClosedGenericProjectionHelperCallSites(
-            plan = input.plan,
-            binding = input.binding,
-            genericArguments = input.genericArguments,
-        )
-    }
-}
-
-private data class ClosedGenericProjectionHelperInput(
-    val plan: KotlinTypeProjectionPlan,
-    val binding: KotlinProjectionAbiTypeBinding,
-    val genericArguments: List<io.github.composefluent.winrt.metadata.WinRTTypeRef>,
-)
-
-private fun closedGenericProjectionHelperInputs(
-    planner: KotlinProjectionPlanner,
-    model: WinRTMetadataModel,
-    plans: List<KotlinTypeProjectionPlan>,
-    instantiations: List<WinRTGenericTypeInstantiationDescriptor>,
-    modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-    supportOwnerIdentity: String?,
-): Pair<KotlinProjectionRenderer, List<ClosedGenericProjectionHelperInput>> {
-    val plansByType = plans.associateBy { plan -> plan.type.qualifiedName }
-    val typesByQualifiedName = model.namespaces
-        .flatMap { namespace -> namespace.types }
-        .associateBy(WinRTTypeDefinition::qualifiedName)
-    val projectedSlotLiterals = plans
-        .asSequence()
-        .filter { plan -> plan.type.kind == WinRTTypeKind.Interface }
-        .flatMap { plan ->
-            plan.abiSlotBindings.asSequence().map { binding ->
-                KotlinProjectionSlotLiteralKey(plan.type.qualifiedName, binding.constantName) to binding.slot
-            }
-        }
-        .toMap()
-    val renderer = KotlinProjectionRenderer(
-        useInterfaceProjectionArtifacts = true,
-        suppressProjectedMemberSlotConstants = true,
-        projectedSlotLiterals = projectedSlotLiterals,
-        modulePlatformAbiCalls = modulePlatformAbiCalls,
-        supportOwnerIdentity = supportOwnerIdentity,
-    )
-    renderer.projectionTypesByQualifiedName = typesByQualifiedName
-    val inputs = instantiations
-        .asSequence()
-        .mapNotNull { instantiation ->
-            val definition = instantiation.definitionType
-                ?.takeIf { type -> type.kind == WinRTTypeKind.Interface }
+    private val types = inputs.model.typesByQualifiedName
+    private val slots by lazy(LazyThreadSafetyMode.NONE) { projectedSlotLiteralMap(plans) }
+    private val entries by lazy(LazyThreadSafetyMode.NONE) {
+        val abiTypes = planner?.abiTypesFor(types) ?: KotlinProjectionAbiTypes(types, false, inputs.helpers)
+        val plansByType = plans.associateBy { it.type.qualifiedName }
+        inputs.instantiations.asSequence().mapNotNull { instantiation ->
+            val definition = instantiation.definitionType?.takeIf { it.kind == WinRTTypeKind.Interface }
                 ?: return@mapNotNull null
             val plan = plansByType[definition.qualifiedName] ?: return@mapNotNull null
-            val binding = planner.classifyAbiTypeBinding(
-                typeName = instantiation.type.typeName,
-                currentNamespace = definition.namespace,
-                typesByQualifiedName = typesByQualifiedName,
-            )
-            if (binding.closedGenericProjectionHelperClassName(supportOwnerIdentity) == null) {
-                return@mapNotNull null
-            }
-            ClosedGenericProjectionHelperInput(
-                plan = plan,
-                binding = binding,
-                genericArguments = instantiation.genericArguments,
-            )
-        }
-        .distinctBy { input -> input.binding.closedGenericProjectionHelperClassName(supportOwnerIdentity)?.canonicalName }
-        .sortedBy { input -> input.binding.closedGenericProjectionHelperClassName(supportOwnerIdentity)?.canonicalName }
-        .toList()
-    return renderer to inputs
-}
+            val binding = abiTypes.classify(instantiation.type.typeName, definition.namespace)
+            val helper = binding.closedGenericProjectionHelperClassName(supportOwnerIdentity) ?: return@mapNotNull null
+            ClosedGenericProjection(plan, binding, instantiation.genericArguments, helper)
+        }.distinctBy { it.helperClass }.sortedBy { it.helperClass.simpleName }.toList()
+    }
 
-private fun collectClosedGenericProjectionHelperTypes(
-    planner: KotlinProjectionPlanner,
-    model: WinRTMetadataModel,
-    plans: List<KotlinTypeProjectionPlan>,
-    instantiations: List<WinRTGenericTypeInstantiationDescriptor>,
-    modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-    supportOwnerIdentity: String?,
-): List<TypeSpec> {
-    val (renderer, inputs) = closedGenericProjectionHelperInputs(
-        planner = planner,
-        model = model,
-        plans = plans,
-        instantiations = instantiations,
-        modulePlatformAbiCalls = modulePlatformAbiCalls,
+    private fun renderer(calls: KotlinModulePlatformAbiCallSupport?) = KotlinProjectionRenderer(
+        useInterfaceProjectionArtifacts = true,
+        suppressProjectedMemberSlotConstants = true,
+        projectedSlotLiterals = slots,
+        modulePlatformAbiCalls = calls,
         supportOwnerIdentity = supportOwnerIdentity,
-    )
-    val helperTypes = inputs
-        .map { input ->
-            renderer.renderClosedGenericProjectionHelper(
-                plan = input.plan,
-                binding = input.binding,
-                genericArguments = input.genericArguments,
+    ).also { it.projectionTypesByQualifiedName = types }
+
+    fun collect(calls: KotlinModulePlatformAbiCallSupport) {
+        if (entries.isEmpty()) return
+        val renderer = renderer(calls)
+        for (entry in entries) {
+            if (entry.mappedAdapter != null) continue
+            renderer.collectInterfaceNativeProjectionCallSites(
+                plan = entry.plan,
+                genericArguments = entry.genericArguments,
+                genericTypeArguments = entry.binding.typeArguments,
+                interfaceInstanceName = entry.binding.typeName.removeSuffix("?"),
             )
         }
-        .distinctBy(TypeSpec::name)
-        .sortedBy(TypeSpec::name)
-    return helperTypes
+    }
+
+    fun render(calls: KotlinModulePlatformAbiCallSupport?): List<KotlinProjectionFile> {
+        if (entries.isEmpty()) return emptyList()
+        val renderer = renderer(calls)
+        val filePrefix = buildString {
+            append("WinRTClosedGenericProjectionHelper")
+            winRTSupportOwnerIdentifierSuffix(supportOwnerIdentity)?.let { suffix -> append('_').append(suffix) }
+        }
+        return entries.chunked(96).mapIndexed { index, chunk ->
+            val fileName = "${filePrefix}_${index.toString().padStart(3, '0')}"
+            FileSpec.builder(CLOSED_GENERIC_SUPPORT_PACKAGE, fileName)
+                .addGeneratedProjectionSuppressions(atomic = true)
+                .addFileComment("Metadata-composed closed generic projection helpers.")
+                .apply { chunk.forEach { addType(renderer.renderClosedGenericProjectionHelper(it)) } }
+                .build()
+                .projectionFile()
+        }
+    }
 }
 
-private fun KotlinProjectionRenderer.collectClosedGenericProjectionHelperCallSites(
-    plan: KotlinTypeProjectionPlan,
-    binding: KotlinProjectionAbiTypeBinding,
-    genericArguments: List<io.github.composefluent.winrt.metadata.WinRTTypeRef>,
+private class ClosedGenericProjection(
+    val plan: KotlinTypeProjectionPlan,
+    val binding: KotlinProjectionAbiTypeBinding,
+    val genericArguments: List<WinRTTypeRef>,
+    val helperClass: ClassName,
 ) {
     val mappedAdapter = listOf(binding.resolvedTypeName, binding.typeName)
         .asSequence()
@@ -247,31 +144,17 @@ private fun KotlinProjectionRenderer.collectClosedGenericProjectionHelperCallSit
         .mapNotNull(::mappedTypeByAbiName)
         .mapNotNull(KotlinProjectionMappedType::closedGenericAdapter)
         .firstOrNull()
-    if (mappedAdapter == null) {
-        collectInterfaceNativeProjectionCallSites(
-            plan = plan,
-            genericArguments = genericArguments,
-            genericTypeArguments = binding.typeArguments,
-            interfaceInstanceName = binding.typeName.removeSuffix("?"),
-        )
-    }
 }
 
-private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
-    plan: KotlinTypeProjectionPlan,
-    binding: KotlinProjectionAbiTypeBinding,
-    genericArguments: List<io.github.composefluent.winrt.metadata.WinRTTypeRef>,
-): TypeSpec {
-    val helperClass = requireNotNull(binding.closedGenericProjectionHelperClassName(supportOwnerIdentity))
+private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: ClosedGenericProjection): TypeSpec {
+    val binding = entry.binding
+    val helperClass = entry.helperClass
+    val mappedAdapter = entry.mappedAdapter
     val projectedType = resolveValueTypeName(binding).copy(nullable = false)
     val typeSignature = abiTypeSignature(binding)
         ?: error("Closed generic projection '${binding.typeName}' has no parameterized WinRT signature.")
-    val mappedAdapter = listOf(binding.resolvedTypeName, binding.typeName)
-        .asSequence()
-        .map { typeName -> typeName.removeSuffix("?").substringBefore('<') }
-        .mapNotNull(::mappedTypeByAbiName)
-        .mapNotNull(KotlinProjectionMappedType::closedGenericAdapter)
-        .firstOrNull()
+    val interfaceId = binding.verifiedClosedIid()?.literal()
+        ?: CodeBlock.of("%T.createFromSignature(%L)", PARAMETERIZED_INTERFACE_ID_CLASS_NAME, typeSignature)
     val mappedAdapterArguments = mappedAdapter?.let { adapter ->
         require(binding.typeArguments.size == adapter.typeArgumentCount) {
             "Mapped closed generic '${binding.typeName}' requires ${adapter.typeArgumentCount} type arguments."
@@ -287,10 +170,10 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
         .build()
     val nativeProjection = if (mappedAdapter == null) {
         renderClosedInterfaceNativeProjection(
-            plan = plan,
+            plan = entry.plan,
             projectedType = projectedType,
             interfaceInstanceName = binding.typeName.removeSuffix("?"),
-            genericArguments = genericArguments,
+            genericArguments = entry.genericArguments,
             genericTypeArguments = binding.typeArguments,
             primaryTypeHandleExpression = CodeBlock.of("%T.TYPE_HANDLE", helperClass),
         )
@@ -331,21 +214,20 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
     return TypeSpec.objectBuilder(helperClass.simpleName)
         .addModifiers(KModifier.INTERNAL)
         .addProperty(
-            PropertySpec.builder("TYPE_HANDLE", WinRTTypeHandle::class.asClassName())
+            PropertySpec.builder("TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
                 .addModifiers(KModifier.INTERNAL)
                 .initializer(
-                    "%T(%S, %T.createFromSignature(%L))",
-                    WinRTTypeHandle::class,
+                    "%T(%S, %L)",
+                    WINRT_TYPE_HANDLE_CLASS_NAME,
                     binding.typeName.removeSuffix("?"),
-                    ParameterizedInterfaceId::class,
-                    typeSignature,
+                    interfaceId,
                 )
                 .build(),
         )
         .addFunction(
             FunSpec.builder("wrap")
                 .addModifiers(KModifier.INTERNAL)
-                .addParameter("instance", IUnknownReference::class)
+                .addParameter("instance", IUNKNOWN_REFERENCE_CLASS_NAME)
                 .returns(projectedType)
                 .addCode(
                     if (mappedAdapter == null) {
@@ -396,13 +278,13 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
                 addProperty(
                     PropertySpec.builder(
                         "referenceValueAdapter",
-                        WinRTReferenceValueAdapter::class.asClassName().parameterizedBy(projectedType),
+                        WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME.parameterizedBy(projectedType),
                     )
                         .addModifiers(KModifier.INTERNAL)
                         .initializer(
                             if (mappedAdapter == null) {
                                 CodeBlock.of(
-                                    "%T.generatedInterface(%T::class, %S, %L, TYPE_HANDLE, ::wrap)",
+                                    "%T.generatedInterface(%T::class, %S, %L, TYPE_HANDLE) { wrap(it) }",
                                     WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME,
                                     resolveTypeName(binding.resolvedTypeName.substringBefore('<')),
                                     binding.typeName.removeSuffix("?"), typeSignature,

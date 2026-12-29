@@ -1,12 +1,14 @@
 package io.github.composefluent.winrt.runtime
 
 /** The fixed runtime-owned subset of the shared projection call-site contract. */
+@InternalWinRTApi
 object WinRTProjectionIntrinsic {
     @WinRTProjectionCallSite
     fun getString(reference: ComObjectReference, slot: Int): String = TODO("Lowered while building winrt-runtime")
 
+    @Suppress("NOTHING_TO_INLINE")
     @WinRTProjectionCallSite
-    fun getBoolean(reference: ComObjectReference, slot: Int): Boolean = TODO("Lowered while building winrt-runtime")
+    inline fun getBoolean(reference: ComObjectReference, slot: Int): Boolean = TODO("Lowered while building winrt-runtime")
 
     @WinRTProjectionCallSite(hResult = WinRTCallSiteHResultPolicy.IGNORE)
     fun getNoExceptionBoolean(reference: ComObjectReference, slot: Int): Boolean =
@@ -37,8 +39,9 @@ object WinRTProjectionIntrinsic {
     fun setString(reference: ComObjectReference, slot: Int, value: String): Unit =
         TODO("Lowered while building winrt-runtime")
 
+    @Suppress("NOTHING_TO_INLINE")
     @WinRTProjectionCallSite
-    fun setInt32(reference: ComObjectReference, slot: Int, value: Int): Unit =
+    inline fun setInt32(reference: ComObjectReference, slot: Int, value: Int): Unit =
         TODO("Lowered while building winrt-runtime")
 
     @WinRTProjectionCallSite
@@ -59,5 +62,23 @@ object WinRTProjectionIntrinsic {
         slot: Int,
         @WinRTProjectionParameter(abiType = "kotlin.ULong") value: ULong,
     ): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @Suppress("NOTHING_TO_INLINE")
+    @WinRTProjectionCallSite
+    inline fun invokeVoid(reference: ComObjectReference, slot: Int): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @Suppress("NOTHING_TO_INLINE")
+    @WinRTProjectionCallSite
+    inline fun setBoolean(reference: ComObjectReference, slot: Int, value: Boolean): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTProjectionCallSite
+    fun setFloat(reference: ComObjectReference, slot: Int, value: Float): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTProjectionCallSite
+    fun setDouble(reference: ComObjectReference, slot: Int, value: Double): Unit =
         TODO("Lowered while building winrt-runtime")
 }

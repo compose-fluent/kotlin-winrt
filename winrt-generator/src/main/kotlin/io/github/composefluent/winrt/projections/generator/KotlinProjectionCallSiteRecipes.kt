@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName
@@ -16,34 +17,31 @@ internal fun KotlinProjectionRenderer.buildCallSiteRecipe(
     binding: KotlinProjectionAbiTypeBinding,
     category: WinRTMetadataParameterCategory? = WinRTMetadataParameterCategory.In,
 ): KotlinProjectionCallSiteRecipePlan {
+    // File-local factories capture a per-file IID when there is no shared support
+    // module. Only a complete binding in a fixed module context can share a recipe.
+    val recipes = callSiteRecipes ?: return createCallSiteRecipe(binding, category)
+    return recipes.getOrPut(binding to category) { createCallSiteRecipe(binding, category) }
+}
+
+private fun KotlinProjectionRenderer.createCallSiteRecipe(
+    binding: KotlinProjectionAbiTypeBinding,
+    category: WinRTMetadataParameterCategory?,
+): KotlinProjectionCallSiteRecipePlan {
     require(binding.kind != KotlinProjectionAbiValueKind.GenericParameter) {
         "Closed WinMD call-site shape '${binding.typeName}' still contains a generic parameter."
     }
-    val recipe = buildStorageRecipe(binding).copy(
-        nullable = isNullableProjectedType(binding),
-        typeSignature = callSiteTypeSignature(binding),
-    )
-    val childInputValueAdapters = if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
-        val elementBinding = binding.typeArguments.singleOrNull()
-            ?: error("Closed WinMD array '${binding.typeName}' has no element binding.")
-        val elementRecipe = recipe.children.singleOrNull()
-            ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
-        listOf(buildCallSiteInputValueAdapter(elementBinding, elementRecipe))
-    } else {
-        emptyList()
+    val recipe = buildStorageRecipe(binding)
+    if (category == null || !category.acceptsProjectedInput()) {
+        return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = projectionOutputCodecs(binding, recipe))
     }
-    val outputCodecs = linkedMapOf<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>()
-    collectProjectionOutputCodecs(binding, recipe, outputCodecs)
-    val inputFactory = category?.let {
-        buildCallSiteInputFactory(binding, recipe, childInputValueAdapters.singleOrNull(), it)
-    }
+    // Only the input factory owns copy-back for FillArray. Building a second, unused
+    // output decoder here would also register GetResults calls for async inputs.
+    val inputFactory = buildCallSiteInputFactory(binding, recipe, category)
     return KotlinProjectionCallSiteRecipePlan(
         recipe = recipe,
         inputFactory = inputFactory,
-        inputCodec = category?.let { buildCallSiteInputCodec(binding, recipe, inputFactory != null, it) },
-        inputValueAdapter = buildCallSiteInputValueAdapter(binding, recipe),
-        childInputValueAdapters = childInputValueAdapters,
-        outputCodecs = outputCodecs,
+        inputCodec = if (inputFactory == null) buildCallSiteInputCodec(binding, recipe) else null,
+        outputCodecs = emptyMap(),
     )
 }
 
@@ -51,8 +49,6 @@ internal data class KotlinProjectionCallSiteRecipePlan(
     val recipe: WinRTProjectionCallSiteRecipe,
     val inputFactory: KotlinProjectionCallSiteFactory? = null,
     val inputCodec: KotlinProjectionCallSiteInputCodec? = null,
-    val inputValueAdapter: CodeBlock? = null,
-    val childInputValueAdapters: List<CodeBlock?> = emptyList(),
     val outputCodecs: Map<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>,
 ) {
     init {
@@ -66,14 +62,17 @@ internal data class KotlinProjectionCallSiteOutputCodec(
     val abiTypeName: String,
     val parameterType: TypeName,
     val returnType: TypeName,
-    val body: CodeBlock,
+    private val renderedBody: Lazy<CodeBlock>,
     /** The codec expects an owned COM value and therefore cannot decode a borrowed inbound argument. */
     val consumesOwnedAbi: Boolean,
-    /** Optional decode body for an inbound ABI argument whose reference is borrowed. */
-    val borrowedBody: CodeBlock? = null,
+    val role: WinRTProjectionCallSiteAbiCodecRole = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
     /** Optional ownership-free scalar decode; the Native backend can consume the box in its call. */
     val scalarReferenceBody: CodeBlock? = null,
-)
+) {
+    // Building a plan also checks discarded members. Only a materialized codec
+    // may register its nested GetResults call and metadata with this renderer.
+    val body: CodeBlock by renderedBody
+}
 
 /** Ordinary inline array elements are fully recoverable from the closed IR element declaration. */
 internal fun KotlinProjectionRenderer.isDirectCallSiteArray(
@@ -98,41 +97,46 @@ internal fun KotlinProjectionRenderer.isDirectCallSiteArray(
 private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-    childInputValueAdapter: CodeBlock?,
     category: WinRTMetadataParameterCategory,
 ): KotlinProjectionCallSiteFactory? {
-    if (!category.acceptsProjectedInput()) return null
     if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
         val elementRecipe = recipe.children.singleOrNull()
             ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
+        val fill = category == WinRTMetadataParameterCategory.FillArray
         if (elementRecipe.kind == WinRTProjectionCallSiteRecipeKind.VALUE &&
             elementRecipe.valueTransform == WinRTProjectionCallSiteValueTransform.UNSIGNED &&
             elementRecipe.valueCarrier == WinRTProjectionCallSiteAbiCarrier.INT8
         ) {
             return KotlinProjectionCallSiteFactory(
-                returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
-                body = CodeBlock.of("return %T.fromUInt8Array(__value)\n", WINRT_ABI_ARRAY_CLASS_NAME),
+                returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = !fill),
+                body = if (fill) CodeBlock.of("return %T.allocateInput(__length, 1, 1)\n", WINRT_ABI_ARRAY_CLASS_NAME)
+                    else CodeBlock.of("return %T.fromUInt8Array(__value)\n", WINRT_ABI_ARRAY_CLASS_NAME),
                 carrierProperties = listOf("length", "data"),
-                copyFromAbiBody = if (category == WinRTMetadataParameterCategory.FillArray)
-                    CodeBlock.of("__abi?.copyUInt8To(__value)\n") else null,
+                copyFromAbiBody = if (fill) CodeBlock.of("__abi.copyUInt8To(__value)\n") else null,
             )
         }
-        val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, childInputValueAdapter)
+        val element = requireNotNull(binding.typeArguments.singleOrNull()) {
+            "Closed WinMD array '${binding.typeName}' has no element binding."
+        }
+        val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, element)
         return KotlinProjectionCallSiteFactory(
-            returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
-            body = CodeBlock.of(
+            returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = !fill),
+            body = if (fill) CodeBlock.of(
+                "@OptIn(%T::class)\nval __array = %L.createFillArray(__length)\nreturn __array\n",
+                ClassName(MARSHALER_CLASS_NAME.packageName, "InternalWinRTApi"),
+                elementMarshaler,
+            ) else CodeBlock.of(
                 "val __elementMarshaler = %L\nreturn __elementMarshaler.createMarshalerArray(__value)\n",
                 elementMarshaler,
             ),
             carrierProperties = listOf("length", "data"),
-            copyFromAbiBody = if (category == WinRTMetadataParameterCategory.FillArray) {
+            copyFromAbiBody = if (fill) {
                 CodeBlock.of(
                     "val __elementMarshaler = %L\n" +
-                        "__elementMarshaler.fromAbiArray(__value.size, __abi?.data ?: %T.nullPointer)" +
+                        "__elementMarshaler.fromAbiArray(__value.size, __abi.data)" +
                         "?.forEachIndexed { __index, __element -> " +
                         "(__value as Array<Any?>)[__index] = __element }\n",
                     elementMarshaler,
-                    PLATFORM_ABI_CLASS_NAME,
                 )
             } else {
                 null
@@ -145,11 +149,10 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
         return KotlinProjectionCallSiteFactory(
             returnType = COM_OBJECT_REFERENCE_CLASS_NAME.copy(nullable = nullable),
             body = CodeBlock.of(
-                "return %T.%L(__value, %T(%S))\n",
+                "return %T.%L(__value, %L.interfaceId)\n",
                 WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
                 if (nullable) "createObjectReferenceOrNull" else customAbi.createReferenceFunctionName,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
+                customObjectType(customAbi),
             ),
             carrierProperties = listOf("pointer"),
         )
@@ -268,11 +271,7 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
 private fun KotlinProjectionRenderer.buildCallSiteInputCodec(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-    hasInputFactory: Boolean,
-    category: WinRTMetadataParameterCategory,
 ): KotlinProjectionCallSiteInputCodec? {
-    if (!category.acceptsProjectedInput()) return null
-    if (hasInputFactory) return null
     if (isDirectMetadataProjection(binding, recipe)) return null
     if (recipe.kind != WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
     val child = recipe.children.singleOrNull() ?: return null
@@ -313,9 +312,9 @@ private fun KotlinProjectionRenderer.buildCallSiteInputCodec(
 private fun WinRTMetadataParameterCategory.acceptsProjectedInput(): Boolean =
     this != WinRTMetadataParameterCategory.Out && this != WinRTMetadataParameterCategory.ReceiveArray
 
-private fun arrayElementMarshalerFromRecipe(
+private fun KotlinProjectionRenderer.arrayElementMarshalerFromRecipe(
     recipe: WinRTProjectionCallSiteRecipe,
-    inputValueAdapter: CodeBlock?,
+    element: KotlinProjectionAbiTypeBinding,
 ): CodeBlock = when (recipe.kind) {
     WinRTProjectionCallSiteRecipeKind.VALUE -> {
         val functionName = when (recipe.valueTransform) {
@@ -347,7 +346,7 @@ private fun arrayElementMarshalerFromRecipe(
     WinRTProjectionCallSiteRecipeKind.STRUCT,
     WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
     WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
-        val adapter = inputValueAdapter
+        val adapter = collectionReferenceAdapterCode(element, hoistMetadata = true)
             ?: error("Closed array element recipe '${recipe.typeSignature}' has no static value adapter.")
         CodeBlock.of("%T.referenceValueAdapter(%L)", MARSHALER_CLASS_NAME, adapter)
     }
@@ -355,49 +354,25 @@ private fun arrayElementMarshalerFromRecipe(
         error("WinRT ABI arrays cannot contain nested array carriers: '${recipe.typeSignature}'.")
 }
 
-private fun KotlinProjectionRenderer.buildCallSiteInputValueAdapter(
+private fun KotlinProjectionRenderer.projectionOutputCodecs(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-): CodeBlock? = when (recipe.kind) {
+): Map<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec> = when (recipe.kind) {
+    WinRTProjectionCallSiteRecipeKind.PROJECTION ->
+        if (isDirectMetadataProjection(binding, recipe)) emptyMap()
+        else mapOf(recipe to buildProjectionOutputCodec(binding, recipe))
+    WinRTProjectionCallSiteRecipeKind.ARRAY ->
+        projectionOutputCodecs(binding.typeArguments.single(), recipe.children.single())
+    WinRTProjectionCallSiteRecipeKind.STRUCT -> buildMap {
+        binding.structFieldBindings.zip(recipe.fields).forEach { (field, plan) ->
+            putAll(projectionOutputCodecs(field, plan.recipe))
+        }
+    }
     WinRTProjectionCallSiteRecipeKind.ENUM,
-    WinRTProjectionCallSiteRecipeKind.STRUCT,
-    WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
-    WinRTProjectionCallSiteRecipeKind.PROJECTION -> collectionReferenceAdapterCode(binding, hoistMetadata = true)
     WinRTProjectionCallSiteRecipeKind.VALUE,
     WinRTProjectionCallSiteRecipeKind.HSTRING,
     WinRTProjectionCallSiteRecipeKind.GUID,
-    WinRTProjectionCallSiteRecipeKind.ARRAY -> null
-}
-
-private fun KotlinProjectionRenderer.collectProjectionOutputCodecs(
-    binding: KotlinProjectionAbiTypeBinding,
-    recipe: WinRTProjectionCallSiteRecipe,
-    output: MutableMap<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>,
-) {
-    when (recipe.kind) {
-        WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
-            if (!isDirectMetadataProjection(binding, recipe)) {
-                output[recipe] = buildProjectionOutputCodec(binding, recipe)
-            }
-        }
-        WinRTProjectionCallSiteRecipeKind.ARRAY -> {
-            collectProjectionOutputCodecs(
-                binding = binding.typeArguments.single(),
-                recipe = recipe.children.single(),
-                output = output,
-            )
-        }
-        WinRTProjectionCallSiteRecipeKind.STRUCT -> {
-            binding.structFieldBindings.zip(recipe.fields).forEach { (fieldBinding, field) ->
-                collectProjectionOutputCodecs(fieldBinding, field.recipe, output)
-            }
-        }
-        WinRTProjectionCallSiteRecipeKind.ENUM,
-        WinRTProjectionCallSiteRecipeKind.VALUE,
-        WinRTProjectionCallSiteRecipeKind.HSTRING,
-        WinRTProjectionCallSiteRecipeKind.GUID,
-        WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> Unit
-    }
+    WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> emptyMap()
 }
 
 /** Plain projections use their own typed Metadata.wrap entry point in the IR plugin. */
@@ -426,7 +401,6 @@ internal fun KotlinProjectionRenderer.isDirectMetadataProjection(
 private fun KotlinProjectionRenderer.buildStorageRecipe(
     binding: KotlinProjectionAbiTypeBinding,
 ): WinRTProjectionCallSiteRecipe {
-    val typeSignature = callSiteTypeSignature(binding)
     customObjectAbi(binding)?.let { customAbi ->
         val child = comReferenceRecipe(
             binding = binding,
@@ -464,7 +438,7 @@ private fun KotlinProjectionRenderer.buildStorageRecipe(
             abiCarriers = listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS),
             valueCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
             nullable = isNullableProjectedType(binding),
-            typeSignature = typeSignature,
+            typeSignature = callSiteTypeSignature(binding),
         )
         KotlinProjectionAbiValueKind.Boolean -> valueRecipe(
             binding,
@@ -525,7 +499,7 @@ private fun KotlinProjectionRenderer.buildStorageRecipe(
             nullable = isNullableProjectedType(binding),
             sizeBytes = 16,
             alignmentBytes = binding.abiAlignment?.takeIf { it > 0 } ?: 4,
-            typeSignature = typeSignature,
+            typeSignature = callSiteTypeSignature(binding),
         )
         KotlinProjectionAbiValueKind.Enum -> enumRecipe(binding)
         KotlinProjectionAbiValueKind.Struct -> structRecipe(binding)
@@ -777,27 +751,6 @@ private fun mappedCallSiteAdapter(
 ): KotlinProjectionMappedCallSiteAdapter? =
     mappedCallSiteType(binding)?.callSiteAdapter
 
-private fun KotlinProjectionRenderer.runtimeProjectionRecipe(
-    binding: KotlinProjectionAbiTypeBinding,
-    owner: ClassName,
-    fromAbi: String,
-    toAbi: String = "",
-    createMarshaler: String = "",
-    referenceAccess: WinRTProjectionCallSiteReferenceAccess =
-        WinRTProjectionCallSiteReferenceAccess.PROJECTED_OBJECT,
-): WinRTProjectionCallSiteRecipe =
-    projectionRecipe(
-        binding = binding,
-        child = comReferenceRecipe(binding, referenceAccess),
-        callables = WinRTProjectionCallSiteCallables(
-            ownerFqName = owner.canonicalName,
-            toAbi = toAbi,
-            fromAbi = fromAbi,
-            createMarshaler = createMarshaler,
-            carrierProperty = if (createMarshaler.isEmpty()) "" else "abi",
-        ),
-    )
-
 private fun KotlinProjectionRenderer.projectionRecipe(
     binding: KotlinProjectionAbiTypeBinding,
     child: WinRTProjectionCallSiteRecipe,
@@ -826,31 +779,87 @@ internal fun KotlinProjectionRenderer.buildProjectionOutputCodec(
         abiTypeName = binding.callSiteAbiMetadataName(returnType),
         parameterType = RAW_ADDRESS_CLASS_NAME,
         returnType = returnType,
-        body = renderProjectionOutputCodecBody(binding, recipe, returnType, owned = true),
+        renderedBody = lazy(LazyThreadSafetyMode.NONE) {
+            renderProjectionOutputCodecBody(binding, recipe, returnType, owned = true)
+        },
         consumesOwnedAbi = consumesOwnedAbi,
         scalarReferenceBody = referenceScalarValueReadCode(binding, CodeBlock.of("__bits"))?.let {
             CodeBlock.of("return %L\n", it)
         },
-        borrowedBody = if (projectionOutputCodecSupportsBorrowedAbi(binding)) {
-            renderProjectionOutputCodecBody(binding, recipe, returnType, owned = false)
-        } else {
-            null
-        },
     )
 }
 
-private fun KotlinProjectionRenderer.projectionOutputCodecSupportsBorrowedAbi(
+/** Event parameters borrow their references. Select only adapters with an explicit borrowed reader. */
+internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
     binding: KotlinProjectionAbiTypeBinding,
-): Boolean {
-    val adapter = mappedCallSiteAdapter(binding) ?: return false
-    // Mapped collection/reference helpers consume their pointer even when their names match. The
-    // object and property-value adapters are the explicit borrowed counterparts of their owned
-    // output functions, so only adapters with a distinct output symbol opt into this contract.
-    return !adapter.usesClosedGenericHelper &&
-        !adapter.outputUsesAsyncExpression &&
-        !adapter.outputConsumesAbi &&
-        adapter.outputFromAbiFunctionName != adapter.fromAbiFunctionName
+): KotlinProjectionCallSiteRecipePlan? {
+    val recipe = buildStorageRecipe(binding)
+    if (recipe.abiCarriers.size != 1) return null
+    when (recipe.kind) {
+        WinRTProjectionCallSiteRecipeKind.VALUE, WinRTProjectionCallSiteRecipeKind.ENUM ->
+            return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = emptyMap())
+        WinRTProjectionCallSiteRecipeKind.PROJECTION -> if (isDirectMetadataProjection(binding, recipe)) {
+            return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = emptyMap())
+        }
+        else -> return null
+    }
+    val adapter = mappedCallSiteAdapter(binding)
+    val type = resolveValueTypeName(binding)
+    val body = when {
+        customObjectAbi(binding) != null -> renderProjectionOutputCodecBody(binding, recipe, type, owned = false)
+        adapter == null -> return null
+        isSupportedCollectionReturn(binding) -> {
+            val read = collectionProjectionCall(binding, "fromBorrowedAbi", CodeBlock.of("__abi"), hoistMetadata = true)
+                ?: return null
+            renderProjectionExpressionResult(binding, read)
+        }
+        adapter.outputUsesAsyncExpression ||
+            (!adapter.usesClosedGenericHelper && !adapter.outputConsumesAbi &&
+                adapter.outputFromAbiFunctionName != adapter.fromAbiFunctionName) ->
+            renderMappedProjectionOutputCodec(binding, recipe, type, adapter, owned = false)
+        else -> return null
+    }
+    val codec = KotlinProjectionCallSiteOutputCodec(
+        abiTypeName = binding.callSiteAbiMetadataName(type),
+        parameterType = RAW_ADDRESS_CLASS_NAME,
+        returnType = type,
+        renderedBody = lazyOf(body),
+        consumesOwnedAbi = false,
+        role = WinRTProjectionCallSiteAbiCodecRole.FROM_BORROWED_ABI,
+    )
+    return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = mapOf(recipe to codec))
 }
+
+// An ABI handle identifies a mapped Kotlin object independently of the direction
+// of the call. Call-site planning keeps only the metadata that reaches a codec.
+internal fun KotlinProjectionRenderer.customObjectType(abi: KotlinProjectionCustomObjectAbi): CodeBlock =
+    hoistModuleMetadata(
+        "mapped-object|${abi.typeHandleName}|${abi.interfaceId}",
+        WINRT_TYPE_HANDLE_CLASS_NAME,
+        CodeBlock.of(
+            "%T(%S, %T(%S))", WINRT_TYPE_HANDLE_CLASS_NAME, abi.typeHandleName, GUID_CLASS_NAME, abi.interfaceId.toString(),
+        ),
+    )
+
+internal fun KotlinProjectionRenderer.customObjectRead(
+    abi: KotlinProjectionCustomObjectAbi,
+    pointer: CodeBlock,
+    projectedType: TypeName,
+    owned: Boolean,
+): CodeBlock = CodeBlock.of(
+    "%T.%L(%L, %L, %T::class)",
+    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
+    if (owned) "objectFromOwnedAbi" else abi.fromAbiFunctionName,
+    pointer,
+    customObjectType(abi),
+    projectedType.copy(nullable = false),
+)
+
+internal fun KotlinProjectionRenderer.detachCustomObject(abi: KotlinProjectionCustomObjectAbi, value: CodeBlock): CodeBlock =
+    CodeBlock.of(
+        "%T.detachCCWForObject(%L, %L.interfaceId)",
+        COM_WRAPPERS_SUPPORT_CLASS_NAME, value, retainProjectionMetadata(customObjectType(abi)),
+    )
 
 private fun KotlinProjectionRenderer.projectionOutputCodecConsumesOwnedAbi(
     binding: KotlinProjectionAbiTypeBinding,
@@ -875,20 +884,10 @@ private fun KotlinProjectionRenderer.renderProjectionOutputCodecBody(
     owned: Boolean,
 ): CodeBlock {
     customObjectAbi(binding)?.let { customAbi ->
-        val projectedClass = returnType.copy(nullable = false)
+        val read = customObjectRead(customAbi, CodeBlock.of("__abi"), returnType, owned)
         return CodeBlock.builder()
             .add("%L", projectionNullGuard(binding))
-            .add(
-                "return %T.%L(__abi, %T(%S, %T(%S)), %T::class) ?: error(%S)\n",
-                WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                customAbi.fromAbiFunctionName,
-                WINRT_TYPE_HANDLE_CLASS_NAME,
-                customAbi.typeHandleName,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
-                projectedClass,
-                "WINRT_E_NULL_ABI_PROJECTED_RETURN",
-            )
+            .add("return %L ?: error(%S)\n", read, "WINRT_E_NULL_ABI_PROJECTED_RETURN")
             .build()
     }
     mappedCallSiteAdapter(binding)?.let { adapter ->
@@ -1021,7 +1020,7 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
     owned: Boolean,
 ): CodeBlock {
     if (adapter.outputUsesAsyncExpression) {
-        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), hoistMetadata = true, ownsAbi = owned)
+        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), ownsAbi = owned)
             ?: error("Closed async projection '${binding.typeName}' has no direct ABI expression.")
         return CodeBlock.builder()
             .add("%L", projectionNullGuard(binding))
@@ -1237,18 +1236,22 @@ private fun WinRTIntegralType.callSiteValueTransform(): WinRTProjectionCallSiteV
     }
 
 private fun KotlinProjectionRenderer.callSiteTypeSignature(binding: KotlinProjectionAbiTypeBinding): String =
-    binding.canonicalCallSiteTypeSignature(resolveValueTypeName(binding).toString())
+    binding.fixedTypeSignature() ?: binding.detailedTypeSignature(resolveValueTypeName(binding).toString())
 
 private fun KotlinProjectionRenderer.isNullableProjectedType(binding: KotlinProjectionAbiTypeBinding): Boolean =
     resolveValueTypeName(binding).isNullable
 
-internal fun KotlinProjectionAbiTypeBinding.canonicalCallSiteTypeSignature(
-    projectedTypeName: String = typeName.removeSuffix("?") + if (isNullableAbiTypeName) "?" else "",
-): String {
-    if (hasKnownInspectableOutputInterface()) {
-        return "InspectableReference(${closedCallSiteAbiTypeName()}|default-interface)"
-    }
-    if (kind in CANONICAL_RECIPE_SIGNATURE_KINDS) return kind.name
+internal fun KotlinProjectionAbiTypeBinding.canonicalCallSiteTypeSignature(): String =
+    fixedTypeSignature() ?: detailedTypeSignature(typeName.removeSuffix("?") + if (isNullableAbiTypeName) "?" else "")
+
+// Resolve KotlinPoet names only for shapes whose canonical identity actually uses them.
+private fun KotlinProjectionAbiTypeBinding.fixedTypeSignature(): String? = when {
+    hasKnownInspectableOutputInterface() -> "InspectableReference(${closedCallSiteAbiTypeName()}|default-interface)"
+    kind in CANONICAL_RECIPE_SIGNATURE_KINDS -> kind.name
+    else -> null
+}
+
+private fun KotlinProjectionAbiTypeBinding.detailedTypeSignature(projectedTypeName: String): String {
     return buildString {
         append(kind.name)
         append('(')

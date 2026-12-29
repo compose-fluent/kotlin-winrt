@@ -12,12 +12,7 @@ object KotlinWinRTAuthoringMetadataModel {
     fun mergeAuthoredRuntimeClasses(
         model: WinRTMetadataModel,
         candidates: List<KotlinWinRTAuthoredTypeCandidate>,
-    ): WinRTMetadataModel {
-        val authoredTypes = candidates
-            .filter { candidate -> candidate.sourceTypeName.isNotBlank() && candidate.winRTInterfaceNames.isNotEmpty() }
-            .map(::runtimeClassDescriptor)
-        return WinRTAuthoringMetadata.mergeAuthoredRuntimeClasses(model, authoredTypes)
-    }
+    ): WinRTMetadataModel = WinRTAuthoringMetadata.mergeAuthoredRuntimeClasses(model, runtimeClassDescriptors(candidates))
 
     fun writeDescriptor(
         candidates: List<KotlinWinRTAuthoredTypeCandidate>,

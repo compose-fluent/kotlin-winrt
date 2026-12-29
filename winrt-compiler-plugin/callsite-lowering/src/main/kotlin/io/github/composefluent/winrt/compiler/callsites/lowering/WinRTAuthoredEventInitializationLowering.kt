@@ -8,7 +8,6 @@ import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
@@ -29,21 +28,47 @@ import org.jetbrains.kotlin.name.Name
 /** C++/WinRT's empty event has no allocated handler graph. Prove that same empty state here. */
 internal fun lowerWinRTAuthoredEventInitialization(module: IrModuleFragment, context: IrPluginContext) {
     val candidates = mutableListOf<Pair<IrClass, List<IrProperty>>>()
-    module.acceptChildrenVoid(object : IrVisitorVoid() {
-        override fun visitElement(element: IrElement) = element.acceptChildrenVoid(this)
-        override fun visitClass(declaration: IrClass) {
-            deferredEventFields(declaration)?.let { candidates += declaration to it }
-            super.visitClass(declaration)
+    // deferredEventFields requires an IrFile parent, so local and nested classes
+    // cannot match. Keep the full read rewrite below when a candidate exists.
+    for (file in module.files) {
+        for (owner in file.declarations.filterIsInstance<IrClass>()) {
+            deferredEventFields(owner)?.let { candidates += owner to it }
         }
-    })
+    }
     if (candidates.isEmpty()) return
-    // Absence of this platform capability preserves the original JVM layout.
+    // Older runtimes without the initialization helper keep eager fields.
     val lock = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
         Name.identifier("withWinRTAuthoredEventInitialization"))).singleOrNull() ?: return
     val volatile = context.referenceConstructors(ClassId.topLevel(FqName("kotlin.concurrent.Volatile")))
         .singleOrNull() ?: return
+    val adapter = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
+        Name.identifier("winRTAuthoredTableEvent"))).singleOrNull()
+    val forwarded = mutableMapOf<IrSimpleFunctionSymbol, IrField>()
     val replaced = mutableMapOf<IrField, IrSimpleFunction>()
     for ((owner, properties) in candidates) {
+        // Resolve forwarding before changing the table fields and their getters.
+        if (adapter != null) for (property in properties) {
+            val field = property.backingField ?: continue
+            val initial = field.initializer ?: continue
+            val call = initial.expression as? IrConstructorCall ?: continue
+            val add = forwardingTable(call.arguments[0], "addEventHandler", field) ?: continue
+            val remove = forwardingTable(call.arguments[1], "removeEventHandler", field) ?: continue
+            // Older adapters maintain a separate registration list. Bypassing
+            // those would hide direct additions from later handler removals.
+            val table = checkNotNull(add.table.field)
+            if (table.type.classOrNull?.owner?.functions?.any {
+                    it.name.asString() == "removeEventHandlerByHandler"
+                } == true) {
+                forwarded[checkNotNull(property.getter).symbol] = table
+            }
+            val receiver = add.capturedOwner ?: remove.capturedOwner
+            val builder = DeclarationIrBuilder(context, field.symbol, call.startOffset, call.endOffset)
+            initial.expression = builder.irCall(adapter, call.type).apply {
+                typeArguments[0] = call.typeArguments[0]
+                arguments[0] = add.table.expression
+                arguments[1] = receiver ?: builder.irNull()
+            }
+        }
         for (property in properties) {
             val field = checkNotNull(property.backingField)
             val getter = checkNotNull(property.getter)
@@ -82,6 +107,42 @@ internal fun lowerWinRTAuthoredEventInitialization(module: IrModuleFragment, con
         }
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
+            val event = call.arguments.firstOrNull() as? IrCall
+            val table = event?.let { forwarded[it.symbol] }
+            if (table != null && call.arguments.size == 2 &&
+                call.symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() == EVENT_CLASS) {
+                val owner = event.arguments.singleOrNull() as? IrGetValue ?: return call
+                val receiver = owner.symbol.owner as? IrValueParameter ?: return call
+                if (receiver.kind != IrParameterKind.DispatchReceiver || receiver.type.classOrNull?.owner != table.parent)
+                    return call
+                val method = when (call.symbol.owner.name.asString()) {
+                    "add" -> "addEventHandler"
+                    "remove" -> if (call.symbol.owner.parameters[1].type.classFqName?.asString() ==
+                        "windows.foundation.EventRegistrationToken") "removeEventHandler" else return call
+                    else -> return call
+                }
+                val target = table.type.classOrNull?.owner?.functions?.singleOrNull { it.isTableMethod(method) }
+                    ?: return call
+                val getter = replaced.getValue(table)
+                val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                val builder = DeclarationIrBuilder(context, scope, call.startOffset, call.endOffset)
+                if (method == "addEventHandler") return builder.irCall(target.symbol, call.type).apply {
+                    arguments[0] = builder.irCall(getter.symbol).apply { arguments[0] = owner }
+                    arguments[1] = call.arguments[1]
+                }
+                return builder.irBlock(resultType = context.irBuiltIns.unitType) {
+                    // The token expression may itself register a handler.
+                    val token = irTemporary(checkNotNull(call.arguments[1]), "token")
+                    val current = irTemporary(irGetField(owner, table), "eventTable")
+                    +irIfThen(context.irBuiltIns.unitType, irNotEquals(irGet(current), irNull()), irBlock {
+                        +irCall(target.symbol, context.irBuiltIns.anyNType).apply {
+                            arguments[0] = irImplicitCast(irGet(current), getter.returnType)
+                            arguments[1] = irGet(token)
+                        }
+                        +irUnit()
+                    })
+                }
+            }
             if (call.symbol.owner.fqNameWhenAvailable?.asString() != "$TABLE_CLASS.forEachHandler" ||
                 call.arguments.size != 2 || !call.arguments[1].isPureInlineAction()) return call
             val receiver = call.arguments[0] as? IrCall ?: return call

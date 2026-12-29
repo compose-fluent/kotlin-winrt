@@ -354,9 +354,13 @@ class ProjectionRegistryTest {
             ),
         )
 
+        // A later mapping can add a boxed name without replacing the enum conversion table.
+        val boxedName = WinRTReferenceTypeNames.boxedReference("Contoso.Priority")
+        WinRTTypeRegistry.registerMetadata(TestProjectedEnum::class, "Contoso.Priority", boxedName = boxedName)
         val registered = WinRTTypeRegistry.findByClass(TestProjectedEnum::class)
             ?: error("Projected enum was not registered.")
         assertEquals("enum(Contoso.Priority;i4)", GuidGenerator.getSignature(TestProjectedEnum::class))
+        assertEquals(boxedName, registered.boxedName)
         assertEquals(entries.toList(), registered.enumEntries?.toList())
         assertEquals(2, registered.enumAbiValue?.invoke(TestProjectedEnum.High))
         assertTrue(registered.isWindowsRuntimeType)
@@ -437,6 +441,9 @@ class ProjectionRegistryTest {
         assertEquals(Any::class, TypeNameSupport.findKClassByNameCached("Object"))
         assertEquals(Any::class, TypeNameSupport.findKClassByNameCached("System.Object"))
         assertEquals(Any::class, TypeNameSupport.findKClassByNameCached("Any"))
+        assertEquals(Char::class, WinRTTypeClassifier.resolve("Char")?.representativeType)
+        assertEquals(Duration::class, WinRTTypeClassifier.resolve("System.TimeSpan")?.representativeType)
+        assertEquals(Duration::class, WinRTTypeClassifier.resolve("Windows.Foundation.TimeSpan")?.representativeType)
         assertTrue(Projections.isTypeWindowsRuntimeType(Char::class))
         assertEquals("i1", GuidGenerator.getSignature(Byte::class))
         assertEquals("u1", GuidGenerator.getSignature(UByte::class))
@@ -473,7 +480,7 @@ class ProjectionRegistryTest {
             WinRTReferenceTypeNames.boxedReference("Windows.UI.Xaml.Interop.TypeName"),
             WinRTValueBoxing.boxedRuntimeClassNameForType(KClass::class),
         )
-        assertEquals(WinRTTypeKind.Metadata.ordinal, TypeProjection.fromManaged(KClass::class).kind)
+        assertEquals(WinRTTypeKind.Metadata, TypeProjection.resolveManagedTypeName(KClass::class).kind)
         assertEquals(
             "Windows.Foundation.IReference`1<Int32>",
             TypeNameSupport.getNameForType(Int::class, setOf(TypeNameGenerationFlag.GenerateBoxedName)),
@@ -591,19 +598,17 @@ class ProjectionRegistryTest {
     @Test
     fun explicit_runtime_metadata_registration_backfills_runtime_type_tables() {
         ComWrappersSupport.clearRegistriesForTests()
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        WinRTTypeRegistry.registerMetadata(
             type = AnnotatedStruct::class,
             projectedTypeName = "Contoso.AnnotatedStruct",
             signature = "struct(Contoso.AnnotatedStruct;i4)",
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        WinRTTypeRegistry.registerMetadata(
             type = AnnotatedDefaultInterface::class,
             projectedTypeName = "Contoso.AnnotatedDefaultInterface",
             iid = Guid("44444444-4444-4444-4444-444444444444"),
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        WinRTTypeRegistry.registerMetadata(
             type = AnnotatedRuntimeClass::class,
             projectedTypeName = "Contoso.AnnotatedRuntimeClass",
             helperType = AnnotatedRuntimeClassHelper::class,
@@ -611,7 +616,6 @@ class ProjectionRegistryTest {
             runtimeClassName = "Contoso.AnnotatedRuntimeClass",
             defaultInterface = AnnotatedDefaultInterface::class,
             isRuntimeClass = true,
-            isWindowsRuntimeType = true,
         )
 
         assertTrue(Projections.isTypeWindowsRuntimeType(AnnotatedStruct::class))

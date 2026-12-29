@@ -1,11 +1,13 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+@InternalWinRTApi
 fun interface WinRTAsyncResultWriter<T> {
     fun writeResult(value: T, resultOut: RawAddress)
 }
@@ -21,8 +23,49 @@ class WinRTAsyncProgressReporter<T> internal constructor(
     private val adapter: WinRTTaskToAsyncInfoAdapter<*>,
     private val progressValueKind: WinRTDelegateValueKind,
 ) {
+    @Volatile private var descriptor: WinRTDelegateDescriptor? = null
+
     fun report(value: T) {
-        adapter.reportProgress(value, progressValueKind)
+        adapter.reportProgress(value, this)
+    }
+
+    internal fun invokeHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
+        // Both signed and unsigned progress use the same 32-bit ABI carrier.
+        // Other progress values still use their projected delegate signature.
+        val word = when {
+            progressValueKind == WinRTDelegateValueKind.INT32 && value is Int -> value
+            progressValueKind == WinRTDelegateValueKind.UINT32 && value is UInt -> value.toInt()
+            else -> return invokeProjectedHandler(pointer, iid, sender, value)
+        }
+        val hr = ComVtableInvoker.invokeArgs(pointer, WinRTDelegateVftblSlots.Invoke, sender, word)
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
+
+    // Every GUID progress handler has the same ABI, independent of the operation's result type.
+    private object GuidProgress {
+        val call = prepareComMethodCall(
+            ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Struct(NativeAbiLayout.GUID)),
+        )
+    }
+
+    private fun invokeProjectedHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
+        if (progressValueKind == WinRTDelegateValueKind.GUID && value is Guid) {
+            // The prepared signature is shared. Each nested Invoke owns its by-value argument.
+            acquireNativeStructScratchFrame(Guid.BYTE_SIZE.toLong(), Long.SIZE_BYTES.toLong(), clear = false).use { frame ->
+                frame.writeGuid(value)
+                val words = longArrayOf(sender.value, frame.pointer.value)
+                val hr = GuidProgress.call.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
+                WinRTPlatformApi.checkSucceededRaw(hr)
+            }
+            return
+        }
+        val current = descriptor
+        val selected = if (current != null && current.interfaceId == iid) current else
+            WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind)).also { descriptor = it }
+        WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { words ->
+            val hr = selected.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
     }
 }
 
@@ -253,6 +296,7 @@ object AsyncInfo {
             defaultInterfaceId = definition.defaultInterfaceId,
             runtimeClassName = definition.runtimeClassName,
             managedValue = adapter,
+            cleanupAction = WinRTTaskToAsyncInfoAdapter.releaseHandlersOnFinalRelease,
             shapeCacheKey = definition,
             initialNativeReference = true,
         )
@@ -269,16 +313,14 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     initialError: Throwable?,
 ) : (WinRTAsyncInfoReference) -> T {
     private val state = atomic(initialStatus.ordinal)
-    private val terminalReached = atomic(if (initialStatus == WinRTAsyncStatus.Started) 0 else 1)
-    private val completedInvoked = atomic(0)
-    private val completedHandlerAssigned = atomic(0)
-    private val closed = atomic(0)
+    // The first arrival publishes either its handler or the fully initialized terminal
+    // status. The second owns the one notification. Close retires the slot permanently.
+    private val completion = atomic<Any?>(if (initialStatus == WinRTAsyncStatus.Started) null else initialStatus)
     internal lateinit var resultWriter: WinRTAsyncResultWriter<T>
     private var resultValue: T? = initialResult
     private var errorValue: Throwable? = initialError
     private var job: Job? = null
-    private var completedHandler: ComObjectReference? = null
-    private var progressHandler: ComObjectReference? = null
+    private val progressHandler = atomic<ComObjectReference?>(null)
     private var host: WinRTInspectableComObject? = null
     // An executing operation has a producer reference through its completion callback,
     // as in C++/WinRT promise_base::final_suspend. An already terminal operation has
@@ -292,7 +334,41 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         if (!producerReference.compareAndSet(null, host)) host.releaseKnownLocalReference()
     }
 
-    private fun selfReference(): ComObjectReference? = host?.let { it.createReference(it.primaryInterfaceId) }
+    // Both notifications share one local +1 for the sender. Capture any failure
+    // before ending the handler lease, then release the sender last.
+    private inline fun invokeReservedHandler(
+        handler: ComObjectReference,
+        lease: RawComObjectReferenceSupport?,
+        crossinline call: (RawComPtr, RawAddress) -> Unit,
+    ) {
+        val owner = host
+        var sender = RawAddress.Null
+        var failure: Throwable? = null
+        try {
+            if (owner != null) {
+                sender = owner.tryAcquirePrimaryReference(this)
+                if (PlatformAbi.isNull(sender)) throw WinRTObjectDisposedException("Managed COM host is already closed.")
+            }
+            call(handler.pointerForCallState(lease), sender)
+        } catch (error: Throwable) {
+            failure = error
+        }
+        finishHandlerCall(handler, lease, if (PlatformAbi.isNull(sender)) null else owner, failure)
+    }
+
+    private fun finishHandlerCall(
+        handler: ComObjectReference,
+        lease: RawComObjectReferenceSupport?,
+        sender: WinRTInspectableComObject?,
+        failure: Throwable?,
+    ) {
+        failure.attemptRelease { handler.endCallWithState(lease) }
+            .attemptRelease {
+                // A local sender follows the same walk barrier as an explicit ComPtr close.
+                if (sender != null) releaseAfterTracking { sender.releaseKnownLocalReference() }
+            }
+            ?.let { throw it }
+    }
 
     private val idValue: UInt = nextId()
 
@@ -302,178 +378,169 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     }
 
     fun status(): WinRTAsyncStatus {
-        ensureNotClosed()
-        return WinRTAsyncStatus.entries[state.value]
+        val current = ensureNotClosed()
+        return if (current == CANCEL_REQUESTED) WinRTAsyncStatus.Canceled else WinRTAsyncStatus.entries[current]
     }
 
     fun errorCode(): HResult {
-        ensureNotClosed()
+        if (ensureNotClosed() != WinRTAsyncStatus.Error.ordinal) return KnownHResults.S_OK
         return errorValue?.let(ExceptionHelpers::hResultFromException) ?: KnownHResults.S_OK
     }
 
     fun cancel() {
-        if (closed.value != 0) {
-            return
-        }
-        if (state.compareAndSet(WinRTAsyncStatus.Started.ordinal, WinRTAsyncStatus.Canceled.ordinal)) {
+        if (state.compareAndSet(WinRTAsyncStatus.Started.ordinal, CANCEL_REQUESTED)) {
             job?.cancel()
         }
     }
 
     fun close() {
-        if (closed.value != 0) {
-            return
-        }
-        if (!isTerminalForClose()) {
+        val current = state.value
+        if (current == CLOSED) return
+        if (current == WinRTAsyncStatus.Started.ordinal || current == CANCEL_REQUESTED) {
             throw WinRTIllegalStateException(
                 "Cannot close a non-terminal WinRT async operation.",
                 KnownHResults.E_ILLEGAL_STATE_CHANGE,
             )
         }
-        if (!closed.compareAndSet(0, 1)) {
-            return
-        }
-        completedHandler?.close()
-        completedHandler = null
-        progressHandler?.close()
-        progressHandler = null
-        job?.cancel()
+        if (!state.compareAndSet(current, CLOSED)) return
+        releaseHandlers().attemptRelease { job?.cancel() }?.let { throw it }
+    }
+
+    private fun releaseUnclosedHandlers() {
+        if (state.value != CLOSED) releaseHandlers()
+    }
+
+    private fun releaseHandlers(): Throwable? {
+        val completed = completion.getAndSet(HandlerClosed) as? ComObjectReference
+        val progress = progressHandler.value?.let { progressHandler.getAndSet(null) }
+        return null.attemptRelease { completed?.close() }.attemptRelease { progress?.close() }
     }
 
     fun setCompletedHandler(handlerPointer: RawAddress, handlerInterfaceId: Guid) {
         ensureNotClosed()
         if (PlatformAbi.isNull(handlerPointer)) {
-            if (completedHandlerAssigned.value != 0) {
-                throw WinRTIllegalStateException(
-                    "Cannot set WinRT async completion handler more than once.",
-                    KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT,
-                )
-            }
+            if (completion.value is ComObjectReference) alreadyAssigned()
             return
         }
 
-        val newHandler = cloneCompletedHandler(handlerPointer, handlerInterfaceId)
-        if (!completedHandlerAssigned.compareAndSet(0, 1)) {
-            newHandler.close()
-            throw WinRTIllegalStateException(
-                "Cannot set WinRT async completion handler more than once.",
-                KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT,
-            )
+        val newHandler = retainHandler(handlerPointer, handlerInterfaceId)
+        if (completion.compareAndSet(null, newHandler)) return
+        val ready = completion.value
+        if (ready is WinRTAsyncStatus && completion.compareAndSet(ready, newHandler)) {
+            invokeCompletedHandler(newHandler, ready)
+            return
         }
-        completedHandler = newHandler
-        if (terminalReached.value != 0) {
-            invokeCompletedHandlerOnce(currentStatus())
-        }
-    }
-
-    private fun cloneCompletedHandler(handlerPointer: RawAddress, handlerInterfaceId: Guid): ComObjectReference =
-        ComObjectReference(retainBorrowedComPointer(handlerPointer.asRawComPtr()), handlerInterfaceId)
-
-    fun getCompletedHandler(resultOut: RawAddress) {
+        newHandler.close()
         ensureNotClosed()
-        PlatformAbi.writePointer(
-            resultOut,
-            completedHandler?.acquireOwnedPointer()?.asRawAddress() ?: PlatformAbi.nullPointer,
-        )
+        alreadyAssigned()
     }
+
+    private fun alreadyAssigned(): Nothing = throw WinRTIllegalStateException(
+        "Cannot set WinRT async completion handler more than once.",
+        KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT,
+    )
+
+    private fun retainHandler(pointer: RawAddress, iid: Guid): ComObjectReference =
+        createReferenceForOwnedInterfaceResult(
+            retainBorrowedComPointer(pointer.asRawComPtr()).asRawAddress(), iid,
+            createReference = ::ComObjectReference,
+        )
+
+    fun getCompletedHandler(resultOut: RawAddress) = getHandler(resultOut, completed = true)
 
     fun setProgressHandler(handlerPointer: RawAddress, handlerInterfaceId: Guid) {
         ensureNotClosed()
-        progressHandler?.close()
-        progressHandler = null
-        if (!PlatformAbi.isNull(handlerPointer)) {
-            progressHandler = cloneCompletedHandler(handlerPointer, handlerInterfaceId)
-        }
+        // Release can synchronously change Progress or close the adapter.
+        val next = if (PlatformAbi.isNull(handlerPointer)) null else retainHandler(handlerPointer, handlerInterfaceId)
+        val previous = progressHandler.getAndSet(next)
+        // Close may have drained an empty slot while AddRef was in flight.
+        val late = next != null && state.value == CLOSED && progressHandler.compareAndSet(next, null)
+        null.attemptRelease { previous?.close() }
+            .attemptRelease { if (late) next?.close() }
+            ?.let { throw it }
     }
 
-    fun getProgressHandler(resultOut: RawAddress) {
+    fun getProgressHandler(resultOut: RawAddress) = getHandler(resultOut, completed = false)
+
+    private fun getHandler(resultOut: RawAddress, completed: Boolean) {
         ensureNotClosed()
-        PlatformAbi.writePointer(
-            resultOut,
-            progressHandler?.acquireOwnedPointer()?.asRawAddress() ?: PlatformAbi.nullPointer,
-        )
-    }
-
-    fun reportProgress(value: Any?, progressValueKind: WinRTDelegateValueKind) {
-        val handler = progressHandler ?: return
-        if (closed.value != 0 || !isRunningForProgress()) {
+        reserveHandler({
+            if (completed) completion.value as? ComObjectReference else progressHandler.value
+        }) { handler, lease ->
+            val owned = handler.readReservedOwnedAbiResult(lease) { pointer ->
+                pointer.asRawAddress().also { WinRTPlatformApi.addRefRaw(it) }
+            }
+            ComWrappersSupport.withProjectionFailureCleanup(owned) { PlatformAbi.writePointer(resultOut, owned) }
             return
         }
-        val self = selfReference()
-        try {
-            val descriptor = WinRTDelegateDescriptor(
-                interfaceId = handler.interfaceId,
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, progressValueKind),
-            )
-            // Share the handler's owned ComPtr for this call, as for any ordinary delegate invocation.
-            WinRTDelegateReference(handler.comPtr, descriptor).invoke(
-                listOf(self?.pointer?.asRawAddress() ?: PlatformAbi.nullPointer, value),
-            )
-        } finally {
-            self?.close()
+        PlatformAbi.writePointer(resultOut, RawAddress.Null)
+    }
+
+    // Retry only a lost reservation. Both readers take over the lease, including
+    // when pointer resolution, argument conversion or a reentrant notification fails.
+    private inline fun reserveHandler(
+        current: () -> ComObjectReference?,
+        consume: (ComObjectReference, RawComObjectReferenceSupport?) -> Unit,
+    ) {
+        while (true) {
+            val handler = current() ?: return
+            val lease = try {
+                handler.beginCallWithState()
+            } catch (failure: WinRTObjectDisposedException) {
+                if (handler === current()) throw failure
+                continue
+            }
+            return consume(handler, lease)
+        }
+    }
+
+    private fun activeProgressHandler(): ComObjectReference? {
+        val handler = progressHandler.value ?: return null
+        val current = state.value
+        return if (current == WinRTAsyncStatus.Started.ordinal || current == CANCEL_REQUESTED) handler else null
+    }
+
+    fun reportProgress(value: Any?, reporter: WinRTAsyncProgressReporter<*>) {
+        reserveHandler({ activeProgressHandler() }) { handler, lease ->
+            // An IWinRTObject argument can replace the selected handler while it is marshaled.
+            invokeReservedHandler(handler, lease) { pointer, sender ->
+                reporter.invokeHandler(pointer, handler.interfaceId, sender, value)
+            }
         }
     }
 
     override fun invoke(reference: WinRTAsyncInfoReference): T = result()
 
     fun result(): T {
-        ensureNotClosed()
-        return when (currentStatus()) {
-            WinRTAsyncStatus.Started ->
+        return when (ensureNotClosed()) {
+            CANCEL_REQUESTED, WinRTAsyncStatus.Started.ordinal ->
                 throw WinRTIllegalStateException("Cannot get results from an incomplete async operation.", KnownHResults.E_ILLEGAL_METHOD_CALL)
-            WinRTAsyncStatus.Canceled ->
-                if (terminalReached.value == 0) {
-                    throw WinRTIllegalStateException(
-                        "Cannot get results from an incomplete async operation.",
-                        KnownHResults.E_ILLEGAL_METHOD_CALL,
-                    )
-                } else {
-                    throw winRTAsyncCancellationException("operation")
-                }
-            WinRTAsyncStatus.Error ->
+            WinRTAsyncStatus.Canceled.ordinal -> throw winRTAsyncCancellationException("operation")
+            WinRTAsyncStatus.Error.ordinal ->
                 throw errorValue ?: winRTAsyncErrorException(errorCode(), "operation")
-            WinRTAsyncStatus.Completed ->
+            WinRTAsyncStatus.Completed.ordinal ->
                 @Suppress("UNCHECKED_CAST")
                 resultValue as T
+            else -> error("Unexpected async state")
         }
     }
 
-    private fun currentStatus(): WinRTAsyncStatus = WinRTAsyncStatus.entries[state.value]
-
-    private fun isTerminalForClose(): Boolean =
-        when (currentStatus()) {
-            WinRTAsyncStatus.Started -> false
-            WinRTAsyncStatus.Canceled -> terminalReached.value != 0
-            WinRTAsyncStatus.Completed,
-            WinRTAsyncStatus.Error,
-            -> true
-        }
-
-    private fun isRunningForProgress(): Boolean =
-        currentStatus() == WinRTAsyncStatus.Started ||
-            (currentStatus() == WinRTAsyncStatus.Canceled && terminalReached.value == 0)
-
-    private fun ensureNotClosed() {
-        if (closed.value != 0) {
+    private fun ensureNotClosed(): Int {
+        val current = state.value
+        if (current == CLOSED) {
             throw WinRTIllegalStateException(
                 "WinRT async operation is closed.",
                 KnownHResults.E_ILLEGAL_METHOD_CALL,
             )
         }
+        return current
     }
 
     fun attachJob(job: Job) {
         this.job = job
         job.invokeOnCompletion { cause ->
             try {
-                when (cause) {
-                    null -> {
-                        @Suppress("UNCHECKED_CAST")
-                        complete(Unit as T)
-                    }
-                    is CancellationException -> completeCanceled()
-                    else -> completeError(cause)
-                }
+                complete(cause)
             } finally {
                 (producerReference.getAndSet(ProducerFinished) as? WinRTInspectableComObject)?.releaseKnownLocalReference()
             }
@@ -482,57 +549,53 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
 
     internal fun writeResult(out: RawAddress) = resultWriter.writeResult(result(), out)
 
-    private fun complete(value: T) {
-        if (terminalReached.compareAndSet(0, 1)) {
-            resultValue = value
-            errorValue = null
-            state.value = WinRTAsyncStatus.Completed.ordinal
-            invokeCompletedHandlerOnce(WinRTAsyncStatus.Completed)
+    // The Job has one completion callback. Prepare its payload before publishing either
+    // the externally visible state or the notification to a racing Completed setter.
+    @Suppress("UNCHECKED_CAST")
+    private fun complete(cause: Throwable?) {
+        val terminal = when (cause) {
+            null -> {
+                resultValue = Unit as T
+                WinRTAsyncStatus.Completed
+            }
+            is CancellationException -> WinRTAsyncStatus.Canceled
+            else -> {
+                errorValue = cause
+                WinRTAsyncStatus.Error
+            }
         }
+        state.value = terminal.ordinal
+        if (completion.compareAndSet(null, terminal)) return
+        val handler = completion.value as? ComObjectReference ?: return
+        invokeCompletedHandler(handler, terminal)
     }
 
-    private fun completeCanceled() {
-        if (terminalReached.compareAndSet(0, 1)) {
-            resultValue = null
-            errorValue = null
-            state.value = WinRTAsyncStatus.Canceled.ordinal
-            invokeCompletedHandlerOnce(WinRTAsyncStatus.Canceled)
+    private fun invokeCompletedHandler(handler: ComObjectReference, completedStatus: WinRTAsyncStatus) {
+        val lease = try {
+            handler.beginCallWithState()
+        } catch (failure: WinRTObjectDisposedException) {
+            if (state.value == CLOSED) return
+            throw failure
         }
-    }
-
-    private fun completeError(error: Throwable) {
-        if (terminalReached.compareAndSet(0, 1)) {
-            resultValue = null
-            errorValue = error
-            state.value = WinRTAsyncStatus.Error.ordinal
-            invokeCompletedHandlerOnce(WinRTAsyncStatus.Error)
-        }
-    }
-
-    private fun invokeCompletedHandlerOnce(completedStatus: WinRTAsyncStatus) {
-        val handler = completedHandler ?: return
-        if (!completedInvoked.compareAndSet(0, 1)) {
-            return
-        }
-        val self = selfReference()
-        try {
-            val asyncInfoPointer = self?.pointer?.asRawAddress() ?: PlatformAbi.nullPointer
-            val hResult = handler.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeGeneric(
-                instance = leasedPointer,
-                slot = WinRTDelegateVftblSlots.Invoke,
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Int32),
-                args = longArrayOf(asyncInfoPointer.value, completedStatus.abiValue.toLong()),
-            ) }
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-        } finally {
-            self?.close()
+        invokeReservedHandler(handler, lease) { pointer, sender ->
+            val hr = ComVtableInvoker.invokeArgs(pointer, WinRTDelegateVftblSlots.Invoke, sender, completedStatus.abiValue)
+            WinRTPlatformApi.checkSucceededRaw(hr)
         }
     }
 
     private object ProducerFinished
+    private object HandlerClosed
 
     companion object {
+        private const val CANCEL_REQUESTED = -1
+        private const val CLOSED = -2
         private val idSource = atomic(1)
+
+        // A client can release its last ABI owner without calling Close.
+        // Release has no HRESULT. Attempt both drops without canceling the producer.
+        val releaseHandlersOnFinalRelease: (Any?) -> Unit = { target ->
+            (target as? WinRTTaskToAsyncInfoAdapter<*>)?.releaseUnclosedHandlers()
+        }
 
         fun <T> started(): WinRTTaskToAsyncInfoAdapter<T> =
             WinRTTaskToAsyncInfoAdapter(WinRTAsyncStatus.Started, null, null)

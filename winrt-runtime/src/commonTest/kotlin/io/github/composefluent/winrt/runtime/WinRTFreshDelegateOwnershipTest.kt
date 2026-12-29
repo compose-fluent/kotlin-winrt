@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 
@@ -78,6 +79,29 @@ class WinRTFreshDelegateOwnershipTest {
     }
 
     @Test
+    fun rejected_argument_owner_is_released_before_the_registered_prefix() {
+        val order = StringBuilder()
+        val first = IllegalStateException("first")
+        val rejected = IllegalStateException("rejected")
+        val arguments = EncodedDelegateArguments(1)
+        val failure = assertFailsWith<IndexOutOfBoundsException> {
+            arguments.use {
+                it += AutoCloseable {
+                    order.append('a')
+                    throw first
+                }
+                it += AutoCloseable {
+                    order.append('b')
+                    throw rejected
+                }
+            }
+        }
+        arguments.close()
+        assertEquals("ba", order.toString())
+        assertEquals(listOf(rejected, first), failure.suppressedExceptions)
+    }
+
+    @Test
     fun argument_failure_releases_earlier_owned_structs_in_reverse_order() {
         val disposed = mutableListOf<Int>()
         val cleanupFailure = IllegalStateException("second argument cleanup")
@@ -97,7 +121,10 @@ class WinRTFreshDelegateOwnershipTest {
             parameterStructAdapters = listOf(adapter, adapter, null),
         )
         var calls = 0
-        WinRTDelegateBridge.createDelegate(descriptor) { calls++; Unit }.use { handle ->
+        WinRTDelegateBridge.createDelegate(descriptor) {
+            calls++
+            throw WinRTAccessDeniedException("denied", KnownHResults.E_ACCESSDENIED)
+        }.use { handle ->
             handle.createReference().use { reference ->
                 val bad = listOf(11, 22, "invalid Int32")
                 for (call in listOf<() -> Unit>(
@@ -109,9 +136,16 @@ class WinRTFreshDelegateOwnershipTest {
                     assertSame(cleanupFailure, failure.suppressedExceptions.single())
                     disposed.clear()
                 }
+                assertEquals(0, calls)
+                assertEquals(KnownHResults.E_ACCESSDENIED, reference.invokeAbi(listOf(11, 23, 7)))
+                assertEquals(listOf(23, 11), disposed)
+                disposed.clear()
+                val denied = assertFailsWith<WinRTAccessDeniedException> { reference.invoke(listOf(11, 22, 7)) }
+                assertEquals(listOf(22, 11), disposed)
+                assertSame(cleanupFailure, denied.suppressedExceptions.single())
             }
         }
-        assertEquals(0, calls)
+        assertEquals(2, calls)
     }
 
     @Test

@@ -1,7 +1,6 @@
 package io.github.composefluent.winrt.compiler.xaml
 
-import io.github.composefluent.winrt.compiler.KotlinWinRTCommandLineProcessor
-import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
+import io.github.composefluent.winrt.compiler.WinRTCompilationInputs
 import io.github.composefluent.winrt.compiler.authoring.resolveIndexedWinRTTypeByProjectedName
 import io.github.composefluent.winrt.compiler.authoring.requiresComponentAuthoring
 import io.github.composefluent.winrt.compiler.authoring.WINRT_AUTHORED_RUNTIME_CLASS_ANNOTATION
@@ -43,7 +42,7 @@ internal object XamlLibraryOptions {
         return true
     }
 
-    fun export(configuration: CompilerConfiguration): IrGenerationExtension? {
+    fun export(configuration: CompilerConfiguration, inputs: WinRTCompilationInputs): IrGenerationExtension? {
         val output = configuration.get(keys.getValue("xamlLibraryOutput")) ?: return null
         val root = Path.of(output)
         // Frontend errors must not leave a usable schema from an earlier build.
@@ -51,7 +50,7 @@ internal object XamlLibraryOptions {
         Files.deleteIfExists(root.resolve("kotlin-winrt-support/compiler-support.tsv"))
         return XamlLibrarySchema(root,
             requireNotNull(configuration.get(keys.getValue("xamlLibraryAssembly"))),
-            Path.of(requireNotNull(configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY))),
+            inputs,
             configuration.get(keys.getValue("xamlLibraryReferences"))?.let { file ->
                 Files.readAllLines(Path.of(file)).filter(String::isNotBlank).map(Path::of)
             }.orEmpty(), compileLibrary(configuration), XamlSemanticOptions.framework(configuration))
@@ -63,9 +62,9 @@ internal object XamlLibraryOptions {
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 private class XamlLibrarySchema(private val root: Path, private val assembly: String,
-    private val metadataIndex: Path, private val references: List<Path>, private val compileLibrary: Boolean, private val framework: XamlFramework) : IrGenerationExtension {
+    private val inputs: WinRTCompilationInputs, private val references: List<Path>, private val compileLibrary: Boolean, private val framework: XamlFramework) : IrGenerationExtension {
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
-        val types = readAuthoringMetadataIndex(metadataIndex)
+        val types = requireNotNull(inputs.types) { "XAML library export requires the WinRT metadata index" }
         fun publicClasses(declarations: List<IrDeclaration>): List<IrClass> = declarations.filterIsInstance<IrClass>()
             .filter { it.visibility == DescriptorVisibilities.PUBLIC && xamlLibraryDeclarationAccessible(it) }
             .flatMap { listOf(it) + publicClasses(it.declarations) }
@@ -85,15 +84,18 @@ private class XamlLibrarySchema(private val root: Path, private val assembly: St
                 xamlApplicationTypeReference(type, types, names, framework) to type.xamlSourceType()
         } }
         val members = classes.associate { klass ->
+            val declarations = klass.declarations + klass.companionObject()?.declarations.orEmpty()
+            val properties = declarations.filterIsInstance<IrProperty>().filter {
+                it.getter?.visibility == DescriptorVisibilities.PUBLIC
+            }.mapTo(hashSetOf()) { it.name.asString() }
+            val methods = declarations.filterIsInstance<IrSimpleFunction>().filter {
+                it.visibility == DescriptorVisibilities.PUBLIC
+            }.mapTo(hashSetOf()) { it.name.asString() }
             klass.fqNameWhenAvailable!!.asString() to xamlApplicationProperties(klass, types, names,
                 strictPublicProperties = false, includeInternal = false,
                 accessible = ::xamlLibraryDeclarationAccessible, framework = framework).let { schema -> schema.copy(
-                properties = schema.properties.filter { property -> property.isPublic &&
-                    (klass.declarations + klass.companionObject()?.declarations.orEmpty()).filterIsInstance<IrProperty>().any { it.name.asString() == property.name &&
-                        it.getter?.visibility == DescriptorVisibilities.PUBLIC } },
-                methods = schema.methods.filter { method -> method.isPublic &&
-                    (klass.declarations + klass.companionObject()?.declarations.orEmpty()).filterIsInstance<IrSimpleFunction>()
-                        .any { it.name.asString() == method.name && it.visibility == DescriptorVisibilities.PUBLIC } },
+                properties = schema.properties.filter { it.isPublic && it.name in properties },
+                methods = schema.methods.filter { it.isPublic && it.name in methods },
             ) }
         }
         val descriptors = classes.map { klass ->
@@ -110,8 +112,7 @@ private class XamlLibrarySchema(private val root: Path, private val assembly: St
         }
         Files.createDirectories(root)
         WinRTPortableExecutableMetadataWriter.writeXamlSchemaWinmd("$assembly.KotlinXaml", descriptors, members,
-            root.resolve("KotlinXaml.winmd"), loadXamlReferenceTypeAssemblyNames(references), types.values
-                .filter { it.kind in setOf(WinRTTypeKind.Enum.name, WinRTTypeKind.Struct.name) }.mapTo(mutableSetOf()) { it.qualifiedName }, framework)
+            root.resolve("KotlinXaml.winmd"), loadXamlReferenceTypeAssemblyNames(references), types.xamlValueTypeNames(), framework)
         val registrar = "KotlinXamlLibraryDefinitions_" + assembly.replace(Regex("[^A-Za-z0-9_]"), "_")
         val source = root.resolve("src/io/github/composefluent/winrt/generated/xaml/$registrar.kt")
         Files.createDirectories(source.parent)

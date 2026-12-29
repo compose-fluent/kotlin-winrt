@@ -42,7 +42,9 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories {
+        mavenCentral()
+    }
 }
 
 rootProject.name = "hello-winrt"
@@ -53,7 +55,7 @@ include(":app", ":winrt-projections")
 
 Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.1.0** from Maven Central with Kotlin **2.4.0**. That release also supports **2.4.20**. Source builds and projects generated with the IDE plugin built from this branch default to **2.5.0**.
 
-Keep SDK generation in `winrt-projections/build.gradle.kts`:
+Keep SDK generation in `winrt-projections/build.gradle.kts`. This module belongs to your build and needs no prebuilt projection packages. The IDE templates use the same arrangement. Select individual types with `type(...)` or use `namespace(...)` when you need a whole family of APIs. Other modules should depend on this one and avoid generating the same SDK types again.
 
 ```kotlin
 plugins {

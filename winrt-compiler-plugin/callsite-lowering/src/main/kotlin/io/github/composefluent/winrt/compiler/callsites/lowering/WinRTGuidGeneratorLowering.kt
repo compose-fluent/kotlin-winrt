@@ -17,6 +17,9 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.createExpressionBody
@@ -48,7 +51,8 @@ internal fun lowerWinRTGuidGeneratorCalls(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String>,
-) {
+): Set<IrFile> {
+    val samFiles = linkedSetOf<IrFile>()
     val constantFields = mutableMapOf<Pair<IrFile, String>, IrField>()
     val guidClass by lazy {
         val finder = moduleFragment.files.firstOrNull()?.let { pluginContext.finderForSource(it) } ?: pluginContext.finderForBuiltins()
@@ -73,6 +77,17 @@ internal fun lowerWinRTGuidGeneratorCalls(
     }
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
+            // The following delegate pass can only rewrite these two IR shapes.
+            override fun visitRichFunctionReference(expression: IrRichFunctionReference): IrExpression {
+                samFiles += currentFile
+                return super.visitRichFunctionReference(expression)
+            }
+
+            override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
+                if (expression.operator == IrTypeOperator.SAM_CONVERSION) samFiles += currentFile
+                return super.visitTypeOperator(expression)
+            }
+
             override fun visitConstructorCall(expression: IrConstructorCall): IrExpression {
                 val call = super.visitConstructorCall(expression) as IrConstructorCall
                 val text = call.arguments.singleOrNull()?.stringConstant() ?: return call
@@ -155,6 +170,7 @@ internal fun lowerWinRTGuidGeneratorCalls(
             }
         },
     )
+    return samFiles
 }
 
 private fun lowerClosedBorrowedInterfaceReference(
@@ -280,6 +296,9 @@ internal fun org.jetbrains.kotlin.ir.declarations.IrClass.winRTGuidSignature(
     val declared = annotation?.regularArguments()?.singleOrNull()?.stringConstant()?.takeIf(String::isNotBlank)
     return declared ?: fqNameWhenAvailable?.asString()?.let(signatures::get)?.takeIf(String::isNotBlank)
 }
+
+/** Identity lowering runs after this pass and must check the prepared ABI words as well as the text. */
+fun IrConstructorCall.constantWinRTGuid(): String? = constantGuid()
 
 private fun IrExpression.constantGuid(): String? = when (this) {
     is IrConstructorCall -> {

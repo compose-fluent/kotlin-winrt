@@ -27,11 +27,10 @@ internal class WinRTNativeObjectLifetime private constructor(
     fun initializeReferenceTracker(sourceOwner: ComPtr): Boolean =
         owner.tryInitializeReferenceTracker(
             trackerSourceOwner = sourceOwner,
-            addRefFromTrackerSource = false,
-            // CsWinRT Init balances the aggregated tracker QI immediately.
-            // The nondelegating inner keeps this borrowed tracker alive.
-            ownsTrackerPointer = false,
-            retainTrackerPointer = {},
+            // Only the nondelegating inner is owned. It keeps the borrowed
+            // tracker alive after the temporary tracker QI is balanced.
+            addRefFromTrackerSource = true,
+            retainTrackerPointer = null,
             addRefFromTrackerSourceCallback = { tracker ->
                 ComVtableInvoker.invoke(tracker, ReferenceTrackerVftblSlots.AddRefFromTrackerSource)
             },

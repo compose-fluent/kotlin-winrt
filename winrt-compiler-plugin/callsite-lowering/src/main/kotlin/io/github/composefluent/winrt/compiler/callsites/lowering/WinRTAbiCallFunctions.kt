@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irReturn
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrExpression
@@ -18,37 +19,44 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.name.Name
 
 /**
- * Shares only the physical invocation, after CsWinRT-style caller marshaling has completed.
- * No projected type, IID, ownership or codec participates in this platform boundary.
- * Native keeps the entry inline so LLVM can retain the direct typed pointer call.
+ * JVM MethodHandle.invokeExact needs one typed invocation per physical signature.
+ * Marshaling, ownership and projection types stay at the caller.
  */
-internal class WinRTAbiCallFunctions(private val inline: Boolean = false) {
-    private val functions = mutableMapOf<Pair<IrFile, String>, IrSimpleFunction>()
+internal class WinRTAbiCallFunctions {
+    private val functions = mutableMapOf<IrFile, IrSimpleFunction>()
+    private val accessor = Name.identifier("access\$kotlinWinRTAbiInvoke_")
 
     fun call(
         builder: DeclarationIrBuilder,
         context: IrPluginContext,
         owner: IrSimpleFunction,
         supportFiles: WinRTAbiSupportFiles,
+        published: Boolean,
         signature: String,
         callArguments: List<IrExpression>,
         resultType: IrType,
         emit: (DeclarationIrBuilder, IrSimpleFunction, List<IrExpression>) -> IrExpression,
     ): IrExpression {
         val source = requireNotNull(owner.abiContainingFile())
-        val file = supportFiles.file(source, signature)
-        val function = functions.getOrPut(file to signature) {
-            // Include the owner for Native's safe file-local fallback. On JVM each signature
-            // already has an isolated owner. Look up declarations across plugin invocations.
-            val identity = signature + "|" + file.packageFqName + "|" +
-                file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
-            val name = Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
+        // Incremental compilation may replace just one caller's output. Its owner must never
+        // overwrite the other linkage kind, even when both use the same physical signature.
+        val file = supportFiles.file(source, if (published) signature else "access|$signature")
+        val function = functions.getOrPut(file) {
+            // Existing inlined consumers link the original owner and mangled method directly.
+            // A synthetic accessor needs no second hash since its owner identifies the shape.
+            val name = if (published) {
+                val identity = signature + "|" + file.packageFqName + "|" +
+                    file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
+                Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
+            } else accessor
             file.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name == name }
                 ?: context.irFactory.buildFun {
+                    // Cross-package callers need public JVM access to the private handle.
+                    // Make the exact invocation itself the accessor, without a forwarding call.
                     this.name = name
+                    if (!published) origin = IrDeclarationOrigin.SYNTHETIC_ACCESSOR
                     visibility = DescriptorVisibilities.PUBLIC
                     returnType = resultType
-                    isInline = inline
                 }.apply {
                     parent = file
                     callArguments.forEachIndexed { index, argument -> addValueParameter("p$index", argument.type) }
@@ -59,7 +67,10 @@ internal class WinRTAbiCallFunctions(private val inline: Boolean = false) {
                     file.declarations += this
                 }
         }
-        check(function.returnType == resultType && function.parameters.map { it.type } == callArguments.map { it.type }) {
+        check(
+            function.returnType == resultType && function.parameters.size == callArguments.size &&
+                callArguments.indices.all { function.parameters[it].type == callArguments[it].type }
+        ) {
             "A physical ABI identity must have one canonical Kotlin signature: $signature"
         }
         return builder.irCall(function.symbol).apply {

@@ -164,6 +164,63 @@ class CanonicalDelegateOwnershipTest {
     }
 
     @Test
+    fun grown_heap_keeps_table_ownership_until_cross_thread_promotion_and_close() {
+        GC.minHeapBytes = savedMinimum
+        GC.targetHeapBytes = maxOf(savedTarget, savedMinimum * 2 + 1)
+        GC.autotune = true
+        assertTrue(GC.targetHeapBytes > GC.minHeapBytes)
+        val iid = CanonicalNumber.type.interfaceId
+        WinRTInspectableComObject(listOf(
+            WinRTInspectableInterfaceDefinition(iid, emptyList()),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+        ), defaultInterfaceId = iid).use { host ->
+            fun own() = CanonicalNumber.own(checkNotNull(host.tryCreateDetachedReference(iid)))
+            val first = own()
+            assertTrue(first.hasIdentityBinding())
+            GC.collect()
+            assertSame(first, own())
+            first.beginDelegateCall()
+            try {
+                runBlocking(Dispatchers.Default) {
+                    val promoted = first.comPtr
+                    assertFalse(first.hasIdentityBinding())
+                    first.close()
+                    assertTrue(promoted.isDisposed)
+                }
+                assertEquals(2, host.currentReferenceCount())
+            } finally {
+                first.endDelegateCall()
+            }
+            first.close()
+            assertEquals(1, host.currentReferenceCount())
+        }
+    }
+
+    @kotlin.native.NoInline
+    private fun escapeNativeReference(host: WinRTInspectableComObject): InspectableReference {
+        val reference = InspectableReference(checkNotNull(host.tryCreateDetachedReference(IID.IInspectable)).asRawComPtr(),
+            IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile)
+        val wrapper = object : WinRTObjectBase<InspectableReference>(reference, null) {}
+        ComWrappersSupport.registerRuntimeClassWrapper(wrapper, reference)
+        return wrapper.nativeObject
+    }
+
+    @Test
+    fun escaped_native_reference_survives_wrapper_collection() {
+        WinRTInspectableComObject(listOf(
+            WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList()),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+        )).use { host ->
+            escapeNativeReference(host).use { escaped ->
+                repeat(4) { GC.collect() }
+                assertEquals(2, host.currentReferenceCount())
+                assertEquals(escaped.pointer.value, queryComIdentityKey(escaped.pointer.asRawAddress()))
+            }
+            assertEquals(1, host.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun changing_the_heap_policy_preserves_existing_native_owners() {
         val iid = CanonicalNumber.type.interfaceId
         val interfaces = listOf(
@@ -214,6 +271,7 @@ class CanonicalDelegateOwnershipTest {
             val initial = host.currentReferenceCount()
             val pointer = checkNotNull(host.tryCreateDetachedReference(type.interfaceId))
             val wrapper = CanonicalNumber.own(pointer)
+            assertEquals(pointer, wrapper.pointer.asRawAddress())
             assertTrue(wrapper.hasIdentityBinding())
             assertFalse(wrapper.hasReferenceTracker)
             assertTrue(PlatformAbi.isNull(wrapper.referenceTrackerHandle))
@@ -224,6 +282,7 @@ class CanonicalDelegateOwnershipTest {
                 assertTrue(wrapper.hasIdentityBinding())
                 assertEquals(pointer, wrapper.pointerForActiveCall().asRawAddress())
                 wrapper.close()
+                assertFailsWith<WinRTObjectDisposedException> { wrapper.pointer }
                 assertEquals(initial + 1, host.currentReferenceCount())
             } finally {
                 wrapper.endCall()
@@ -307,16 +366,25 @@ class CanonicalDelegateOwnershipTest {
             host.createPrimaryReference().use { source ->
                 val initial = host.currentReferenceCount()
                 lateinit var winner: WinRTGeneratedDelegateReference
-                val result = ComWrappersSupport.createRcwForOwnedDelegateResult<WinRTGeneratedDelegateReference>(
-                    source.acquireOwnedPointer().asRawAddress(), type,
-                ) { owner ->
+                fun compete(owner: WinRTObjectReferenceOwner?): WinRTGeneratedDelegateReference {
                     winner = CanonicalNumber.own(source.acquireOwnedPointer().asRawAddress())
-                    object : WinRTGeneratedDelegateReference(owner) { override val primaryTypeHandle get() = type }
+                    return object : WinRTGeneratedDelegateReference(owner) { override val primaryTypeHandle get() = type }
                 }
-                assertSame(winner, result)
-                assertEquals(initial + 1, host.currentReferenceCount())
-                winner.close()
-                assertEquals(initial, host.currentReferenceCount())
+
+                fun checkWinner(result: Any?) {
+                    assertSame(winner, result)
+                    assertEquals(initial + 1, host.currentReferenceCount())
+                    winner.close()
+                    assertEquals(initial, host.currentReferenceCount())
+                }
+
+                checkWinner(ComWrappersSupport.createRcwForOwnedDelegateResult<WinRTGeneratedDelegateReference>(
+                    source.acquireOwnedPointer().asRawAddress(), type, ::compete,
+                ))
+                // A reentrant publication also wins during an immediate invocation.
+                val invocation = object : WinRTTemporaryDelegateInvocation(type, ::compete, reusable = true) {}
+                val pointer = source.acquireOwnedPointer().value
+                invocation.consumeAfterLookup(pointer, invocation.cachedCandidate(pointer), ::checkWinner)
             }
         }
     }

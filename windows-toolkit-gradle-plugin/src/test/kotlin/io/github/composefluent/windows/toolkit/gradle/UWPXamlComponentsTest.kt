@@ -12,6 +12,34 @@ import java.nio.file.Files
 
 class UWPXamlComponentsTest {
     @Test
+    fun explicitly_enabled_generated_pages_have_the_same_projection_inputs_before_and_after_generation() {
+        for (framework in listOf(XamlFramework.WinUI, XamlFramework.UWP)) {
+            val project = ProjectBuilder.builder().build()
+            project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+            val extension = project.extensions.getByType(WindowsExtension::class.java)
+            extension.applicationEnabled.set(true)
+            extension.xaml.framework.set(framework)
+            extension.xaml.enabled.set(true)
+            val source = project.file("src/main/kotlin")
+            val tasks = listOf("prepareWinRTProjectionMetadata", "generateWinRTReferenceProjections", "generateWinRTProjections")
+            fun inputs() = tasks.map { name ->
+                project.tasks.named(name, GenerateWinRTProjectionsTask::class.java).get().includeTypes.get()
+            }
+
+            val cold = inputs()
+            source.mkdirs()
+            source.resolve("Page.xaml").writeText("<Page />")
+            source.resolve("Page.kt").writeText("class Page")
+            val expected = requiredXamlProjectionTypes(listOf(source), framework, previewHost = true)
+            assertTrue("Windows.Graphics.Capture.GraphicsCaptureItem" in expected)
+            assertTrue(cold.all { it.containsAll(expected) })
+            assertEquals(cold, inputs())
+            extension.xaml.enabled.set(false)
+            assertTrue(inputs().all { "Windows.Graphics.Capture.GraphicsCaptureItem" !in it })
+        }
+    }
+
+    @Test
     fun authored_pages_add_compiler_sdk_roots_even_without_a_generated_sdk_projection() {
         // XAMLC CSharpPagePass2 emits connector contracts even when no selected
         // control references them. UWP has a separate IComponentConnector2 ABI.

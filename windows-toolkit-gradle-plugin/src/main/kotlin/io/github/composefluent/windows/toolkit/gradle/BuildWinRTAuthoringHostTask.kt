@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
 import org.gradle.api.DefaultTask
@@ -227,17 +229,11 @@ abstract class BuildWinRTAuthoringHostTask : DefaultTask() {
     }
 
     private fun readHostBuildManifest(source: java.io.File): HostBuildManifest {
-        val content = source.takeIf { it.isFile }?.readText().orEmpty()
-        val assemblyName = readJsonString(content, "assemblyName")
-            ?: throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' is missing assemblyName.")
-        if (assemblyName.isBlank()) {
-            throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' has blank assemblyName.")
-        }
-        val classNames = readJsonStringArray(content, "activatableClasses") + readJsonStringMap(content, "activatableClassTargets").keys
-        if (classNames.none { it.isNotBlank() }) {
+        val manifest = source.requiredHostManifest()
+        if (!manifest.hasClasses) {
             throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' does not declare any activatable classes.")
         }
-        val hostExportsClass = readJsonString(content, "hostExportsClass")
+        val hostExportsClass = manifest.hostExportsClass
             ?: throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' is missing hostExportsClass.")
         if (hostExportsClass.isBlank()) {
             throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' has blank hostExportsClass.")
@@ -245,7 +241,7 @@ abstract class BuildWinRTAuthoringHostTask : DefaultTask() {
         if (!hostExportsClass.matches(JVM_CLASS_NAME_REGEX)) {
             throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' has invalid hostExportsClass '$hostExportsClass'.")
         }
-        return HostBuildManifest(assemblyName, hostExportsClass)
+        return HostBuildManifest(manifest.assemblyName, hostExportsClass)
     }
 
     private fun hostBuildManifests(): List<HostBuildManifest> = (
@@ -489,30 +485,3 @@ private fun authoringHostSource(hostExportsClass: String): String =
         return (HRESULT)result;
     }
     """.trimIndent()
-
-private fun readJsonString(content: String, name: String): String? =
-    Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .find(content)
-        ?.groupValues
-        ?.get(1)
-        ?.decodeJsonString()
-
-private fun readJsonStringMap(content: String, name: String): Map<String, String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyMap()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .associate { it.groupValues[1].decodeJsonString() to it.groupValues[2].decodeJsonString() }
-}
-
-private fun readJsonStringArray(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeJsonString() }
-        .toList()
-}
-
-private fun String.decodeJsonString(): String =
-    replace("\\\"", "\"").replace("\\\\", "\\")

@@ -3,6 +3,8 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_compact_weak_resolve_live
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_is_event
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_weak_cache_owner
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.staticCFunction
@@ -73,7 +75,12 @@ private fun newWeakObject(target: Any, cached: Boolean): RawAddress {
 // native code. Overlapping calls and retired sources need an independent weak handle.
 internal fun createCompactOwnerWeakReference(receiver: Long, out: Long): Int {
     return try {
-        val target = compactManagedOwnerTarget(receiver) ?: return KnownHResults.E_POINTER.value
+        // Weak resolution of a private event must return the registered ABI
+        // identity. Adopt this allocation before issuing a weak reference.
+        val target = if (kotlin_winrt_managed_owner_is_event(receiver) != 0) {
+            compactManagedOwnerInboundBinding(receiver)?.host
+        } else compactManagedOwnerTarget(receiver)
+        if (target == null) return KnownHResults.E_POINTER.value
         PlatformAbi.writePointer(RawAddress(out), newWeakObject(target, cached = false))
         KnownHResults.S_OK.value
     } catch (error: Throwable) {
@@ -83,10 +90,16 @@ internal fun createCompactOwnerWeakReference(receiver: Long, out: Long): Int {
 
 private fun weakObjectResolve(receiver: Long, iid: Long, output: Long): Int {
     return try {
-        InteropRuntimeHooks.resolveWeakReferenceAtAbi(iid, output) {
-            if (receiver == 0L) return KnownHResults.E_POINTER.value
-            dereferenceExternalRCRefOrNull(nativeAddressBits(managedWeakObjectTarget(receiver)))
+        if (output == 0L) return KnownHResults.E_POINTER.value
+        PlatformAbi.writePointer(RawAddress(output), RawAddress.Null)
+        if (iid == 0L || receiver == 0L) return KnownHResults.E_POINTER.value
+        val live = dereferenceExternalRCRefOrNull(nativeAddressBits(managedWeakObjectTarget(receiver)))
+            ?: return KnownHResults.S_OK.value
+        if (kotlin_winrt_compact_weak_resolve_live(receiver, iid, output) != 0) {
+            winRTKeepAlive(live)
+            return KnownHResults.S_OK.value
         }
+        InteropRuntimeHooks.resolveWeakReferenceAtAbi(iid, output) { live }
     } catch (error: Throwable) {
         winRTProjectionInboundFailure(error)
     }

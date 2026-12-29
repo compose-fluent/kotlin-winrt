@@ -13,13 +13,33 @@ import kotlin.metadata.jvm.*
 import kotlinx.serialization.json.*
 
 class ProjectionAbiInventoryTest {
+    @Test fun projection_module_names_are_short_and_artifact_specific() {
+        val artifacts = listOf(
+            "windows-sdk", "windows-webview2",
+            "windows-app-sdk-interactive-experiences",
+            "windows-app-sdk-foundation",
+            "windows-app-sdk-winui",
+            "windows-app-sdk-widgets",
+            "windows-app-sdk-ai",
+            "windows-app-sdk-ml",
+            "windows-app-sdk-search",
+        )
+        val names = artifacts.map { projectionModuleName("sdk", "$it.jar") }
+        assertEquals(artifacts.size, names.toSet().size)
+        names.forEach { assertEquals(true, it.matches(Regex("winrt_[0-9a-f]{12}"))) }
+        assertEquals(names.first(), projectionModuleName("sdk", "windows-sdk.jar"))
+        assertNotEquals(names.first(), projectionModuleName("user", "windows-sdk.jar"))
+    }
+
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun binary_fingerprint_is_ordered_and_independent_from_producer_release_version() {
         val file = temporary.newFile()
         fun fingerprint(version: String, declarations: Map<String, String>, compiler: String = "2.4.0"): String {
             writeProjectionBinaryContract(file, "jvm", compiler, "sample:sdk", version, declarations)
-            return Json.parseToJsonElement(file.readText()).jsonObject.getValue("fingerprint").jsonPrimitive.content
+            val document = Json.parseToJsonElement(file.readText()).jsonObject
+            assertEquals(document.toString() + "\n", file.readText())
+            return document.getValue("fingerprint").jsonPrimitive.content
         }
         val original = fingerprint("1.0", linkedMapOf("B.class" to "b", "A.class" to "a"))
         assertEquals(original, fingerprint("2.0", linkedMapOf("A.class" to "a", "B.class" to "b")))
@@ -77,11 +97,19 @@ class ProjectionAbiInventoryTest {
     @Test fun ignores_source_locations_but_preserves_inline_code_and_kotlin_metadata() {
         // These are already ABI-producer outputs. Ordinary bodies have been erased there;
         // bodies still present here (inline/PublishedApi) must participate in compatibility.
-        fun inventory(line: Int, constant: Int, metadata: String): Map<String, String> {
+        fun inventory(line: Int, constant: Int, metadata: String, annotation: String = "api"): Map<String, String> {
             val root = temporary.newFolder()
             val writer = ClassWriter(0)
             writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, "Fixture", null, "java/lang/Object", null)
             writer.visitSource("Fixture$line.kt", null)
+            writer.visitAnnotation("Lkotlin/jvm/internal/SourceDebugExtension;", false).apply {
+                visitArray("value").apply { visit(null, "SMAP\nFixture$line.kt"); visitEnd() }
+                visitEnd()
+            }
+            writer.visitAnnotation("Lsample/Contract;", false).apply {
+                visit("value", annotation)
+                visitEnd()
+            }
             writer.visitAnnotation("Lkotlin/Metadata;", true).apply {
                 visitArray("d2").apply { visit(null, metadata); visitEnd() }
                 visitEnd()
@@ -104,5 +132,6 @@ class ProjectionAbiInventoryTest {
         assertEquals(original, inventory(100, 42, "name"))
         assertNotEquals(original, inventory(1, 43, "name"))
         assertNotEquals(original, inventory(1, 42, "renamed"))
+        assertNotEquals(original, inventory(1, 42, "name", "changed"))
     }
 }

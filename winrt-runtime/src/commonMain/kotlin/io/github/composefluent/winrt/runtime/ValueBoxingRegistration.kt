@@ -10,6 +10,7 @@ private const val IREFERENCE_ARRAY_GENERIC_INTERFACE = "61C17707-2D65-11E0-9AE8-
  * `IReferenceArray<T>`, and `IPropertyValue` support without making those structs
  * built-in runtime public model types.
  */
+@InternalWinRTApi
 object WinRTValueBoxingRegistration {
     private val delegateProjections = ConcurrentCacheMap<KClass<*>, WinRTDelegateBoxingProjection<*>>()
     private val delegateProjectionsByRuntimeClassName = ConcurrentCacheMap<String, WinRTDelegateBoxingProjection<*>>()
@@ -31,6 +32,31 @@ object WinRTValueBoxingRegistration {
         arrayType: KClass<*>,
     ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = true)
 
+    fun interface PackedWriter<T> {
+        fun encode(value: T): Long
+    }
+
+    fun <T : Any> registerPackedStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>, word: PackedWriter<T>,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = true, word = word)
+
+    /** Generated only for fixed layouts with no transferred fields. */
+    fun <T : Any> registerBlittableStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false, blittable = true)
+
+    /** Generated adapters own one HSTRING at each marked eight-byte slot and roll back partial writes. */
+    fun <T : Any> registerHStringStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>, hstringMask: Int,
+    ) {
+        val size = adapter.layout.sizeBytes
+        require(size in 8L..32L && hstringMask in 1 until (1 shl (size / 8).toInt()))
+        registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false, hstringMask = hstringMask)
+    }
+
     private fun <T : Any> registerStruct(
         type: KClass<T>,
         projectedTypeName: String,
@@ -38,6 +64,9 @@ object WinRTValueBoxingRegistration {
         adapter: NativeStructAdapter<T>,
         arrayType: KClass<*>?,
         packed: Boolean,
+        blittable: Boolean = false,
+        hstringMask: Int = 0,
+        word: PackedWriter<T>? = null,
     ) {
         if (packed) {
             val width = adapter.layout.sizeBytes
@@ -52,12 +81,19 @@ object WinRTValueBoxingRegistration {
             known?.referenceArrayInterfaceId ?: ParameterizedInterfaceId.createFromSignature(
                 "pinterface({${IREFERENCE_ARRAY_GENERIC_INTERFACE.lowercase()}};$signature)",
             )
-        val valueAdapter = directValueAdapter(
+        val metadata = WinRTValueTypeMetadata(
             projectedClass = type,
             nullableInterfaceId = nullableInterfaceId,
             referenceArrayInterfaceId = referenceArrayInterfaceId,
             propertyType = known?.propertyType,
             propertyTypeArray = known?.propertyTypeArray,
+            projectedTypeName = projectedTypeName,
+            isPackedStruct = packed,
+            isBlittableStruct = blittable,
+            hstringMask = hstringMask,
+        )
+        val valueAdapter = directValueAdapter(
+            descriptor = metadata,
             abiLayout = adapter.layout.abiLayout,
             exactUnbox = { value ->
                 if (!type.isInstance(value)) {
@@ -70,31 +106,16 @@ object WinRTValueBoxingRegistration {
                 value as T
             },
             readOwnedValue = adapter::read,
+            argumentWordWriter = word?.let { WinRTArgumentWordWriter(it::encode) },
             writeTransferredValue = adapter::write,
             disposeTransferredValue = adapter::disposeAbi,
         )
-        ValueBoxingInterop.registerAdapter(valueAdapter)
-        val metadata = WinRTValueTypeMetadata(
-            projectedClass = type,
-            nullableInterfaceId = nullableInterfaceId,
-            referenceArrayInterfaceId = referenceArrayInterfaceId,
-            propertyType = known?.propertyType,
-            propertyTypeArray = known?.propertyTypeArray,
-            projectedTypeName = projectedTypeName,
-            packedStructWriter = if (packed) valueAdapter else null,
-        )
-        ValueBoxingMetadata.registerDescriptor(metadata)
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = type,
-            abiTypeName = projectedTypeName,
-        )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        ValueBoxingInterop.registerAdapter(valueAdapter, registerMetadata = true)
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = projectedTypeName,
             helperType = type,
             signature = signature,
-            isWindowsRuntimeType = true,
         )
         arrayType?.let { TypeNameSupport.registerReferenceArrayType(type, it) }
         // Publish invalidation after every descriptor/name/adapter update. A resolver
@@ -123,12 +144,16 @@ object WinRTValueBoxingRegistration {
     }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun findDelegateProjection(type: KClass<*>): WinRTDelegateBoxingProjection<Any>? =
-        delegateProjections[type] as? WinRTDelegateBoxingProjection<Any>
+    internal fun findDelegateProjection(type: KClass<*>): WinRTDelegateBoxingProjection<Any>? {
+        projectionTypeDirectory?.ensureClass(type)
+        return delegateProjections[type] as? WinRTDelegateBoxingProjection<Any>
+    }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun findDelegateProjectionByRuntimeClassName(runtimeClassName: String): WinRTDelegateBoxingProjection<Any>? =
-        delegateProjectionsByRuntimeClassName[runtimeClassName] as? WinRTDelegateBoxingProjection<Any>
+    internal fun findDelegateProjectionByRuntimeClassName(runtimeClassName: String): WinRTDelegateBoxingProjection<Any>? {
+        projectionTypeDirectory?.ensureName(runtimeClassName)
+        return delegateProjectionsByRuntimeClassName[runtimeClassName] as? WinRTDelegateBoxingProjection<Any>
+    }
 
     internal fun clearDelegateProjectionsForTests() {
         delegateProjections.clear()

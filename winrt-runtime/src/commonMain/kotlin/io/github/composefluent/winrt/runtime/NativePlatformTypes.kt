@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.jvm.JvmInline
 
 @JvmInline
+@InternalWinRTApi
 value class RawAddress(
     val value: Long,
 ) {
@@ -18,6 +19,7 @@ value class RawAddress(
 }
 
 @JvmInline
+@InternalWinRTApi
 value class RawComPtr(
     val value: Long,
 ) {
@@ -47,6 +49,7 @@ internal val ApartmentType.roInitializeType: Int
         ApartmentType.MultiThreaded -> 1
     }
 
+@InternalWinRTApi
 data class NativePointerResult(
     val hResultValue: Int,
     val pointer: RawAddress,

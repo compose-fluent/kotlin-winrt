@@ -7,4 +7,5 @@ package io.github.composefluent.winrt.runtime
  * but every successful reader receives the winning value. Failed initialization can
  * be retried. Losing candidates must not require explicit ownership cleanup.
  */
+@InternalWinRTApi
 expect fun <T> winRTProjectionLazy(initializer: () -> T): Lazy<T>

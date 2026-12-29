@@ -80,7 +80,7 @@ class JvmReferencePublicationTest(private val kotlinVersion: String) {
             val descriptor = archive.getEntry("META-INF/kotlin-winrt/binary-contract.json")
             assertNotNull(descriptor)
             val contents = archive.getInputStream(descriptor).bufferedReader().use { it.readText() }
-            assertTrue(contents.contains("\"kotlinCompilerVersion\": \"$kotlinVersion\""))
+            assertTrue(contents.contains("\"kotlinCompilerVersion\":\"$kotlinVersion\""))
             assertTrue(contents.contains("\"fingerprint\""))
         }
         write("consumer/settings.gradle", """

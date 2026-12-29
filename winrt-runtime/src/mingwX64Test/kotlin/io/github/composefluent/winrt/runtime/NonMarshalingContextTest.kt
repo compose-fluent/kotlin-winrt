@@ -32,6 +32,8 @@ class NonMarshalingContextTest {
                             worker.execute(TransferMode.SAFE, { reference }) { foreign ->
                                 RuntimeScope.initializeSingleThreaded().use {
                                     repeat(2) { assertRegistrationFailure { foreign.pointer } }
+                                    assertRegistrationFailure { foreign.acquireOwnedPointer() }
+                                    assertRegistrationFailure { foreign.getRefPointer() }
                                 }
                             }.result
                         } finally {

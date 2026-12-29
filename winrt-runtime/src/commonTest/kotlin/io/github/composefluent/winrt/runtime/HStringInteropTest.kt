@@ -177,10 +177,11 @@ class HStringInteropTest {
             }
         }
 
-        withNativeHStringReferenceAbi("recovered") { handle, pointerOut ->
+        // Keep the retry within the failed input's capacity. A larger JVM frame can move.
+        withNativeHStringReferenceAbi("retry") { handle, pointerOut ->
             assertEquals(failedOut, PlatformAbi.pointerKey(pointerOut))
             assertEquals(0L, PlatformAbi.pointerKey(PlatformAbi.readPointer(pointerOut)))
-            assertEquals("recovered", NativeStringMarshaller.fromAbi(handle))
+            assertEquals("retry", NativeStringMarshaller.fromAbi(handle))
         }
     }
 
@@ -193,7 +194,8 @@ class HStringInteropTest {
             if (depth == 0) {
                 return
             }
-            val value = "depth-$depth"
+            // Seven code units and a terminator fill the Native scratch area.
+            val value = if (depth % 2 == 0) "a\u0000\uD83D\uDE03bc$depth" else "depth-0$depth"
             withNativeHStringReferenceAbi(value) { handle, pointerOut ->
                 val handleKey = PlatformAbi.pointerKey(handle)
                 val outputKey = PlatformAbi.pointerKey(pointerOut)
@@ -205,6 +207,10 @@ class HStringInteropTest {
                 verifyDepth(depth - 1)
 
                 assertEquals(value, NativeStringMarshaller.fromAbi(handle))
+                val buffer = WinRTPlatformApi.windowsGetStringRawBufferRaw(handle, pointerOut)
+                assertEquals(value.length, PlatformAbi.readInt32(pointerOut))
+                val terminator = PlatformAbi.slice(buffer, value.length.toLong() * Char.SIZE_BYTES, Char.SIZE_BYTES.toLong())
+                assertEquals('\u0000', PlatformAbi.readChar16(terminator))
                 assertTrue(activeHandles.remove(handleKey))
                 assertTrue(activeOutputs.remove(outputKey))
             }

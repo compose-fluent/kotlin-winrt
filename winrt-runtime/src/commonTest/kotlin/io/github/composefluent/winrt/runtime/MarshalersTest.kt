@@ -2,11 +2,96 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MarshalersTest {
+    @Test
+    fun pointer_arrays_keep_the_original_owners_and_clear_failed_replacements() {
+        val iid = Guid("a2c38f96-b389-4474-a24b-e70b8776d3b0")
+        val host = WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+            runtimeClassName = "Test.ArrayItem",
+        )
+        val failure = IllegalArgumentException("conversion")
+        val adapter = WinRTReferenceValueAdapter<Int>("Test.ArrayItem", WinRTTypeSignature.int32(), { error("unused") }) {
+            if (it < 0) throw failure
+            host.createReference(iid)
+        }
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        val pointer = host.borrowCachedInterfacePointer(iid)
+        fun count() = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        try {
+            val baseline = count()
+            val inspectables = Marshaler.referenceValueAdapter(WinRTReferenceValueAdapters.inspectable)
+            val transferred = host.createReference(iid).use { reference ->
+                reference.asInspectable().use { source ->
+                    assertNotNull(inspectables.fromManagedArray(arrayOf(source, source)))
+                }
+            }
+            transferred.use {
+                assertEquals(baseline + 2u, count())
+                val first = PlatformAbi.readPointerAt(it.data, 0)
+                assertEquals(first, PlatformAbi.readPointerAt(it.data, 1))
+                assertEquals(baseline + 2u, WinRTInspectableComObject.tryProbeReferenceCount(first))
+            }
+            assertEquals(baseline, count())
+
+            val values = arrayOf(1, null, 2)
+            assertNotNull(marshaler.fromManagedArray(values)).use { array ->
+                assertEquals(baseline + 2u, count())
+                PlatformAbi.writePointerAt(array.data, 0, PlatformAbi.nullPointer)
+            }
+            assertEquals(baseline, count())
+            val bad = arrayOf(1, -1)
+            assertSame(failure, assertFailsWith<IllegalArgumentException> { marshaler.fromManagedArray(bad) })
+            assertEquals(baseline, count())
+            PlatformAbi.confinedScope().use { scope ->
+                val data = PlatformAbi.allocatePointerArray(scope, 2)
+                repeat(2) { PlatformAbi.writePointerAt(data, it, PlatformAbi.nullPointer) }
+                marshaler.copyManagedArray(arrayOf(1, 2), data)
+                assertEquals(baseline + 2u, count())
+                assertSame(failure, assertFailsWith<IllegalArgumentException> { marshaler.copyManagedArray(bad, data) })
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+                marshaler.disposeAbiArray(2, data)
+                assertEquals(baseline, count())
+            }
+        } finally {
+            host.releaseManagedReference()
+        }
+    }
+
+    @Test
+    fun pointer_array_rollback_closes_every_input_and_preserves_the_conversion_error() {
+        val closed = mutableListOf<Int>()
+        val conversion = IllegalArgumentException("conversion")
+        val cleanup = IllegalStateException("cleanup")
+        val adapter = object : WinRTReferenceValueAdapter<Int>(
+            "Test.Input", WinRTTypeSignature.int32(), { error("unused") }, { error("unused") },
+        ) {
+            override fun createInputMarshaler(value: Int): WinRTObjectMarshaler {
+                if (value < 0) throw conversion
+                return WinRTObjectMarshaler(PlatformAbi.nullPointer) {
+                    closed += value
+                    if (value == 1) throw cleanup
+                }
+            }
+        }
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        val failure = assertFailsWith<IllegalArgumentException> { marshaler.createMarshalerArray(arrayOf(1, null, 2, -1)) }
+        assertSame(conversion, failure)
+        assertEquals(listOf(cleanup), failure.suppressedExceptions)
+        assertEquals(listOf(1, 2), closed)
+
+        val array = assertNotNull(marshaler.createMarshalerArray(arrayOf(1, 3)))
+        assertSame(cleanup, assertFailsWith<IllegalStateException> { array.close() })
+        array.close()
+        assertEquals(listOf(1, 2, 1, 3), closed)
+    }
+
     @Test
     fun fixed_descriptors_reuse_operations_and_keep_array_lifetimes_independent() {
         assertSame(MarshalBlittable.int32(), Marshaler.int32())
@@ -16,10 +101,52 @@ class MarshalersTest {
 
         val ints = Marshaler.int32()
         assertNotNull(ints.createMarshalerArray(arrayOf(7, 11))).use { first ->
+            assertEquals(7, ints.getAbi(first.data))
+            assertEquals(emptyList(), ints.fromAbiArray(0, first.data))
+            assertFailsWith<IllegalArgumentException> { ints.fromAbiArray(-1, first.data) }
+            val single = assertNotNull(ints.fromAbiArray(1, first.data))
+            assertEquals(listOf(7), single)
+            assertFailsWith<IndexOutOfBoundsException> { single[1] }
             assertNotNull(ints.createMarshalerArray(arrayOf(13, null, 17))).use { second ->
                 assertEquals(listOf(13, 0, 17), ints.fromAbiArray(second.length, second.data))
+                ints.copyAbi(first.data, second.data)
+                assertEquals(listOf(7, 0, 17), ints.fromAbiArray(second.length, second.data))
             }
             assertEquals(listOf(7, 11), ints.fromAbiArray(first.length, first.data))
+        }
+    }
+
+    @Test
+    fun scalar_array_creation_and_fill_use_the_same_element_layout() {
+        fun <T : Any> roundTrip(marshaler: Marshaler<T>, values: Array<out T?>, zero: T) {
+            val expected = listOf(values.first(), zero)
+            assertNotNull(marshaler.createMarshalerArray(values)).use { input ->
+                assertNotNull(marshaler.fromManagedArray(values)).use { output ->
+                    assertEquals(expected, marshaler.fromAbiArray(input.length, input.data))
+                    marshaler.copyManagedArray(values.reversedArray(), output.data)
+                    assertEquals(expected.reversed(), marshaler.fromAbiArray(output.length, output.data))
+                }
+                assertEquals(expected, marshaler.fromAbiArray(input.length, input.data))
+            }
+        }
+        roundTrip(Marshaler.int8(), arrayOf(Byte.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint8(), arrayOf(UByte.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int16(), arrayOf(Short.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint16(), arrayOf(UShort.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int32(), arrayOf(Int.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint32(), arrayOf(UInt.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int64(), arrayOf(Long.MIN_VALUE, null), 0L)
+        roundTrip(Marshaler.uint64(), arrayOf(ULong.MAX_VALUE, null), 0uL)
+        roundTrip(Marshaler.float32(), arrayOf(-1.5f, null), 0f)
+        roundTrip(Marshaler.float64(), arrayOf(2.25, null), 0.0)
+        roundTrip(Marshaler.boolean(), arrayOf(true, null), false)
+        roundTrip(Marshaler.char16(), arrayOf('\uFFFF', null), '\u0000')
+        roundTrip(Marshaler.guid(), arrayOf(IID.IUnknown, null), Guid.fromLittleEndianBytes(ByteArray(Guid.BYTE_SIZE)))
+        assertNull(Marshaler.int32().createMarshalerArray(null))
+        assertNull(Marshaler.int32().fromManagedArray(null))
+        assertNotNull(Marshaler.int32().fromManagedArray(emptyArray())).use {
+            assertEquals(0, it.length)
+            assertTrue(PlatformAbi.isNull(it.data))
         }
     }
 
@@ -27,15 +154,22 @@ class MarshalersTest {
     fun uint8_arrays_keep_owned_copies_and_fill_the_existing_destination() {
         val source = arrayOf<UByte?>(255u, null, 128u)
         val expected = listOf<UByte>(255u, 0u, 128u)
-        assertNotNull(WinRTAbiArray.fromUInt8Array(source)).use { abi ->
+        val snapshot = assertNotNull(WinRTAbiArray.fromUInt8Array(source)).use { abi ->
             source.fill(1u)
             val copy = WinRTAbiArray.readUInt8Array(abi.length, abi.data)
-            assertEquals(expected, copy.toList())
+            val decoded = assertNotNull(Marshaler.uint8().fromAbiArray(abi.length, abi.data))
+            assertEquals(listOf(true, false, true), Marshaler.boolean().fromAbiArray(abi.length, abi.data))
             PlatformAbi.writeInt8(abi.data, 12)
             abi.copyUInt8To(source)
             assertEquals(listOf<UByte>(12u, 0u, 128u), source.toList())
             assertEquals(expected, copy.toList())
+            decoded
         }
+        assertEquals(expected, snapshot)
+        assertFailsWith<IndexOutOfBoundsException> { snapshot[snapshot.size] }
+        val iterator = snapshot.iterator()
+        expected.forEach { assertEquals(it, iterator.next()) }
+        assertFailsWith<NoSuchElementException> { iterator.next() }
     }
 
     @Test
@@ -84,9 +218,31 @@ class MarshalersTest {
             stringMarshaler.disposeAbi(abi)
         }
 
-        stringMarshaler.fromManagedArray(arrayOf("one", "two")).use { abiArray ->
-            assertNotNull(abiArray)
-            assertEquals(listOf("one", "two"), stringMarshaler.fromAbiArray(abiArray.length, abiArray.data))
+        // An authored WinRT method transfers the length and the table to the ABI
+        // caller, which releases the elements and returns the table to COM.
+        val returned = assertNotNull(stringMarshaler.fromManagedArray(arrayOf("one", "two")))
+        try {
+            assertEquals(listOf("one", "two"), stringMarshaler.fromAbiArray(returned.length, returned.data))
+        } finally {
+            try {
+                stringMarshaler.disposeAbiArray(returned.length, returned.data)
+            } finally {
+                WinRTPlatformApi.coTaskMemFreeRaw(returned.data)
+            }
+        }
+
+        // Input arrays can overlap and close in either order. The second array
+        // must stay readable even after the first and its storage are gone.
+        val adapter = Marshaler.referenceValueAdapter(WinRTReferenceValueAdapters.string)
+        for (input in listOf(stringMarshaler, adapter)) {
+            val first = assertNotNull(input.createMarshalerArray(arrayOf("one", null, "", "two")))
+            first.use {
+                assertEquals(listOf("one", "", "", "two"), input.fromAbiArray(it.length, it.data))
+                assertNotNull(input.createMarshalerArray(arrayOf("a\u0000b", "😀"))).use { second ->
+                    first.close()
+                    assertEquals(listOf("a\u0000b", "😀"), input.fromAbiArray(second.length, second.data))
+                }
+            }
         }
     }
 
@@ -289,6 +445,35 @@ class MarshalersTest {
             }
         }
         ComWrappersSupport.clearRegistriesForTests()
+    }
+
+    @Test
+    fun retiring_a_delegate_handle_leaves_the_new_cache_generation_available() {
+        val iid = Guid("99999999-9999-9999-9999-999999999980")
+        var creations = 0
+        var releases = 0
+        val projected = object : WinRTManagedDelegateStorage(), WinRTProjectedDelegate {
+            override fun createWinRTDelegateHandle(): WinRTDelegateHandle {
+                creations++
+                return WinRTDelegateBridge.createUnitDelegate(iid, emptyList()) {}.also {
+                    it.addCleanupAction { releases++ }
+                }
+            }
+        }
+        fun marshal() = WinRTDelegateBridge.createProjectedDelegateArgument(projected)
+
+        marshal().use { old ->
+            ProjectedDelegateCcwCache.clearForTests()
+            marshal().use { current ->
+                assertTrue(old.abi != current.abi)
+                old.close()
+                assertEquals(1, releases)
+                marshal().use { next -> assertEquals(current.abi, next.abi) }
+                assertEquals(2, creations)
+            }
+        }
+        assertEquals(2, releases)
+        assertNull(projected.cachedDelegateCcw)
     }
 
     @Test

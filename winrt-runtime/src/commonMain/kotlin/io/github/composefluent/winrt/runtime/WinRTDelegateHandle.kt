@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
+@InternalWinRTApi
 class WinRTDelegateHandle internal constructor(
     val descriptor: WinRTDelegateDescriptor,
     callback: ((List<Any?>) -> Any?)?,
@@ -220,7 +221,9 @@ class WinRTDelegateHandle internal constructor(
         host.addCleanupAction(action)
     }
 
-    internal fun registerCacheCleanup(value: WinRTProjectedDelegate) {
+    internal fun isCachedIn(generation: Any): Boolean = callbackState?.cacheGeneration === generation
+
+    internal fun registerCacheCleanup(value: WinRTProjectedDelegate, generation: Any?) {
         // Generated adapters are the CCW target; only runtime adapters whose
         // callback is a distinct object need separate weak identity storage.
         if (ownedTarget === value || host.managedValue === value) {
@@ -228,6 +231,10 @@ class WinRTDelegateHandle internal constructor(
         } else {
             callbackStateForCache().cachedIdentity = ManagedWeakTarget.of(value)
         }
+        // Generated adapters publish their host directly. Only a compatibility
+        // handle in an adapter's own CCW slot needs this marker, initialized
+        // before publishing that handle and never rewritten on final release.
+        if (generation != null) callbackStateForCache().cacheGeneration = generation
         host.setCleanupState(this, cachedDelegateCleanup)
     }
 
@@ -249,6 +256,7 @@ class WinRTDelegateHandle internal constructor(
         var ownedCallback = callback.takeUnless { initialNativeReference }
         val callbackReference = ManagedWeakTarget.of(callback)
         var cachedIdentity = ManagedWeakTarget.of<WinRTProjectedDelegate>(null)
+        var cacheGeneration: Any? = null
     }
 
     private fun takeInitialNativeReference(initialState: Long = lifecycle.value, allowClosed: Boolean = false): Boolean {

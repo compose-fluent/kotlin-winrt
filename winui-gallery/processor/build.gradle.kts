@@ -7,7 +7,7 @@ kotlin.compilerOptions.freeCompilerArgs.add("-Xcontext-parameters")
 sourceSets.main { resources.srcDir("../catalog") }
 dependencies {
     implementation(project(":winui-gallery:code-document"))
-    implementation("com.google.devtools.ksp:symbol-processing-api:2.3.10")
+    implementation(libs.ksp.api)
     implementation(libs.kotlinx.serialization.json)
     // K2 LightTree syntax parsing; no K1 analysis or binding context.
     implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")

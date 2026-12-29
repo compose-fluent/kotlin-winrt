@@ -38,10 +38,7 @@ abstract class VerifyBinaryMarkerAbsentTask : DefaultTask() {
     @get:Input
     abstract val methodNamePrefixes: SetProperty<String>
 
-    /**
-     * Optional prefixes used to scope marker checks to entries inside packed KLIB archives.
-     * Directory-based artifacts continue to inspect every file.
-     */
+    /** Entry paths relative to the KLIB root, whether packed or unpacked. Empty selects all files. */
     @get:Input
     abstract val archiveEntryPrefixes: SetProperty<String>
 
@@ -64,41 +61,35 @@ abstract class VerifyBinaryMarkerAbsentTask : DefaultTask() {
     fun verifyMarkerIsAbsent() {
         val report = verificationReport.get().asFile.toPath()
         try {
-            val files = binaryArtifacts.files
-                .asSequence()
-                .flatMap { artifact ->
-                    if (artifact.isDirectory) {
-                        artifact.walkTopDown().filter(File::isFile)
-                    } else {
-                        sequenceOf(artifact).filter(File::isFile)
-                    }
-                }
-                .toList()
-            check(files.isNotEmpty()) {
-                "Missing ${artifactDescription.get()} binary artifacts."
-            }
-            val contents = files.asSequence()
-                .flatMap(::readBinaryContents)
-                .toList()
             val markerBytes = markers.get().associateWith(String::encodeToByteArray)
-            val requiredMarkerBytes = requiredMarkers.get().associateWith(String::encodeToByteArray)
+            val requiredMarkerBytes = requiredMarkers.get().associateWithTo(linkedMapOf(), String::encodeToByteArray)
             check(markerBytes.isNotEmpty() || requiredMarkerBytes.isNotEmpty()) {
                 "At least one forbidden or required marker is needed for ${artifactDescription.get()}."
             }
             val scopedPrefixes = methodNamePrefixes.get()
-            val match = contents.firstNotNullOfOrNull { content ->
-                findForbiddenMarker(content, markerBytes, scopedPrefixes)
-            }
-            check(match == null) {
-                val (containingFile, marker, methodName) = match!!
-                val methodSuffix = methodName?.let { " method '$it'" }.orEmpty()
-                "Forbidden WinRT call-site marker '$marker' escaped lowering in " +
-                    "${containingFile.path}$methodSuffix."
-            }
-            requiredMarkerBytes.forEach { (marker, bytes) ->
-                check(contents.any { content -> content.bytes.containsSequence(bytes) }) {
-                    "Required WinRT call-site marker '$marker' was not emitted in ${artifactDescription.get()}."
+            val entryPrefixes = archiveEntryPrefixes.get()
+            var checkedAny = false
+            for (artifact in binaryArtifacts.files) {
+                var selected = false
+                visitBinaryContents(artifact, entryPrefixes) { content ->
+                    selected = true
+                    val match = findForbiddenMarker(content, markerBytes, scopedPrefixes)
+                    check(match == null) {
+                        val (containingFile, marker, methodName) = match!!
+                        val methodSuffix = methodName?.let { " method '$it'" }.orEmpty()
+                        "Forbidden WinRT call-site marker '$marker' escaped lowering in " +
+                            "${containingFile.path}$methodSuffix."
+                    }
+                    requiredMarkerBytes.values.removeAll { content.bytes.containsSequence(it) }
                 }
+                check(selected || entryPrefixes.isEmpty()) {
+                    "Missing ${artifactDescription.get()} entries under ${entryPrefixes.joinToString()} in $artifact."
+                }
+                checkedAny = checkedAny || selected
+            }
+            check(checkedAny) { "Missing ${artifactDescription.get()} binary artifacts." }
+            check(requiredMarkerBytes.isEmpty()) {
+                "Required WinRT call-site marker '${requiredMarkerBytes.keys.first()}' was not emitted in ${artifactDescription.get()}."
             }
             val reportContent = "verified=true\nartifactDescription=${artifactDescription.get()}\n"
             if (!java.nio.file.Files.isRegularFile(report) || java.nio.file.Files.readString(report) != reportContent) {
@@ -195,23 +186,22 @@ abstract class VerifyBinaryMarkerAbsentTask : DefaultTask() {
             get() = entryName?.let { "${file.absolutePath}!/$it" } ?: file.absolutePath
     }
 
-    private fun readBinaryContents(file: File): Sequence<BinaryContent> = sequence {
-        if (!file.extension.equals("klib", ignoreCase = true)) {
-            yield(BinaryContent(file = file, bytes = file.readBytes()))
-            return@sequence
-        }
-        val entryPrefixes = archiveEntryPrefixes.get()
-        ZipFile(file).use { archive ->
-            archive.entries().asSequence()
-                .filterNot { it.isDirectory }
-                .filter { entry ->
-                    entryPrefixes.isEmpty() || entryPrefixes.any(entry.name::startsWith)
-                }
-                .forEach { entry ->
-                    archive.getInputStream(entry).use { input ->
-                        yield(BinaryContent(file, entry.name, input.readBytes()))
+    private fun visitBinaryContents(root: File, prefixes: Set<String>, visit: (BinaryContent) -> Unit) {
+        fun selected(path: String) = prefixes.isEmpty() || prefixes.any(path::startsWith)
+
+        // Check one entry at a time. A full SDK KLIB can be much larger than the Gradle heap.
+        for (file in root.walkTopDown().filter(File::isFile)) {
+            if (file.extension.equals("klib", ignoreCase = true)) {
+                ZipFile(file).use { archive ->
+                    for (entry in archive.entries()) {
+                        if (entry.isDirectory || !selected(entry.name)) continue
+                        val bytes = archive.getInputStream(entry).use { it.readBytes() }
+                        visit(BinaryContent(file, entry.name, bytes))
                     }
                 }
+            } else if (prefixes.isEmpty() || selected(file.relativeTo(root).invariantSeparatorsPath)) {
+                visit(BinaryContent(file = file, bytes = file.readBytes()))
+            }
         }
     }
 

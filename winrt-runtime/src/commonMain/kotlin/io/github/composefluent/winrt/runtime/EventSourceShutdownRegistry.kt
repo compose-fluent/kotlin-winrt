@@ -16,25 +16,30 @@ internal object EventSourceShutdownRegistry {
 
     fun registerCallback(
         objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
+        state: EventSourceState<*>,
         token: EventRegistrationToken,
         removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ): AutoCloseable = register(CallbackRegistration(objectReference, state, token, removeHandler))
+    ): AutoCloseable {
+        state.prepareCallbackRemoval(token, removeHandler)
+        return register(objectReference, state.getWeakReferenceForCache())
+    }
 
+    // A state is published at most once. Its weak cache record is also
+    // the shutdown revoker, so the registry need not allocate a second node.
     fun registerVtable(
-        objectReference: ComObjectReference,
+        objectReference: Any,
         state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
         removeHandlerSlot: Int,
-    ): AutoCloseable = register(VtableRegistration(objectReference, state, token, removeHandlerSlot))
+    ): AutoCloseable {
+        state.removeHandlerSlot = removeHandlerSlot
+        return register(objectReference, state)
+    }
 
-    private fun register(registration: Registration): AutoCloseable {
-        // C++/WinRT event_revoker keeps the weak publisher, method and token in
-        // one owner. The Kotlin shutdown registry also links that same owner;
-        // no numeric identity, dictionary entry or bound close callback is needed.
+    private fun register(objectReference: Any, registration: Registration): AutoCloseable {
+        registration.initialize(objectReference)
         lock.withLock {
             registration.previous = last
-            if (last == null) first = registration else last!!.next = registration
+            if (last == null) first = registration else last!!.nextRegistration = registration
             last = registration
             registration.linked = true
         }
@@ -51,11 +56,11 @@ internal object EventSourceShutdownRegistry {
         lock.withLock {
             if (registration.linked) {
                 val previous = registration.previous
-                val next = registration.next
-                if (previous == null) first = next else previous.next = next
-                if (next == null) last = previous else next.previous = previous
+                val nextRegistration = registration.nextRegistration
+                if (previous == null) first = nextRegistration else previous.nextRegistration = nextRegistration
+                if (nextRegistration == null) last = previous else nextRegistration.previous = previous
                 registration.previous = null
-                registration.next = null
+                registration.nextRegistration = null
                 registration.linked = false
             }
         }
@@ -73,7 +78,7 @@ internal object EventSourceShutdownRegistry {
             while (current != null) {
                 current.linked = false
                 current.previous = null
-                current = current.next
+                current = current.nextRegistration
             }
             snapshot
         }
@@ -82,25 +87,53 @@ internal object EventSourceShutdownRegistry {
         // Preserve insertion order and never invoke COM/user code under lock.
         while (remaining != null) {
             val current = remaining
-            remaining = current.next
-            current.next = null
+            remaining = current.nextRegistration
+            current.nextRegistration = null
             action(current)
         }
     }
 
-    private abstract class Registration(
-        objectReference: ComObjectReference,
-        private val state: EventSourceState.CacheReference,
-        protected val token: EventRegistrationToken,
-    ) : AutoCloseable {
+    internal abstract class Registration(state: EventSourceState<*>, initialPhase: Byte) : EventStateReference(state), AutoCloseable {
+        protected abstract val cacheRecord: EventSourceState.CacheReference
+        // Close publishes this before cache eviction. Admission reads it under a different lock.
+        @kotlin.concurrent.Volatile
+        var phase = initialPhase
+
         private val closed = atomic(0)
-        // The registry only reads these weak targets. Native can use each target's
-        // GC weak handle directly, just as the projected WeakReference does.
-        private val publisher = ManagedWeakTarget.of(objectReference)
-        private val objectPointerKey = PlatformAbi.pointerKey(objectReference.pointer)
-        private val interfaceId = objectReference.interfaceId
+        // Keep a fallback during reentrant cache admission. Only a weak handle
+        // may remain after publication, and agile cached publishers need none.
+        @kotlin.concurrent.Volatile
+        private var publishing: Any? = null
+        private var publisher = ManagedWeakTarget.of<Any>(null)
+        private lateinit var interfaceId: Guid
+        private var objectPointerKey = 0L
+
+        fun initialize(reference: Any) {
+            check(!::interfaceId.isInitialized)
+            objectPointerKey = PlatformAbi.pointerKey(EventPublisher(reference).pointer)
+            interfaceId = EventPublisher(reference).interfaceId
+            if (cacheRecord.removeHandlerSlot != 0 &&
+                (reference is WinRTObjectBase<*> || (reference as ComObjectReference).isAgileEventPublisher)
+            ) publishing = reference else publisher = ManagedWeakTarget.of(reference)
+        }
+
+        fun finishAdmission() {
+            val owner = publishing ?: return
+            try {
+                if (cacheRecord.publisherIdentity == null) publisher = ManagedWeakTarget.of(owner)
+            } finally {
+                publishing = null
+            }
+        }
+
+        private fun fallback(): Any? = when (val owner = publishing ?: publisher.get()) {
+            is WinRTObjectBase<*> -> owner.takeUnless { it.isObjectDisposed }
+            is ComObjectReference -> owner.takeUnless { it.isDisposed }
+            else -> null
+        }
+
         var previous: Registration? = null
-        var next: Registration? = null
+        var nextRegistration: Registration? = null
         var linked = false
 
         final override fun close() = unregister(this)
@@ -112,51 +145,48 @@ internal object EventSourceShutdownRegistry {
         fun closeForShutdown() {
             if (!closed.compareAndSet(0, 1)) return
             runCatching {
+                val state = cacheRecord
                 val resolvedState = state.get() ?: return@runCatching
-                if (publisher.get()?.takeUnless { it.isDisposed }?.isCallableInCurrentContext == false) return@runCatching
-                val resolved = EventSourceCache.resolveForShutdown(objectPointerKey, state, interfaceId) {
+                if ((fallback() as? ComObjectReference)?.isCallableInCurrentContext == false) return@runCatching
+                val pointer = EventSourceCache.resolveOwnedForShutdown(objectPointerKey, state, interfaceId) {
                     return@runCatching
                 }
-                if (!resolvedState.beginShutdownRemoval()) {
-                    resolved?.close()
-                    return@runCatching
-                }
-                try {
-                    if (resolved != null) {
-                        resolved.use { remove(it) }
-                    } else {
-                        publisher.get()?.takeUnless { it.isDisposed }?.let { remove(it) }
+                if (!PlatformAbi.isNull(pointer) && state.removeHandlerSlot != 0) {
+                    // Resolve gave this apartment an owned pointer to the requested
+                    // interface. No wrapper or agility query is needed for one call.
+                    removeAndClose(resolvedState, release = { disposeComAbi(pointer) }) {
+                        StandardDelegates.removeEventHandlerAbi(
+                            pointer.asRawComPtr(), state.removeHandlerSlot, resolvedState.abiToken,
+                        )
                     }
-                } finally {
-                    resolvedState.close()
+                } else {
+                    // Custom callbacks may keep the reference or inspect its context.
+                    val resolved = if (PlatformAbi.isNull(pointer)) null else runCatching {
+                        createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
+                    }.getOrNull()
+                    removeAndClose(resolvedState, release = { resolved?.close() }) {
+                        val target = resolved ?: fallback()
+                        if (target != null) remove(target, resolvedState)
+                    }
                 }
             }
         }
 
-        protected abstract fun remove(objectReference: ComObjectReference)
-    }
-
-    private class CallbackRegistration(
-        objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
-        removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ) : Registration(objectReference, state, token) {
-        private val removeHandler = ManagedWeakTarget.of(removeHandler)
-
-        override fun remove(objectReference: ComObjectReference) {
-            removeHandler.get()?.invoke(objectReference, token)
+        private inline fun removeAndClose(state: EventSourceState<*>, release: () -> Unit, remove: () -> Unit) {
+            var claimed = false
+            try {
+                try {
+                    claimed = state.beginShutdownRemoval()
+                    if (claimed) remove()
+                } finally {
+                    // A concurrent removal can win while Resolve is running.
+                    release()
+                }
+            } finally {
+                if (claimed) state.close()
+            }
         }
-    }
 
-    private class VtableRegistration(
-        objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
-        private val removeHandlerSlot: Int,
-    ) : Registration(objectReference, state, token) {
-        override fun remove(objectReference: ComObjectReference) {
-            StandardDelegates.removeEventHandler(objectReference, removeHandlerSlot, token)
-        }
+        protected abstract fun remove(objectReference: Any, resolvedState: EventSourceState<*>)
     }
 }

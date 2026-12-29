@@ -168,10 +168,14 @@ fun main(args: Array<String>) {
     }
     Files.createDirectories(output)
     Files.walk(output).use { paths -> paths.filter(Files::isRegularFile).forEach { path ->
-        if (output.relativize(path) !in selected) Files.delete(path)
+        // Windows Path equality ignores case. The XAML header derives the Kotlin class
+        // name from the actual file name, which overwriting an existing file preserves.
+        val source = selected[output.relativize(path)]
+        if (source == null || source.fileName.toString() != path.fileName.toString()) Files.delete(path)
     } }
     selected.forEach { (relative, path) ->
-        val target = output.resolve(relative)
+        // A UWP overlay can replace a map value while keeping the original key's spelling.
+        val target = output.resolve(relative).resolveSibling(path.fileName)
         Files.createDirectories(target.parent)
         val source = try { selectGalleryVariant(Files.readString(path), winUI2) }
         catch (error: IllegalStateException) { throw IllegalStateException("$path: ${error.message}", error) }

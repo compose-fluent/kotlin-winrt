@@ -1,4 +1,5 @@
 @file:OptIn(
+    kotlin.experimental.ExperimentalNativeApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
@@ -7,7 +8,7 @@
 
 package io.github.composefluent.winrt.runtime
 
-import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_matching_type_name_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_matching_type_name_fast
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.UShortVar
 import kotlinx.cinterop.get
@@ -30,60 +31,75 @@ private external fun compareNameBytes(left: NativePtr, right: NativePtr, byteCou
 internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
     private class Entry(val hash: Int, val name: String, val type: KClass<*>?) {
         val blank = name.isBlank()
-        val characters: ULong
-            get() = if (blank || name.length > maxLeafNameLength) 0uL else name.nativeAddressOf(0).rawValue.toLong().toULong()
+        val length = name.length
+        val chars = if (blank || length > maxLeafNameLength) 0uL else name.nativeAddressOf(0).rawValue.toLong().toULong()
+    }
+
+    private class Generation {
+        @Volatile var entries = AtomicArray(arrayOfNulls<Entry>(16))
+        @Volatile var first: Entry? = null
+        @Volatile var second: Entry? = null
     }
 
     private val lock = PlatformLock()
-    @Volatile private var entries = AtomicArray(arrayOfNulls<Entry>(16))
-    // Hints index the captured table. A stale or racing hint must still match the entire name.
-    @Volatile private var recentIndices = -1L
+    @Volatile private var generation = Generation()
     private var size = 0
-    private var revision = 0L
 
     actual fun get(name: String): KClass<*>? {
         val hash = spread(name.hashCode())
-        probe(entries, hash) { entry, _ -> if (entry.name == name) return entry.type }
-        return lock.withLock {
-            probe(entries, hash) { entry, _ -> if (entry.name == name) return@withLock entry.type }
-            resolveAndStore(hash, name)
+        probe(generation.entries, hash) { entry, _ -> if (entry.name == name) return entry.type }
+        while (true) {
+            val started = lock.withLock {
+                probe(generation.entries, hash) { entry, _ -> if (entry.name == name) return entry.type }
+                generation
+            }
+            // Registration retires this table while holding the mapping lock. Resolve
+            // outside the cache lock and retry if the mapping changed in the meantime.
+            val type = resolve(name)
+            lock.withLock {
+                if (started === generation) return store(hash, name, type)
+            }
         }
     }
 
     fun readOwnedTypeName(instance: RawComPtr, slot: Int): KClass<*>? {
-        val table = entries
-        val indices = recentIndices
-        val first = hint(table, indices.toInt())
-        val second = hint(table, (indices ushr 32).toInt())
-        val result = kotlin_winrt_matching_type_name_result(
+        val current = generation
+        val first = current.first
+        val second = current.second
+        val result = kotlin_winrt_matching_type_name_fast(
             instance.value.toULong(), slot.toUInt(),
-            first?.characters ?: 0uL, (first?.name?.length ?: 0).toUInt(),
-            second?.characters ?: 0uL, (second?.name?.length ?: 0).toUInt(),
+            first?.chars ?: 0uL, (first?.length ?: 0).toUInt(),
+            second?.chars ?: 0uL, (second?.length ?: 0).toUInt(),
         )
-        winRTKeepAlive(table)
+        winRTKeepAlive(first)
+        winRTKeepAlive(second)
         val name = RawAddress(result.getLongAt(0))
-        if (PlatformAbi.isNull(name)) {
-            WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
+        val hr = result.getIntAt(2)
+        if (name.value == 0L && hr >= 0) {
             val matched = when (result.getIntAt(3)) {
                 1 -> first
                 2 -> second
                 else -> null
             } ?: return null
             // COM may register a type reentrantly. Only the text survives invalidation.
-            return if (entries === table) matched.type else get(matched.name)
+            return if (generation === current) matched.type else get(matched.name)
         }
-        try {
-            WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
-            return lookupAbiName(name, { _, _ -> result.getIntAt(3) }) { index ->
-                recentIndices = (recentIndices shl 32) or index.toLong()
-            }
-        } finally {
-            WinRTPlatformApi.windowsDeleteStringRaw(name)
-        }
+        return readOwnedTypeNameMiss(name, hr, result.getIntAt(3), current)
     }
 
-    private fun hint(table: AtomicArray<Entry?>, index: Int): Entry? =
-        if (index in 0 until table.size) table.loadAt(index) else null
+    @NoNativeInline
+    private fun readOwnedTypeNameMiss(name: RawAddress, hr: Int, hash: Int, current: Generation): KClass<*>? {
+        try {
+            WinRTPlatformApi.checkSucceededRaw(hr)
+            return lookupAbiName(name, { _, _ -> hash }) { entry ->
+                // Never publish a pre-clear hit into a replacement generation.
+                current.second = current.first
+                current.first = entry
+            }
+        } finally {
+            if (name.value != 0L) windowsDeleteStringDirect(name.value)
+        }
+    }
 
     actual fun getAbiName(handle: RawAddress): KClass<*>? = lookupAbiName(handle, { chars, length ->
         var polynomial = 0
@@ -94,12 +110,12 @@ internal actual class TypeNameLookupCache actual constructor(private val resolve
     private inline fun lookupAbiName(
         handle: RawAddress,
         polynomial: (CPointer<UShortVar>, Int) -> Int,
-        remember: (Int) -> Unit,
+        remember: (Entry) -> Unit,
     ): KClass<*>? = withHStringChars(handle, null) { chars, length ->
         // Probe using the UTF-16 polynomial hash. The stored key always uses String.hashCode().
         // The String lookup on a miss also covers a runtime with a different hash implementation.
         val hash = spread(polynomial(chars, length))
-        probe(entries, hash) { entry, index ->
+        probe(generation.entries, hash) { entry, _ ->
             val name = entry.name
             if (name.length != length) return@probe
             val stored = name.nativeAddressOf(0)
@@ -112,7 +128,7 @@ internal actual class TypeNameLookupCache actual constructor(private val resolve
             winRTKeepAlive(name)
             if (equal) {
                 if (entry.blank) return@withHStringChars null
-                if (length <= maxLeafNameLength) remember(index)
+                if (length <= maxLeafNameLength) remember(entry)
                 return@withHStringChars entry.type
             }
         }
@@ -123,21 +139,16 @@ internal actual class TypeNameLookupCache actual constructor(private val resolve
     actual fun clear() {
         lock.withLock {
             // A reader may still be probing the previous generation.
-            if (size != 0) entries = AtomicArray(arrayOfNulls<Entry>(16))
+            generation = Generation()
             size = 0
-            revision++
         }
     }
 
-    private fun resolveAndStore(hash: Int, name: String): KClass<*>? {
-        val started = revision
-        val type = resolve(name)
-        // A reentrant registration can invalidate the lookup or populate another slot.
-        if (revision != started) return type
-        var table = entries
+    private fun store(hash: Int, name: String, type: KClass<*>?): KClass<*>? {
+        var table = generation.entries
         if (size >= table.size - table.size / 4) {
             table = grow(table)
-            entries = table
+            generation.entries = table
         }
         val index = probe(table, hash) { entry, _ -> if (entry.name == name) return entry.type }
         table.storeAt(index, Entry(hash, name.toNativePinnable(), type))

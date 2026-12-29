@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 enum class WinRTDelegateValueKind(
     internal val scalarReader: WinRTScalarValueReader<*>? = null,
     internal val mayOwnArgument: Boolean = false,

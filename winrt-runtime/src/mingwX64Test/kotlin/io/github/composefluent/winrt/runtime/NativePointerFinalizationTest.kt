@@ -17,12 +17,42 @@ import kotlin.native.concurrent.waitWorkerTermination
 import kotlin.native.runtime.GC
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.cinterop.*
 import platform.windows.GetCurrentThreadId
 
 // C++/WinRT IUnknown owns one Release without a managed root. The Native
 // adaptation must preserve that ownership through explicit close and GC.
 class NativePointerFinalizationTest {
+    @Test
+    fun closed_vector_keeps_one_compact_owner_until_the_last_read_finishes() {
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf(""), strings)
+        val releases = AtomicInt(0)
+        checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction {
+            releases.fetchAndAdd(1)
+        }
+        checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { list ->
+            val reference = list.nativeObject
+            kotlin.test.assertNull(reference.comPtr.installedSupport)
+            kotlin.test.assertSame(list, WinRTListProjection.fromBorrowedAbi(pointer, strings))
+            list.add("second\u0000\uD83D\uDE03")
+            assertEquals("", list[0])
+            assertEquals("second\u0000\uD83D\uDE03", list[1])
+            kotlin.test.assertNull(reference.comPtr.installedSupport)
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val lease = reference.beginCallWithState()
+            try {
+                list.close()
+                assertEquals(0, releases.load())
+                assertEquals(pointer.asRawComPtr(), reference.pointerForCallState(lease))
+            } finally {
+                reference.endCallWithState(lease)
+            }
+        }
+        assertEquals(1, releases.load())
+    }
+
     @Test
     fun typed_factory_result_keeps_its_pointer_through_close_and_releases_a_failed_wrapper_once() = withPointer { pointer ->
         // C++/WinRT factory CreateInstance returns take_ownership_from_abi.
@@ -49,6 +79,29 @@ class NativePointerFinalizationTest {
             }
         }
         kotlin.test.assertSame(expected, failure)
+        assertEquals(before + 2, pointerReleases.load())
+    }
+
+    @Test
+    fun generated_delegate_owns_projection_children_after_materialization() = withPointer { pointer ->
+        val type = WinRTTypeHandle("test.DelegateWithChildren", IID.IUnknown)
+        val delegate = object : WinRTGeneratedDelegateReference(null) {
+            override val primaryTypeHandle get() = type
+        }
+        delegate.attachRegistration(createNativeAgilePointerRegistration(pointer), pointer.asRawComPtr())
+        val child = IUnknownReference(createProjectedResultOwner(
+            pointer.asRawComPtr(), IID.IUnknown, WinRTObjectReferenceMarshalingType.Agile,
+        ))
+        val before = pointerReleases.load()
+        delegate.beginDelegateCall()
+        delegate.ownInterfaceReference(child)
+        val state = delegate.projectedObjectState
+        delegate.close()
+        assertTrue(child.isDisposed)
+        assertEquals(before + 1, pointerReleases.load())
+        kotlin.test.assertSame(state, delegate.projectedObjectState)
+        delegate.endDelegateCall()
+        delegate.close()
         assertEquals(before + 2, pointerReleases.load())
     }
 
@@ -173,6 +226,25 @@ class NativePointerFinalizationTest {
     }
 
     @Test
+    fun explicit_context_close_drops_the_cleanup_roots_while_the_owners_are_still_held() = withPointer { pointer ->
+        RuntimeScope.initializeMultithreaded().use {
+            val held = List(64) {
+                ComPtr.createForOwnedAbi(
+                    pointer.asRawComPtr(), IID.IUnknown, marshalingType = WinRTObjectReferenceMarshalingType.Standard,
+                )
+            }
+            drain()
+            val open = requireNotNull(GC.lastGCInfo).rootSet.stableReferences
+            held.forEach { it.close() }
+            drain()
+            val closed = requireNotNull(GC.lastGCInfo).rootSet.stableReferences
+            winRTKeepAlive(held)
+            assertTrue(open - closed >= held.size)
+            assertEquals(held.size, pointerReleases.load())
+        }
+    }
+
+    @Test
     fun repeated_abandoned_and_closed_owners_release_exactly_once() = withPointer { pointer ->
         repeat(8) {
             abandon(pointer, 4096, close = false)
@@ -236,6 +308,30 @@ class NativePointerFinalizationTest {
         }
         assertEquals(1, pointerReleases.load())
         assertEquals(GetCurrentThreadId().toInt(), pointerReleaseThread.load())
+    }
+
+    @Test
+    fun tracker_barrier_keeps_callbacks_and_agile_releases_ordered_across_reuse() = withPointer { pointer ->
+        ReferenceTrackerInteropTest.FakeReferenceTrackerHost.create().use { host ->
+            val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+            assertTrue(reference.tryInitializeReferenceTracker())
+            val observed = mutableListOf<Int>()
+            try {
+                host.onReferenceTrackingStarted = {
+                    check(ReferenceTrackerManager.deferFinalizerRelease { observed += pointerReleases.load() })
+                    repeat(17) { WaitedFinalizerReleases.releaseAgilePointer(pointer) }
+                    check(ReferenceTrackerManager.deferFinalizerRelease { observed += pointerReleases.load() })
+                    repeat(2) { WaitedFinalizerReleases.releaseAgilePointer(pointer) }
+                }
+                repeat(2) { ReferenceTrackerManager.collect() }
+                assertEquals(listOf(0, 17, 19, 36), observed)
+                assertEquals(38, pointerReleases.load())
+                assertEquals(GetCurrentThreadId().toInt(), pointerReleaseThread.load())
+            } finally {
+                reference.close()
+                host.releaseDisconnectedReferenceSources()
+            }
+        }
     }
 
     @Test

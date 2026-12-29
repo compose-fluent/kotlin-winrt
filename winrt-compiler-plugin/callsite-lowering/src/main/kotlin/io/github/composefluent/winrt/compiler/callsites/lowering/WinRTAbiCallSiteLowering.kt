@@ -9,14 +9,11 @@ import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irReturn
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.util.isNullable
-import java.util.Collections
-import java.util.WeakHashMap
 
-private val loweredFixedAbiFunctions = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrSimpleFunction, Boolean>()),
-)
+private var IrSimpleFunction.isFixedAbiLowered by irFlag(copyByDefault = false)
 
 /** No projected-type lookup, codec selection or ownership policy belongs in this pass. */
 internal fun lowerWinRTAbiCallSite(
@@ -24,7 +21,7 @@ internal fun lowerWinRTAbiCallSite(
     pluginContext: IrPluginContext,
     backend: WinRTDirectCallBackend,
 ) {
-    if (function in loweredFixedAbiFunctions) return
+    if (function.isFixedAbiLowered) return
     val parameters = function.parameters.filter { it.kind == IrParameterKind.Regular }
     require(function.typeParameters.isEmpty()) { "fixed ABI stubs cannot have type parameters" }
     require(parameters.size >= 2) { "fixed ABI stubs require a receiver and vtable slot" }
@@ -48,5 +45,5 @@ internal fun lowerWinRTAbiCallSite(
         carriers, parameters.drop(2).map { builder.irGet(it) },
     )) { "Cannot emit fixed ABI call" }
     function.body = builder.irBlockBody { +builder.irReturn(invocation) }
-    loweredFixedAbiFunctions.add(function)
+    function.isFixedAbiLowered = true
 }

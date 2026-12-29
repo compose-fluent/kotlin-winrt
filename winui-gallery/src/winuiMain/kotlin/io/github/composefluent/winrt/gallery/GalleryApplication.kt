@@ -68,7 +68,9 @@ class GalleryApplication : Application() {
             GalleryWindows.closeAll()
             notifications?.close(); notifications = null
         }
-        notifications = GalleryNotifications(checkNotNull(galleryWindow.window), galleryWindow)
+        if (GalleryXamlValidation.frames == null) {
+            notifications = GalleryNotifications(checkNotNull(galleryWindow.window), galleryWindow)
+        }
         appWindow.resize(GalleryPreferences.windowSize(1280, 900))
         // Register before reading rich activation, following the Windows App SDK
         // notification quickstart. COM launch can deliver its payload later via NotificationInvoked.

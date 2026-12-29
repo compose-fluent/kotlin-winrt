@@ -11,6 +11,11 @@ import kotlinx.cinterop.get
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
+import kotlin.time.TimeSource
+
+private val apartmentClockOrigin = TimeSource.Monotonic.markNow()
+
+internal actual fun apartmentTimeNanos(): Long = apartmentClockOrigin.elapsedNow().inWholeNanoseconds
 
 internal actual fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int {
     // IContextCallback is synchronous. Only the action crosses the GC boundary;

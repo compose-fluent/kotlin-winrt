@@ -1,11 +1,13 @@
 package io.github.composefluent.winrt.authoring
 
 import io.github.composefluent.winrt.runtime.ActivationResult
+import io.github.composefluent.winrt.runtime.AuthoredHostManifestRecord
 import io.github.composefluent.winrt.runtime.ComWrappersSupport
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.HString
 import io.github.composefluent.winrt.runtime.HResult
 import io.github.composefluent.winrt.runtime.IID
+import io.github.composefluent.winrt.runtime.InternalWinRTApi
 import io.github.composefluent.winrt.runtime.KnownHResults
 import io.github.composefluent.winrt.runtime.PlatformAbi
 import io.github.composefluent.winrt.runtime.PlatformRuntime
@@ -38,18 +40,18 @@ object WinRTAuthoringHostManifestLoader {
         return readContent(Files.readString(path), path.parent)
     }
 
-    private fun readContent(
-        content: String,
-        sourceDirectory: Path?,
-    ): WinRTAuthoringHostManifest =
-        WinRTAuthoringHostManifest(
-            assemblyName = readJsonString(content, "assemblyName").orEmpty(),
-            hostExportsClass = readJsonString(content, "hostExportsClass").orEmpty(),
-            targetArtifact = readJsonString(content, "targetArtifact").orEmpty(),
-            activatableClasses = readJsonStringArray(content, "activatableClasses"),
-            activatableClassTargets = readJsonStringMap(content, "activatableClassTargets"),
+    @OptIn(InternalWinRTApi::class)
+    private fun readContent(content: String, sourceDirectory: Path?): WinRTAuthoringHostManifest {
+        val host = AuthoredHostManifestRecord.parse(content)
+        return WinRTAuthoringHostManifest(
+            assemblyName = host.assemblyName,
+            hostExportsClass = host.hostExportsClass.orEmpty(),
+            targetArtifact = host.targetArtifact,
+            activatableClasses = host.activatableClasses,
+            activatableClassTargets = host.activatableClassTargets,
             sourceDirectory = sourceDirectory,
         )
+    }
 
     fun installFromDirectory(directory: Path) {
         install(readDirectory(directory))
@@ -161,33 +163,6 @@ object WinRTAuthoringHostManifestLoader {
                         "Initialize the generated host exports support before installing authoring manifests.",
                 ),
         )
-
-    private fun readJsonString(content: String, name: String): String? =
-        Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-            .find(content)
-            ?.groupValues
-            ?.get(1)
-            ?.decodeJsonString()
-
-    private fun readJsonStringArray(content: String, name: String): List<String> {
-        val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-            .find(content) ?: return emptyList()
-        return Regex(""""((?:\\.|[^"\\])*)"""")
-            .findAll(match.groupValues[1])
-            .map { it.groupValues[1].decodeJsonString() }
-            .toList()
-    }
-
-    private fun readJsonStringMap(content: String, name: String): Map<String, String> {
-        val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-            .find(content) ?: return emptyMap()
-        return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-            .findAll(match.groupValues[1])
-            .associate { it.groupValues[1].decodeJsonString() to it.groupValues[2].decodeJsonString() }
-    }
-
-    private fun String.decodeJsonString(): String =
-        replace("\\\"", "\"").replace("\\\\", "\\")
 
     private fun WinRTAuthoringHostManifest.runtimeClassNames(): List<String> =
         (activatableClasses + activatableClassTargets.keys).distinct()

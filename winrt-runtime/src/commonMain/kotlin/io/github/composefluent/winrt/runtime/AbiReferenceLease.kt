@@ -25,16 +25,4 @@ internal object AbiReferenceLeaseSupport {
             ownedReference = ownedReference,
             cleanup = cleanup,
         )
-
-    fun <T : AutoCloseable> borrowed(
-        reference: T,
-        cloneReference: (T) -> T,
-        abiOf: (T) -> RawAddress,
-    ): AbiReferenceLease<T> {
-        val owned = cloneReference(reference)
-        return AbiReferenceLease(
-            abi = abiOf(owned),
-            ownedReference = owned,
-        )
-    }
 }

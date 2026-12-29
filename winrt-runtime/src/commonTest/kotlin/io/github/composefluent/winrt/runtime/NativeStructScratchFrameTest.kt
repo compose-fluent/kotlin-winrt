@@ -4,8 +4,27 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 
 class NativeStructScratchFrameTest {
+    @Test
+    fun failed_activation_keeps_the_previous_frame_on_top_and_reuses_nested_storage() {
+        assertFailsWith<IllegalArgumentException> { acquireNativeStructScratchFrame(0, 8) }
+        acquireNativeStructScratchFrame(8, 8).use { outer ->
+            PlatformAbi.writeInt64(outer.pointer, 41L)
+            val cached = acquireNativeStructScratchFrame(8, 8).use { middle ->
+                assertFailsWith<IllegalArgumentException> { acquireNativeStructScratchFrame(8, 0) }
+                acquireNativeStructScratchFrame(8, 8).use { inner ->
+                    assertNotEquals(middle.pointer, inner.pointer)
+                    assertFailsWith<IllegalStateException> { middle.close() }
+                }
+                middle
+            }
+            acquireNativeStructScratchFrame(8, 8).use { assertSame(cached, it) }
+            assertEquals(41L, PlatformAbi.readInt64(outer.pointer))
+        }
+    }
+
     @Test
     fun query_interface_consumer_receives_owned_pointer_after_scratch_is_released() {
         // WinRT.Runtime2/InteropServices/Vtables/IUnknownVftbl.cs returns HRESULT

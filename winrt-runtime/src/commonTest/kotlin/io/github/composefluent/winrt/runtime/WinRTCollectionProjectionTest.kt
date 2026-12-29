@@ -9,6 +9,133 @@ import kotlin.test.assertTrue
 
 class WinRTCollectionProjectionTest {
     @Test
+    fun incoming_collection_arguments_keep_the_callers_reference_until_the_caller_releases_it() {
+        val strings = WinRTReferenceValueAdapters.string
+        fun checkInput(
+            pointer: RawAddress,
+            cached: Boolean = true,
+            project: (RawAddress) -> AutoCloseable?,
+        ) {
+            var releases = 0
+            checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+            fun count() = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+            try {
+                assertNull(project(RawAddress.Null))
+                assertEquals(1u, count())
+                checkNotNull(project(pointer)).use { received ->
+                    assertEquals(2u, count())
+                    if (cached) {
+                        assertSame(received, project(pointer))
+                        assertEquals(2u, count())
+                    }
+                }
+                assertEquals(0, releases)
+                assertEquals(1u, count())
+            } finally {
+                if (releases == 0) WinRTPlatformApi.releaseRaw(pointer)
+            }
+            assertEquals(1, releases)
+        }
+        val list = mutableListOf("value")
+        val map = mutableMapOf("key" to "value")
+        checkInput(WinRTIterableProjection.fromManaged(list, strings)) {
+            WinRTIterableProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTListProjection.fromManaged(list, strings)) {
+            WinRTListProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTReadOnlyListProjection.fromManaged(list, strings)) {
+            WinRTReadOnlyListProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTDictionaryProjection.fromManaged(map, strings, strings)) {
+            WinRTDictionaryProjection.fromBorrowedAbi(it, strings, strings)
+        }
+        checkInput(WinRTReadOnlyDictionaryProjection.fromManaged(map, strings, strings)) {
+            WinRTReadOnlyDictionaryProjection.fromBorrowedAbi(it, strings, strings)
+        }
+        val bindable = mutableListOf<Any?>("value")
+        checkInput(WinRTBindableIterableProjection.fromManaged(bindable), cached = false) { WinRTBindableIterableProjection.fromBorrowedAbi(it) }
+        checkInput(WinRTBindableVectorProjection.fromManaged(bindable), cached = false) { WinRTBindableVectorProjection.fromBorrowedAbi(it) }
+        checkInput(WinRTBindableVectorViewProjection.fromManaged(bindable), cached = false) { WinRTBindableVectorViewProjection.fromBorrowedAbi(it) }
+    }
+
+    @Test
+    fun vector_slots_distinguish_the_receiver_and_adapter_even_for_the_same_interface() {
+        val strings = WinRTReferenceValueAdapters.string
+        val decorated = object : WinRTReferenceValueAdapter<String>(
+            strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+        ) {
+            override val abiValueIsComReference = false
+            override fun createOutputMarshaler(value: String) = strings.createOutputMarshaler("[$value]")
+            override fun projectOwnedAbi(pointer: RawAddress) = "<${strings.projectOwnedAbi(pointer)}>"
+            override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
+        }
+        val iid = vectorInterfaceIdFor(strings)
+        val viewId = vectorViewInterfaceIdFor(strings)
+        var releases = 0
+        fun track(reference: ComObjectReference) {
+            val binding = checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(reference.pointer.asRawAddress()))
+            binding.host.addCleanupAction { releases++ }
+        }
+        fun checkCollection(item: String, adapter: WinRTReferenceValueAdapter<String>, expected: String) {
+            val source = mutableListOf(item, "tail")
+            WinRTVectorReference(WinRTListProjection.fromManaged(source, adapter), iid).use { vector ->
+                track(vector)
+                vector.getView(viewId).use { snapshot ->
+                    track(snapshot)
+                    vector.removeAt(1u)
+                    assertEquals(1u, vector.size())
+                    assertEquals(2u, snapshot.size())
+                    assertEquals(expected, vector.getElement(0u, strings))
+                    assertEquals(expected, snapshot.getElement(0u, strings))
+                    if (adapter === strings) {
+                        val view = WinRTReadOnlyListProjection.fromBorrowedAbi(snapshot.pointer.asRawAddress(), strings)
+                        checkNotNull(view).use { assertEquals(1, it.indexOf("tail")) }
+                    }
+                    checkNotNull(WinRTListProjection.fromBorrowedAbi(vector.pointer.asRawAddress(), adapter)).use { list ->
+                        assertEquals(if (adapter === strings) item else "<$expected>", list[0])
+                    }
+                }
+            }
+            val iterable = WinRTIterableProjection.fromManaged(source, adapter)
+            WinRTIterableReference(iterable, iterableInterfaceIdFor(strings)).use { owner ->
+                track(owner)
+                owner.first(iteratorInterfaceIdFor(strings)).use { cursor ->
+                    track(cursor)
+                    assertEquals(expected, cursor.currentElement(strings))
+                    assertTrue(!cursor.moveNext())
+                }
+            }
+        }
+        checkCollection("left", strings, "left")
+        checkCollection("middle", decorated, "[middle]")
+        checkCollection("", strings, "")
+        checkCollection("last", decorated, "[last]")
+        assertEquals(16, releases)
+    }
+
+    @Test
+    fun vector_rejects_unsigned_positions_before_projecting_the_element_or_mutating_the_list() {
+        val strings = WinRTReferenceValueAdapters.string
+        var reads = 0
+        val adapter = object : WinRTReferenceValueAdapter<String>(
+            strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+        ) {
+            override fun projectAbi(pointer: RawAddress): String = "value".also { reads++ }
+        }
+        val list = mutableListOf<String>()
+        val abi = WinRTListProjection.fromManaged(list, adapter)
+        WinRTVectorReference(abi, vectorInterfaceIdFor(adapter)).use { vector ->
+            assertFailsWith<WinRTIndexOutOfBoundsException> { vector.setAt(UInt.MAX_VALUE, RawAddress.Null) }
+            assertFailsWith<WinRTIndexOutOfBoundsException> { vector.insertAt(UInt.MAX_VALUE, RawAddress.Null) }
+            assertEquals(0, reads)
+            vector.insertAt(0u, RawAddress.Null)
+            assertEquals(1, reads)
+            assertEquals(listOf("value"), list)
+        }
+    }
+
+    @Test
     fun string_vector_append_keeps_borrowed_input_through_nested_append_and_close() {
         val descriptor = WinRTListProjection.descriptor(WinRTReferenceValueAdapters.string)
         val observed = mutableListOf<String>()
@@ -58,10 +185,24 @@ class WinRTCollectionProjectionTest {
         val inputs = listOf("", "a\u0000b", "\uD83D\uDE03", "界".repeat(255), "x".repeat(256))
         projected.use { list ->
             inputs.forEach { list.add(it) }
-            list.add("outer")
+            assertTrue(appendLiteralHString(list, "outer"))
             assertEquals(inputs + listOf("nested", "outer"), list.toList())
+            assertEquals(1, list.indexOf("a\u0000b"))
+            assertEquals(4, list.indexOf(inputs.last()))
+            assertTrue("a" !in list)
+
+            // First exposure may race after direct Native calls. All views own the same lifetime.
+            val views = arrayOfNulls<ComObjectReference>(2)
+            runReferenceContentionWorkers(views.size) { views[it] = list.nativeObject }
+            views.forEach { assertSame(list.nativeObject, it) }
+            assertEquals("outer", list.last())
+            views[0]!!.close()
+            assertFailsWith<WinRTObjectDisposedException> { list.indexOf("closed") }
+            assertFailsWith<WinRTObjectDisposedException> { list.size }
+            assertFailsWith<WinRTObjectDisposedException> { list[0] }
         }
         assertFailsWith<WinRTObjectDisposedException> { projected.add("closed") }
+        assertFailsWith<WinRTObjectDisposedException> { appendLiteralHString(projected, "closed") }
         assertEquals(inputs + listOf("nested", "outer"), values.toList())
     }
 
@@ -197,7 +338,7 @@ class WinRTCollectionProjectionTest {
             try {
                 assertEquals(43, read(projected))
                 assertSame(projected, adapter.projectAbi(witness))
-                val out = adapter.createOutputMarshaler(projected).use { it.abi }
+                val out = Marshaler.referenceValueAdapter(adapter).fromManaged(projected) as RawAddress
                 assertEquals(witness, out)
                 WinRTPlatformApi.releaseRaw(out)
                 adapter.withInputAbi(projected) { assertEquals(witness, it) }
@@ -335,6 +476,111 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun pair_outputs_share_the_layout_but_transfer_one_independent_reference_per_entry() {
+        val strings = WinRTReferenceValueAdapters.string
+        val pair = winRTKeyValuePairAdapter(strings, strings)
+        var releases = 0
+        fun output(name: String): RawAddress {
+            val carrier = pair.createOutputMarshaler(mapOf(name to "value-$name").entries.first())
+            val pointer = carrier.abi
+            try {
+                checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+                carrier.use { assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer)) }
+            } catch (failure: Throwable) {
+                pair.disposeAbi(pointer)
+                throw failure
+            }
+            return pointer
+        }
+        val first = output("first")
+        val second = output("second")
+        try {
+            assertEquals("second", pair.projectAbi(second).key)
+            assertEquals("value-first", pair.projectAbi(first).value)
+            assertEquals(0, releases)
+        } finally {
+            pair.disposeAbi(first)
+            pair.disposeAbi(second)
+        }
+        assertEquals(2, releases)
+    }
+
+    @Test
+    fun map_view_split_terminates_and_preserves_both_non_overlapping_snapshots() {
+        val strings = WinRTReferenceValueAdapters.string
+        val iid = WinRTCollectionInterfaceIds.mapView(strings.typeSignature, strings.typeSignature)
+        var releases = 0
+        fun track(view: WinRTMapViewReference) {
+            val binding = checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(view.pointer.asRawAddress()))
+            binding.host.addCleanupAction { releases++ }
+        }
+        fun verify(view: WinRTMapViewReference, expected: Map<String, String>) {
+            val merged = linkedMapOf<String, String>()
+            val (first, second) = view.split(iid)
+            first.use { left ->
+                second.use { right ->
+                    if (expected.size < 2) {
+                        assertNull(left)
+                        assertNull(right)
+                    } else {
+                        for (part in listOf(checkNotNull(left), checkNotNull(right))) {
+                            track(part)
+                            assertTrue(part.size().toInt() in 1 until expected.size)
+                            val owned = part.acquireOwnedPointer().asRawAddress()
+                            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(owned, strings, strings)).use { projected ->
+                                for ((key, value) in projected) assertNull(merged.put(key, value))
+                            }
+                        }
+                        assertEquals(expected, merged)
+                    }
+                }
+            }
+        }
+        for (count in listOf(5, 1, 0)) {
+            val items = (1..count).associate { it.toString() to "item-$it" }
+            val pointer = WinRTReadOnlyDictionaryProjection.fromManaged(items, strings, strings)
+            WinRTMapViewReference(pointer, iid).use { view ->
+                track(view)
+                verify(view, items)
+            }
+        }
+        assertEquals(5, releases)
+    }
+
+    @Test
+    fun map_slots_keep_custom_values_separate_and_release_them_while_the_key_adapter_is_live() {
+        val strings = WinRTReferenceValueAdapters.string
+        fun project(prefix: String): PlatformManagedWeakReference<WinRTReferenceValueAdapter<String>> {
+            val values = object : WinRTReferenceValueAdapter<String>(
+                strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+            ) {
+                override val abiValueIsComReference = false
+                override fun createOutputMarshaler(value: String) = strings.createOutputMarshaler(prefix + value)
+                override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
+            }
+            val items = mutableMapOf("key" to "value")
+            val map = WinRTDictionaryProjection.fromManaged(items, strings, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(map, strings, strings)).use { projected ->
+                assertEquals(prefix + "value", projected["key"])
+            }
+            val view = WinRTReadOnlyDictionaryProjection.fromManaged(items, strings, values)
+            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(view, strings, strings)).use { projected ->
+                assertEquals(prefix + "value", projected["key"])
+                assertEquals(prefix + "value", projected.entries.map { it.value }.single())
+            }
+            return PlatformManagedWeakReference(values)
+        }
+        val first = project("a-")
+        val second = project("b-")
+        repeat(10) {
+            PlatformFinalization.drain()
+            if (first.get() == null && second.get() == null) return
+        }
+        assertNull(first.get())
+        assertNull(second.get())
+    }
+
+    @Test
     fun transferred_pair_releases_once_after_both_getters_or_a_failed_value_getter() {
         // C++/WinRT IKeyValuePair<K,V> getters write independently owned ABI
         // results. The projected snapshot consumes the enclosing pair on either path.
@@ -409,20 +655,76 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun explicit_dictionary_keys_keep_their_own_reference_across_reentrant_close_and_failure() {
+        val keys = WinRTReferenceValueAdapters.object_
+        val values = WinRTReferenceValueAdapters.string
+        val type = keys.mapType(values, mutable = false)
+        DictionaryLookupFixture(keys.mapType(values, mutable = true).interfaceId, type.interfaceId).use { fixture ->
+            WinRTReadOnlyDictionaryProjection.FromAbiHelper(fixture.viewReference(), keys, values, type).use { view ->
+                WinRTInspectableComObject.inspectableBox(Any()).use { box ->
+                    fixture.present = true
+                    box.createPrimaryReference().use { source ->
+                        val address = source.pointer
+                        IInspectableReference(address, preventReleaseOnDispose = true).use { borrowed ->
+                            val before = box.currentReferenceCount()
+                            var during = -1
+                            fixture.onLookup = {
+                                source.close()
+                                during = box.currentReferenceCount()
+                            }
+                            assertEquals("previous", view[borrowed])
+                            assertEquals(address.asRawAddress(), fixture.keySeen)
+                            assertEquals(before, during)
+                            assertEquals(before - 1, box.currentReferenceCount())
+                        }
+                    }
+                    fixture.onLookup = null
+                    fixture.lookupHr = KnownHResults.E_FAIL.value
+                    box.createReference(IID.IUnknown).use { unknown ->
+                        val before = box.currentReferenceCount()
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view[unknown] }.hResult)
+                        assertEquals(before, box.currentReferenceCount())
+                    }
+                    assertEquals("LLH", fixture.trace.toString())
+                    assertEquals(1, box.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun owned_vector_size_consumes_one_reference_on_success_and_failure() {
+        val iid = WinRTCollectionInterfaceIds.vector(WinRTReferenceValueAdapters.string.typeSignature)
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int32_Ptr) { error("unexpected GetAt") }
+        var status = KnownHResults.S_OK
+        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, -1)
+            status.value
+        }
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(unused, size)))).use { vector ->
+            val initial = vector.currentReferenceCount()
+            fun read() = readOwnedVectorSize(checkNotNull(vector.tryCreateDetachedReference(iid)))
+            assertEquals(UInt.MAX_VALUE, read())
+            assertEquals(initial, vector.currentReferenceCount())
+            status = KnownHResults.E_FAIL
+            assertEquals(status, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+            assertEquals(initial, vector.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun string_dictionary_keys_preserve_the_complete_borrowed_utf16_value() {
-        // C++/WinRT param::hstring and the CsWinRT TryGetValue HasKey/Lookup pair.
+        // The borrowed key must survive the complete Lookup call.
         val strings = WinRTReferenceValueAdapters.string
         val mapType = mapTypeHandleFor(strings, strings)
         val viewType = mapViewTypeHandleFor(strings, strings)
         val keys = listOf("", "a", "a\u0000b", "\u6c49\ud83d\ude03", "\ud800", "x".repeat(63),
             "y".repeat(64), "z".repeat(255), "q".repeat(256), "r".repeat(4096))
         DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
-            WinRTDictionaryProjection.FromAbiHelper(
-                WinRTMapReference(fixture.owned(mapType.interfaceId), mapType.interfaceId), strings, strings, mapType,
-            ).use { projected ->
+            WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), strings, strings, mapType).use { projected ->
                 val observed = mutableListOf<String>()
                 fixture.present = true
-                fixture.onHasKey = { observed += NativeStringMarshaller.fromAbi(fixture.keySeen) }
+                fixture.onLookup = { observed += NativeStringMarshaller.fromAbi(fixture.keySeen) }
                 for (key in keys) assertEquals("previous", projected[key])
                 assertEquals(keys, observed)
                 assertEquals(keys.size, fixture.lookups)
@@ -431,8 +733,101 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
-    fun missing_dictionary_keys_are_not_looked_up_before_get_put_or_remove() {
-        // CsWinRT IDictionary.net5.cs / IReadOnlyDictionary.net5.cs TryGetValue preflight.
+    fun fused_map_checks_and_expected_hits_consume_exactly_one_owned_result() {
+        for (literal in listOf(false, true)) verifyFusedMap(literal)
+    }
+
+    private fun verifyFusedMap(literal: Boolean) {
+        val keys = WinRTReferenceValueAdapters.string
+        val values = WinRTReferenceValueAdapters.object_
+        val type = keys.mapType(values, mutable = true)
+        val fallback = mapOf("k" to Any())
+        assertTrue(hasNonNullTypedWinRTMapValue(fallback, "k", null, null))
+        assertTrue(!hasNonNullTypedWinRTMapValue(fallback, "absent", null, null))
+        DictionaryLookupFixture(type.interfaceId, keys.mapType(values, mutable = false).interfaceId).use { fixture ->
+            WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), keys, values, type).use { map ->
+                val owner = map.nativeObject.comPtr
+                val handle = if (literal) cachedLiteralHString(owner, "key") else RawAddress.Null
+                fun checkValue() = if (literal) hasLiteralWinRTMapValue(map, "key", values, owner, handle)
+                    else hasNonNullTypedWinRTMapValue(map, "key", values, owner)
+                WinRTInspectableComObject.inspectableBox(Any()).use { box ->
+                    box.createPrimaryReference().use { source ->
+                        val count = box.currentReferenceCount()
+                        val address = source.pointer.asRawAddress()
+                        fixture.present = true
+                        fixture.ownedResult = { source.acquireOwnedPointer().asRawAddress() }
+                        assertTrue(checkValue())
+                        assertEquals(count, box.currentReferenceCount())
+                        if (literal) {
+                            assertEquals(RawAddress.Null, cachedLiteralHString(owner, ""))
+                            assertTrue(hasLiteralWinRTMapValue(map, "", values, owner, RawAddress.Null))
+                        }
+                        fun matched() = readStringMapWithHandle(owner, "key", values, handle, MAP_RELEASE_EXPECTED, address.value) { out, hit ->
+                            if (hit) {
+                                assertTrue(PlatformAbi.isNull(out))
+                            } else {
+                                assertEquals(address, out)
+                                assertEquals(count + 1, box.currentReferenceCount())
+                                WinRTPlatformApi.releaseRaw(out)
+                            }
+                            hit
+                        }
+                        assertEquals(true, matched())
+                        val other = box.createPrimaryReference()
+                        fixture.onLookup = other::close
+                        assertEquals(false, matched())
+                        fixture.onLookup = null
+                        assertEquals(count, box.currentReferenceCount())
+                        fixture.ownedResult = { RawAddress.Null }
+                        assertTrue(!checkValue())
+                        fixture.ownedResult = { source.acquireOwnedPointer().asRawAddress() }
+                        fixture.writeValueOnFailure = true
+                        fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                        assertTrue(!checkValue())
+                        fixture.lookupHr = KnownHResults.E_FAIL.value
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { checkValue() }.hResult)
+                        fixture.present = false
+                        fixture.trace.clear()
+                        assertTrue(!checkValue())
+                        assertTrue(!checkValue())
+                        assertEquals("LHH", fixture.trace.toString())
+                        assertEquals(count, box.currentReferenceCount())
+                        map.close()
+                        assertFailsWith<WinRTObjectDisposedException> { checkValue() }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun dictionary_lookup_disambiguates_only_ambiguous_failures_and_remembers_misses() {
+        val strings = WinRTReferenceValueAdapters.string
+        val mapType = mapTypeHandleFor(strings, strings)
+        val viewType = mapViewTypeHandleFor(strings, strings)
+        for (failure in listOf(KnownHResults.E_FAIL.value, 0x80070002.toInt())) {
+            DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
+                WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), strings, strings, mapType).use { map ->
+                    fixture.present = true
+                    assertEquals("previous", map["hit"])
+                    fixture.present = false
+                    fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                    assertNull(map["bounds"])
+                    assertEquals("LL", fixture.trace.toString())
+                    fixture.lookupHr = failure
+                    fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                    assertEquals(failure, assertFailsWith<WinRTRuntimeException> { map["error"] }.hResult?.value)
+                    fixture.hasKeyHr = KnownHResults.S_OK.value
+                    assertNull(map["missing"])
+                    assertNull(map["again"])
+                    assertEquals("LLLHLHH", fixture.trace.toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun missing_dictionary_keys_adapt_get_and_preflight_put_and_remove() {
         // WinUI ResourceDictionary can fail Lookup with E_FAIL rather than E_BOUNDS.
         val allocated = mutableListOf<AutoCloseable>()
         try {
@@ -441,34 +836,53 @@ class WinRTCollectionProjectionTest {
                 val mapType = mapTypeHandleFor(keyAdapter, valueAdapter)
                 val viewType = mapViewTypeHandleFor(keyAdapter, valueAdapter)
                 DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
-                    WinRTDictionaryProjection.FromAbiHelper(
-                        WinRTMapReference(fixture.owned(mapType.interfaceId), mapType.interfaceId),
-                        keyAdapter, valueAdapter, mapType,
-                    ).use { map ->
+                    WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), keyAdapter, valueAdapter, mapType).use { map ->
                         assertEquals(null, map["missing"])
                         assertEquals(null, map.remove("missing"))
                         assertEquals(null, map.put("missing", "value"))
-                        assertEquals(0, fixture.lookups)
+                        assertEquals(1, fixture.lookups)
                         assertEquals("previous", map.put("missing", "replacement"))
                         assertEquals("previous", map.remove("missing"))
                         assertEquals(null, map["missing"])
-                        assertEquals(2, fixture.lookups)
+                        assertEquals(3, fixture.lookups)
                     }
-                    WinRTReadOnlyDictionaryProjection.FromAbiHelper(
-                        WinRTMapViewReference(fixture.owned(viewType.interfaceId), viewType.interfaceId),
-                        keyAdapter, valueAdapter, viewType,
-                    ).use { view ->
+                    var returned = 0
+                    val viewValues = object : WinRTReferenceValueAdapter<String>(
+                        valueAdapter.projectedTypeName, valueAdapter.typeSignature, valueAdapter.projector, valueAdapter.marshaller,
+                    ) {
+                        override fun projectOwnedAbi(pointer: RawAddress) = valueAdapter.projectOwnedAbi(pointer)
+                        override fun disposeAbi(pointer: RawAddress) {
+                            returned++
+                            valueAdapter.disposeAbi(pointer)
+                        }
+                    }
+                    WinRTReadOnlyDictionaryProjection.FromAbiHelper(fixture.viewReference(), keyAdapter, viewValues, viewType).use { view ->
                         assertEquals(null, view["missing"])
-                        assertEquals(2, fixture.lookups)
+                        assertEquals(4, fixture.lookups)
                         fixture.present = true
-                        fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
-                        assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
-                        assertEquals(2, fixture.lookups)
+                        fixture.lookupHr = KnownHResults.E_FAIL.value
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
+                        assertEquals(5, fixture.lookups)
                         fixture.hasKeyHr = KnownHResults.S_OK.value
+                        // Both failures deliver an independent HSTRING. Only Lookup can own one.
+                        fixture.writeValueOnFailure = true
                         fixture.lookupHr = KnownHResults.E_BOUNDS.value
                         assertEquals(null, view["deleted-between-calls"])
                         fixture.lookupHr = KnownHResults.E_FAIL.value
                         assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
+                        assertEquals(2, returned)
+                        // The public adapter has a separate key factory and virtual lookup.
+                        WinRTMapViewAdapter(
+                            fixture.viewReference(),
+                            viewType.interfaceId, viewType.interfaceId, viewType.interfaceId,
+                            keyAdapter, viewValues, keyAdapter::createInputMarshaler,
+                        ).use { custom ->
+                            fixture.trace.clear()
+                            fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                            assertNull(custom["removed"])
+                            assertEquals("L", fixture.trace.toString())
+                            assertEquals(3, returned)
+                        }
                         fixture.lookupHr = KnownHResults.S_OK.value
                         fixture.value = ""
                         fixture.onHasKey = view::close
@@ -480,6 +894,121 @@ class WinRTCollectionProjectionTest {
             }
         } finally {
             allocated.closeAll()
+        }
+    }
+
+    @Test
+    fun dictionary_entry_operations_probe_each_key_once() {
+        val text = WinRTReferenceValueAdapters.string
+        val mapId = mapInterfaceIdFor(text, text)
+        val viewId = mapViewInterfaceIdFor(text, text)
+        DictionaryLookupFixture(mapId, viewId).use { fixture ->
+            requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(mapId), text, text)).use { map ->
+                requireNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(fixture.owned(viewId), text, text)).use { view ->
+                    val entry = mutableMapOf("key" to "previous").entries.single()
+                    val other = mutableMapOf("key" to "different").entries.single()
+                    val calls = mutableListOf<String>()
+                    fun record(operation: () -> Unit) {
+                        fixture.trace.clear()
+                        operation()
+                        calls += fixture.trace.toString()
+                    }
+                    fixture.present = true
+                    record { assertTrue(view.entries.contains(entry)) }
+                    record { assertTrue(map.entries.contains(entry)) }
+                    record { assertTrue(!map.entries.remove(other)) }
+                    record { assertTrue(map.entries.remove(entry)) }
+                    record { assertTrue(!map.entries.remove(entry)) }
+                    record { assertNull(map.remove("key")) }
+                    fixture.present = true
+                    record { assertEquals("previous", map.remove("key")) }
+                    // H = HasKey, L = Lookup, R = Remove, recorded by the COM host.
+                    assertEquals(listOf("HL", "HL", "HL", "HLR", "H", "H", "HLR"), calls)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun int_dictionary_uses_the_value_abi_for_entries_and_updates() {
+        val integer = WinRTReferenceValueAdapters.valueType(Int::class, "Int32", WinRTTypeSignature.int32(), IID.NullableInt)
+        val iid = mapInterfaceIdFor(integer, integer)
+        val backing = linkedMapOf<Int, Int>()
+        WinRTInspectableComObject(
+            WinRTDictionaryProjection.ccwInterfaceDefinitions(integer, integer),
+            defaultInterfaceId = iid,
+            managedValue = backing,
+        ).use { host ->
+            requireNotNull(WinRTDictionaryProjection.fromAbi(host.acquireReference(iid), integer, integer)).use { map ->
+                val entry = mutableMapOf(-7 to Int.MIN_VALUE).entries.single()
+                assertNull(map.put(entry.key, entry.value))
+                assertEquals(entry.value, backing[entry.key])
+                assertTrue(map.entries.contains(entry))
+                assertTrue(map.entries.remove(entry))
+                assertTrue(!map.entries.remove(entry))
+                map[entry.key] = 0
+                assertEquals(0, map.remove(entry.key))
+                assertTrue(backing.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun map_adapter_keeps_one_custom_marshaler_through_entry_removal() {
+        val text = WinRTReferenceValueAdapters.string
+        val iid = mapInterfaceIdFor(text, text)
+        DictionaryLookupFixture(iid, mapViewInterfaceIdFor(text, text)).use { fixture ->
+            var marshaled = 0
+            var seen: String? = null
+            fixture.present = true
+            fixture.onHasKey = { seen = NativeStringMarshaller.fromAbi(fixture.keySeen) }
+            WinRTMapAdapter(fixture.mapReference(), IID.IUnknown, IID.IUnknown, text, text) { key ->
+                marshaled++
+                text.createInputMarshaler("mapped-$key")
+            }.use { map ->
+                assertTrue(map.entries.remove(mutableMapOf("key" to "previous").entries.single()))
+                assertEquals(1, marshaled)
+                assertEquals("mapped-key", seen)
+                assertTrue(fixture.removedWithSameKey)
+                assertEquals("HLR", fixture.trace.toString())
+            }
+        }
+    }
+
+    @Test
+    fun dictionary_entries_distinguish_null_from_missing_and_concurrent_deletion() {
+        val text = WinRTReferenceValueAdapters.string
+        val values = WinRTReferenceValueAdapters.nullableReference(WinRTReferenceValueAdapters.inspectable)
+        val mapId = mapInterfaceIdFor(text, values)
+        val viewId = mapViewInterfaceIdFor(text, values)
+        DictionaryLookupFixture(mapId, viewId).use { fixture ->
+            fixture.value = null
+            requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(mapId), text, values)).use { map ->
+                val entry = mutableMapOf<String, IInspectableReference?>("key" to null).entries.single()
+                assertTrue(!map.entries.contains(entry))
+                assertTrue(!map.entries.remove(entry))
+                fixture.present = true
+                assertTrue(map.entries.contains(entry))
+                fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                assertTrue(!map.entries.contains(entry))
+                assertTrue(!map.entries.remove(entry))
+                assertNull(map.remove("key"))
+                assertTrue('R' !in fixture.trace)
+                fixture.lookupHr = KnownHResults.S_OK.value
+                fixture.removeHr = KnownHResults.E_BOUNDS.value
+                assertTrue(!map.entries.remove(entry))
+                assertNull(map.remove("key"))
+                fixture.removeHr = KnownHResults.E_FAIL.value
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { map.entries.remove(entry) }.hResult)
+                fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { map.remove("key") }.hResult)
+                fixture.hasKeyHr = KnownHResults.S_OK.value
+                fixture.removeHr = KnownHResults.S_OK.value
+                fixture.trace.clear()
+                assertTrue(map.entries.remove(entry))
+                assertEquals("HLR", fixture.trace.toString())
+                assertTrue(!fixture.present)
+            }
         }
     }
 
@@ -566,7 +1095,23 @@ class WinRTCollectionProjectionTest {
         val id = mapInterfaceIdFor(key, value)
         DictionaryLookupFixture(id, mapViewInterfaceIdFor(key, value)).use { fixture ->
             requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(id), key, value)).use { map ->
-                assertEquals(false, map.containsKey("absent"))
+                fixture.present = true
+                fixture.onHasKey = {
+                    // The outer call has already written true into its own output slot.
+                    fixture.onHasKey = null
+                    fixture.present = false
+                    assertEquals(false, map.containsKey("absent"))
+                }
+                assertEquals(true, map.containsKey("a\u0000b"))
+                val longKey = "x".repeat(255) + "\u0000"
+                fixture.present = true
+                fixture.onHasKey = { assertEquals(longKey, NativeStringMarshaller.fromAbi(fixture.keySeen)) }
+                fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                val failure = assertFailsWith<WinRTRuntimeException> { map.containsKey(longKey) }
+                assertEquals(KnownHResults.E_BOUNDS, failure.hResult)
+                map.close()
+                assertFailsWith<WinRTObjectDisposedException> { map.containsKey("closed") }
+                assertEquals(0, fixture.lookups)
             }
         }
     }
@@ -586,6 +1131,20 @@ class WinRTCollectionProjectionTest {
                 val p = original.pointer.asRawAddress()
                 fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(p))
                 val initial = count()
+                val failing = object : WinRTReferenceValueAdapter<String>(
+                    text.projectedTypeName, text.typeSignature, { error("unused") }, { error("unused") },
+                ) {
+                    override val projectionMapping: Any? get() = throw failure
+                }
+                assertSame(failure, assertFailsWith<IllegalStateException> {
+                    WinRTDictionaryProjection.fromBorrowedAbi(p, text, failing)
+                })
+                assertEquals(initial, count())
+                assertSame(failure, assertFailsWith<IllegalStateException> {
+                    WinRTDictionaryProjection.fromAbi(original.acquireOwnedPointer().asRawAddress(), text, failing, iid)
+                })
+                assertEquals(initial, count())
+
                 val transferred = original.acquireOwnedPointer().asRawAddress()
                 assertEquals(initial + 1u, count())
                 assertSame(failure, assertFailsWith<IllegalStateException> {
@@ -787,6 +1346,25 @@ class WinRTCollectionProjectionTest {
             }
         } finally {
             ComWrappersSupport.clearRuntimeCache()
+        }
+    }
+
+    @Test
+    fun map_readers_preserve_the_requested_type_name_for_the_same_abi_signature() {
+        val keys = WinRTReferenceValueAdapters.string
+        fun numbers(name: String) = WinRTReferenceValueAdapters.valueType(Int::class, name, WinRTTypeSignature.int32())
+        val source = numbers("Source.Int")
+        val target = numbers("Target.Int")
+        val items = mutableMapOf("a" to 42)
+        val map = WinRTDictionaryProjection.fromManaged(items, keys, source)
+        checkNotNull(WinRTDictionaryProjection.fromAbi(map, keys, target)).use {
+            assertEquals(mapTypeHandleFor(keys, target), it.primaryTypeHandle)
+            assertEquals(42, it["a"])
+        }
+        val view = WinRTReadOnlyDictionaryProjection.fromManaged(items, keys, source)
+        checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(view, keys, target)).use {
+            assertEquals(mapViewTypeHandleFor(keys, target), it.primaryTypeHandle)
+            assertEquals(42, it["a"])
         }
     }
 
@@ -1075,6 +1653,14 @@ class WinRTCollectionProjectionTest {
                         }
                     }
                     WinRTReadOnlyListProjection.fromAbi(borrowed.acquireOwnedPointer().asRawAddress(), adapter)!!.use { projected ->
+                        assertSame(projected, WinRTReadOnlyListProjection.fromBorrowedAbi(abi, adapter))
+                        val iid = vectorViewInterfaceIdFor(adapter)
+                        val alternate = vectorViewInterfaceIdFor(WinRTReferenceValueAdapters.string)
+                        assertEquals(alternate, adapter.collections.explicitViewShape(alternate).interfaceId)
+                        val owned = borrowed.acquireOwnedPointer().asRawAddress()
+                        assertSame(projected, WinRTReadOnlyListProjection.fromAbi(owned, adapter, iid))
+                        val reader = WinRTReadOnlyListProjection.ownedReader(adapter, iid)
+                        assertSame(projected, reader.fromAbi(borrowed.acquireOwnedPointer().asRawAddress()))
                         assertEquals(listOf("one", "two"), projected.toList())
                     }
                 }
@@ -1144,6 +1730,13 @@ class WinRTCollectionProjectionTest {
                     assertEquals("owned-object", result.asInspectable().use { it.getRuntimeClassName() })
                 }
                 assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                // A throwing factory did not take ownership of GetAt's independent reference.
+                val rejected = object : WinRTVectorViewReference(listAbi, vectorViewInterfaceIdFor(adapter), true) {
+                    override fun createUnknownReference(pointer: RawAddress, interfaceId: Guid): IUnknownReference =
+                        error("Rejected interface")
+                }
+                rejected.use { assertFailsWith<IllegalStateException> { it.getAt(0u) } }
+                assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
                 val results = view.getMany(0u, 3)
                 try {
                     assertEquals(3, results.size)
@@ -1154,6 +1747,43 @@ class WinRTCollectionProjectionTest {
                 }
                 assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
             }
+        }
+    }
+
+    @Test
+    fun vector_get_many_snapshots_only_the_requested_range_before_marshaling() {
+        for (mutable in listOf(false, true)) {
+            val backing = MutableList(1024) { it.toString() }
+            var reads = 0
+            val source = object : MutableList<String> by backing {
+                override fun get(index: Int): String = error("Unexpected indexed read")
+                override fun listIterator(index: Int): MutableListIterator<String> {
+                    val cursor = backing.listIterator(index)
+                    return object : MutableListIterator<String> by cursor {
+                        override fun next(): String = cursor.next().also { reads++ }
+                    }
+                }
+            }
+            val observed = mutableListOf<String>()
+            val adapter = object : WinRTReferenceValueAdapter<String>(
+                "String", WinRTTypeSignature.string(), { error("unused") }, { error("unused") },
+            ) {
+                override val abiValueIsComReference = false
+                override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
+                    observed += value
+                    if (observed.size == 1) backing.clear()
+                    return WinRTObjectMarshaler(RawAddress.Null)
+                }
+            }
+            if (mutable) {
+                val abi = WinRTListProjection.fromManaged(source, adapter)
+                WinRTVectorReference(abi, vectorInterfaceIdFor(adapter)).use { it.getMany(2u, 3) }
+            } else {
+                val abi = WinRTReadOnlyListProjection.fromManaged(source, adapter)
+                WinRTVectorViewReference(abi, vectorViewInterfaceIdFor(adapter)).use { it.getMany(2u, 3) }
+            }
+            assertEquals(listOf("2", "3", "4"), observed)
+            assertEquals(3, reads)
         }
     }
 
@@ -1183,6 +1813,52 @@ class WinRTCollectionProjectionTest {
             }
         }
     }
+
+    @Test
+    fun get_many_clears_transferred_handles_when_the_second_carrier_fails_to_close() {
+        val released = mutableListOf<String>()
+        val adapter = object : WinRTReferenceValueAdapter<String>(
+            "String", WinRTTypeSignature.string(), { error("unused") }, { error("unused") },
+        ) {
+            override val abiValueIsComReference = false
+            override fun projectAbi(pointer: RawAddress): String = NativeStringMarshaller.fromAbi(pointer)
+
+            override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
+                val handle = NativeStringMarshaller.toOwnedAbi(value)
+                return WinRTObjectMarshaler(handle) { if (value == "second") error("carrier close") }
+            }
+            override fun disposeAbi(pointer: RawAddress) {
+                released += NativeStringMarshaller.fromAbi(pointer)
+                NativeStringMarshaller.disposeAbi(pointer)
+            }
+        }
+        val abi = WinRTReadOnlyListProjection.fromManaged(listOf("first", "second"), adapter)
+        WinRTVectorViewReference(abi, vectorViewInterfaceIdFor(adapter)).use { view ->
+            PlatformAbi.confinedScope().use { scope ->
+                val data = PlatformAbi.allocatePointerArray(scope, 2)
+                val count = PlatformAbi.allocateInt32Slot(scope)
+                assertTrue(ComVtableInvoker.invokeArgs(view.pointer, 9, 0u, 2, data, count) < 0)
+                assertEquals(listOf("second", "first"), released)
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+            }
+        }
+
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        released.clear()
+        assertEquals("", marshaler.fromAbi(RawAddress.Null))
+        val failure = assertFailsWith<IllegalStateException> { marshaler.fromManaged("second") }
+        assertEquals("carrier close", failure.message)
+        assertEquals(listOf("second"), released)
+        released.clear()
+        assertFailsWith<IllegalStateException> { marshaler.fromManagedArray(arrayOf("first", "second")) }
+        assertEquals(listOf("second", "first"), released)
+        released.clear()
+        marshaler.fromManagedArray(arrayOf("ok"))!!.use { array ->
+            assertEquals(listOf("ok"), marshaler.fromAbiArray(array.length, array.data))
+        }
+        assertEquals(listOf("ok"), released)
+    }
+
     @Test
     fun object_dictionary_ccw_distinguishes_null_values_from_missing_keys() {
         val allocated = mutableListOf<AutoCloseable>()
@@ -1241,7 +1917,8 @@ class WinRTCollectionProjectionTest {
     @Test
     fun object_dictionary_rcw_and_ccw_preserve_null_keys_and_values() {
         val adapter = WinRTReferenceValueAdapters.object_
-        val readOnlyManaged = linkedMapOf<Any?, Any?>(null to null)
+        val managedKey = Any()
+        val readOnlyManaged = linkedMapOf<Any?, Any?>(null to null, managedKey to managedKey)
         val mutableManaged = linkedMapOf<Any?, Any?>(null to null)
         val readOnlyAbi = WinRTReadOnlyDictionaryProjection.fromManaged(readOnlyManaged, adapter, adapter)
         val mutableAbi = WinRTDictionaryProjection.fromManaged(mutableManaged, adapter, adapter)
@@ -1264,6 +1941,11 @@ class WinRTCollectionProjectionTest {
                     )!!.use { projected ->
                         assertTrue(projected.containsKey(null))
                         assertEquals(null, projected[null])
+                        WinRTObjectMarshaller.createMarshaler(managedKey).use { outer ->
+                            val count = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(outer.abi))
+                            assertSame(managedKey, projected[managedKey])
+                            assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(outer.abi))
+                        }
                     }
                 }
             }
@@ -1323,13 +2005,15 @@ class WinRTCollectionProjectionTest {
                     val projected = checkNotNull(WinRTListProjection.fromAbi(borrowed.acquireOwnedPointer().asRawAddress(), adapter))
                     projected.use {
                         it.add("four")
-                        assertEquals(listOf("updated", "three", "four"), it.toList())
+                        assertEquals("three", it.set(1, "replacement"))
+                        assertEquals("replacement", it.removeAt(1))
+                        assertEquals(listOf("updated", "four"), it.toList())
                     }
                     // C++/WinRT dispatches through the vector the projection owns. A
                     // previously initialized adapter must share its disposal and call leases.
                     assertFailsWith<WinRTObjectDisposedException> { projected[0] }
                     assertFailsWith<WinRTObjectDisposedException> { projected.size }
-                    assertEquals(listOf("updated", "three", "four"), managed)
+                    assertEquals(listOf("updated", "four"), managed)
                 }
             }
         } finally {
@@ -1349,18 +2033,7 @@ class WinRTCollectionProjectionTest {
                 vectorInterfaceIdFor(adapter),
                 preventReleaseOnDispose = true,
             ).use { reference ->
-                listOf(
-                    IID.IStringable,
-                    IID.IWeakReferenceSource,
-                    IID.IMarshal,
-                    IID.IAgileObject,
-                    IID.IInspectable,
-                    IID.IReferenceTrackerTarget,
-                ).forEach { iid ->
-                    reference.queryInterface(iid).getOrThrow().use { queried ->
-                        assertTrue(queried.sameIdentity(reference))
-                    }
-                }
+                reference.assertReferenceCcwInterfaces()
             }
         } finally {
             IUnknownReference(abi.asRawComPtr(), vectorInterfaceIdFor(adapter)).close()
@@ -1479,8 +2152,9 @@ class WinRTCollectionProjectionTest {
 
 }
 
-private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable {
+private class DictionaryLookupFixture(private val mapId: Guid, private val viewId: Guid) : AutoCloseable {
     var present = false
+    val trace = StringBuilder()
     var lookups = 0
         private set
     var sizeBits = 0
@@ -1488,8 +2162,14 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     var onSize: (() -> Unit)? = null
     var hasKeyHr = KnownHResults.S_OK.value
     var lookupHr = KnownHResults.S_OK.value
+    var writeValueOnFailure = false
+    var removeHr = KnownHResults.S_OK.value
+    var removedWithSameKey = false
+        private set
+    var onLookup: (() -> Unit)? = null
     var onHasKey: (() -> Unit)? = null
-    var value = "previous"
+    var ownedResult: (() -> RawAddress)? = null
+    var value: String? = "previous"
     var keySeen = RawAddress.Null
         private set
     private val pointer = ComAbiValueKind.Pointer
@@ -1498,9 +2178,14 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     private val unused = WinRTInspectableMethodDefinition(one) { _ -> error("Unexpected map operation") }
     private val reads = listOf(
         WinRTInspectableMethodDefinition(two) { args ->
+            trace.append('L')
             lookups++
-            if (!present || args[0] != keySeen) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
-            if (lookupHr >= 0) PlatformAbi.writePointer(args[1] as RawAddress, createOwnedHString(value))
+            keySeen = args[0] as RawAddress
+            onLookup?.invoke()
+            if (!present && lookupHr >= 0) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
+            if (lookupHr >= 0 || writeValueOnFailure) {
+                PlatformAbi.writePointer(args[1] as RawAddress, ownedResult?.invoke() ?: value?.let(::createOwnedHString) ?: RawAddress.Null)
+            }
             lookupHr
         },
         WinRTInspectableMethodDefinition(one) { args ->
@@ -1509,6 +2194,7 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
             sizeHr
         },
         WinRTInspectableMethodDefinition(two) { args ->
+            trace.append('H')
             keySeen = args[0] as RawAddress
             PlatformAbi.writeInt8(args[1] as RawAddress, if (present) 1 else 0)
             onHasKey?.invoke()
@@ -1523,13 +2209,20 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
                 present = true
                 KnownHResults.S_OK.value
             },
-            WinRTInspectableMethodDefinition(one) { _ -> present = false; KnownHResults.S_OK.value },
+            WinRTInspectableMethodDefinition(one) { args ->
+                trace.append('R')
+                removedWithSameKey = args[0] == keySeen
+                if (removeHr >= 0) present = false
+                removeHr
+            },
             unused,
         )),
         WinRTInspectableInterfaceDefinition(viewId, reads + unused),
     ), defaultInterfaceId = mapId)
 
     fun owned(iid: Guid): RawAddress = host.createReference(iid).use { it.acquireOwnedPointer().asRawAddress() }
+    fun mapReference() = WinRTMapReference(owned(mapId), mapId)
+    fun viewReference() = WinRTMapViewReference(owned(viewId), viewId)
     override fun close() = host.close()
 }
 

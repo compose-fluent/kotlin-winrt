@@ -26,14 +26,26 @@ private object SplitStructDecoder {
 
 private object SplitStructDisposer {
     var count = 0
+    var failDisposal = false
 
     @WinRTProjectionAbiCodec(role = WinRTProjectionAbiCodecRole.DISPOSE_ABI, type = SPLIT_STRUCT)
     fun dispose(address: RawAddress) {
-        NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(address))
+        val handle = PlatformAbi.readPointer(address)
+        val value = if (failDisposal) NativeStringMarshaller.fromAbi(handle) else null
+        NativeStringMarshaller.disposeAbi(handle)
         PlatformAbi.writePointer(address, PlatformAbi.nullPointer)
         count++
+        if (value != null) error(value)
     }
 }
+
+@WinRTProjectionCallSite
+private fun splitStructPair(
+    receiver: ComObjectReference,
+    slot: Int,
+    @WinRTProjectionParameter(direction = WinRTCallSiteParameterDirection.OUT) first: WinRTOut<SplitOwnedString>,
+    @WinRTProjectionParameter(direction = WinRTCallSiteParameterDirection.OUT) second: WinRTOut<SplitOwnedString>,
+): Unit = TODO()
 
 @WinRTProjectionCallSite
 private fun splitStructRoundTrip(receiver: ComObjectReference, slot: Int, value: SplitOwnedString): SplitOwnedString =
@@ -86,6 +98,46 @@ private fun legacySourceCall(receiver: ComObjectReference, slot: Int, value: Int
     }
 
 class SplitCodecCallSiteTest {
+    @Test
+    fun owned_outputs_preserve_the_primary_failure_and_release_each_slot_once() {
+        val iid = Guid("54e9f59c-620d-423f-bd46-1d3065ef5413")
+        var hr = KnownHResults.E_FAIL.value
+        val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(
+            ComAbiValueKind.Pointer, ComAbiValueKind.Pointer,
+        )) { args ->
+            PlatformAbi.writePointer(args[0] as RawAddress, HString.create("first").handle)
+            PlatformAbi.writePointer(args[1] as RawAddress, HString.create("second").handle)
+            hr
+        }
+        val definition = WinRTInspectableInterfaceDefinition(iid, listOf(method))
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = iid).use { host ->
+            host.createPrimaryReference().use { receiver ->
+                SplitStructDisposer.count = 0
+                SplitStructDisposer.failDisposal = true
+                try {
+                    val failure = assertFailsWith<WinRTRuntimeException> {
+                        splitStructPair(receiver, 6, WinRTOut(), WinRTOut())
+                    }
+                    assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                    val rollback = failure.suppressedExceptions.single()
+                    assertEquals("second", rollback.message)
+                    assertEquals("first", rollback.suppressedExceptions.single().message)
+                    assertEquals(2, SplitStructDisposer.count)
+
+                    hr = 0
+                    val disposal = assertFailsWith<IllegalStateException> {
+                        splitStructPair(receiver, 6, WinRTOut(), WinRTOut())
+                    }
+                    assertEquals("first", disposal.message)
+                    assertEquals("second", disposal.suppressedExceptions.single().message)
+                    assertEquals(4, SplitStructDisposer.count)
+                } finally {
+                    SplitStructDisposer.failDisposal = false
+                }
+            }
+        }
+    }
+
     @Test
     fun split_struct_codecs_release_inputs_and_outputs_on_success_and_failure() {
         // CsWinRT Marshalers.cs: copy the projected result, then dispose owned ABI storage.

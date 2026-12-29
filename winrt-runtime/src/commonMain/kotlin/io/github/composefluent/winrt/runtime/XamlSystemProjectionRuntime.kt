@@ -130,16 +130,10 @@ private class XamlEventDelegate<T>(val interfaceId: Guid) {
 }
 
 private object XamlEventDelegates {
-    val command by winRTProjectionLazy {
-        XamlEventDelegate<Any?>(
-            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, WinRTTypeSignature.object_()),
-        )
-    }
+    val command by winRTProjectionLazy { XamlEventDelegate<Any?>(IID.EventHandler) }
     val dataErrors by winRTProjectionLazy {
-        val args = WinRTTypeSignature.runtimeClass(muxDataErrorsChangedEventArgsTypeName, WinRTTypeSignature.guid(dataErrorsChangedEventArgsInterfaceId))
-        XamlEventDelegate<DataErrorsChangedEventArgs?>(
-            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, args),
-        )
+        // EventHandler<Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs>
+        XamlEventDelegate<DataErrorsChangedEventArgs?>(Guid("ABA7F52E-2991-5BCD-BCB8-24145B8F2649"))
     }
     private fun property(iid: Guid) =
         XamlEventDelegate<PropertyChangedEventArgs?>(iid)
@@ -399,9 +393,9 @@ internal object XamlSystemProjectionRuntimeHooks {
         try {
             definitions.forEachIndexed { index, definition ->
                 val elementOffset = index.toLong() * winUIXamlXmlnsDefinitionSizeBytes
-                val xmlNamespace = HString.create(definition.xmlNamespace).handle
+                val xmlNamespace = NativeStringMarshaller.toOwnedAbi(definition.xmlNamespace)
                 ownedStrings += xmlNamespace
-                val namespace = HString.create(definition.namespace).handle
+                val namespace = NativeStringMarshaller.toOwnedAbi(definition.namespace)
                 ownedStrings += namespace
                 PlatformAbi.writePointer(definitionsPointer, elementOffset, xmlNamespace)
                 PlatformAbi.writePointer(
@@ -517,44 +511,22 @@ internal object XamlSystemProjectionRuntimeHooks {
     }
 
     private fun registerCcwFactories() {
-        ComWrappersSupport.registerCcwFactory(ICommand::class) { value ->
-            createCommandDefinition(value as ICommand)
-        }
-        ComWrappersSupport.registerCcwFactory(INotifyPropertyChanged::class) { value ->
-            createPropertyChangedNotifierDefinition(value as INotifyPropertyChanged)
-        }
-        ComWrappersSupport.registerCcwFactory(INotifyCollectionChanged::class) { value ->
-            createCollectionChangedNotifierDefinition(value as INotifyCollectionChanged)
-        }
+        CcwFactoryRegistry.registerSharedDefinition(ICommand::class, ::createCommandDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(INotifyPropertyChanged::class, ::createPropertyChangedNotifierDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(INotifyCollectionChanged::class, ::createCollectionChangedNotifierDefinition)
         if (XamlProjectionConfiguration.supportsWinUIOnlyTypes) {
-            ComWrappersSupport.registerCcwFactory(INotifyDataErrorInfo::class) { value ->
-                createDataErrorInfoDefinition(value as INotifyDataErrorInfo)
-            }
-            ComWrappersSupport.registerCcwFactory(IXamlServiceProvider::class) { value ->
-                createServiceProviderDefinition(value as IXamlServiceProvider)
-            }
+            CcwFactoryRegistry.registerSharedDefinition(INotifyDataErrorInfo::class, ::createDataErrorInfoDefinition)
+            CcwFactoryRegistry.registerSharedDefinition(IXamlServiceProvider::class, ::createServiceProviderDefinition)
         }
-        ComWrappersSupport.registerCcwFactory(ICustomProperty::class) { value ->
-            createCustomPropertyDefinition(value as ICustomProperty)
-        }
-        ComWrappersSupport.registerCcwFactory(ICustomPropertyProvider::class) { value ->
-            createCustomPropertyProviderDefinition()
-        }
+        CcwFactoryRegistry.registerSharedDefinition(ICustomProperty::class, ::createCustomPropertyDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(ICustomPropertyProvider::class, ::createCustomPropertyProviderDefinition, retainIdleHost = true)
         if (FeatureSwitches.enableICustomPropertyProviderSupport) {
-            ComWrappersSupport.registerCcwFactory(WinRTBindableCustomPropertyImplementation::class) { value ->
-                createCustomPropertyProviderDefinition()
-            }
+            CcwFactoryRegistry.registerSharedDefinition(WinRTBindableCustomPropertyImplementation::class, ::createCustomPropertyProviderDefinition, retainIdleHost = true)
         }
-        ComWrappersSupport.registerCcwFactory(PropertyChangedEventArgs::class) { value ->
-            createPropertyChangedEventArgsDefinition(value as PropertyChangedEventArgs)
-        }
-        ComWrappersSupport.registerCcwFactory(NotifyCollectionChangedEventArgs::class) { value ->
-            createNotifyCollectionChangedEventArgsDefinition(value as NotifyCollectionChangedEventArgs)
-        }
+        CcwFactoryRegistry.registerSharedDefinition(PropertyChangedEventArgs::class, ::createPropertyChangedEventArgsDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(NotifyCollectionChangedEventArgs::class, ::createNotifyCollectionChangedEventArgsDefinition)
         if (XamlProjectionConfiguration.supportsWinUIOnlyTypes) {
-            ComWrappersSupport.registerCcwFactory(DataErrorsChangedEventArgs::class) { value ->
-                createDataErrorsChangedEventArgsDefinition(value as DataErrorsChangedEventArgs)
-            }
+            CcwFactoryRegistry.registerSharedDefinition(DataErrorsChangedEventArgs::class, ::createDataErrorsChangedEventArgsDefinition)
         }
     }
 }
@@ -694,27 +666,17 @@ internal object XamlSystemProjectionMappings {
         iid: Guid,
         aliases: Set<String> = emptySet(),
     ) {
-        @Suppress("UNCHECKED_CAST")
-        val helperKClass = helperType as KClass<Any>
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = helperType,
-            abiTypeName = canonicalAbiTypeName,
-        )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = canonicalAbiTypeName,
             helperType = helperType,
-            guid = iid,
             iid = iid,
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
-            type = helperKClass,
+        WinRTTypeRegistry.registerMetadata(
+            type = helperType,
             projectedTypeName = canonicalAbiTypeName,
             guid = iid,
             iid = iid,
-            isWindowsRuntimeType = true,
         )
         aliases.forEach { alias ->
             WinRTTypeRegistry.registerAlias(type, alias)
@@ -730,31 +692,19 @@ internal object XamlSystemProjectionMappings {
         signature: String,
         aliases: Set<String> = emptySet(),
     ) {
-        @Suppress("UNCHECKED_CAST")
-        val helperKClass = helperType as KClass<Any>
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = helperType,
-            abiTypeName = runtimeClassName,
-            isRuntimeClass = true,
-        )
-        Projections.registerDefaultInterfaceType(type, defaultInterfaceType)
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = runtimeClassName,
             helperType = helperType,
             signature = signature,
-            runtimeClassName = runtimeClassName,
             defaultInterface = defaultInterfaceType,
             isRuntimeClass = true,
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
-            type = helperKClass,
+        WinRTTypeRegistry.registerMetadata(
+            type = helperType,
             projectedTypeName = runtimeClassName,
             guid = defaultInterfaceIid,
             iid = defaultInterfaceIid,
-            isWindowsRuntimeType = true,
         )
         aliases.forEach { alias ->
             WinRTTypeRegistry.registerAlias(type, alias)
@@ -763,6 +713,7 @@ internal object XamlSystemProjectionMappings {
 }
 
 internal object ICommandProjection
+@InternalWinRTApi
 object INotifyPropertyChangedProjection {
     fun fromAbi(reference: IUnknownReference): INotifyPropertyChanged =
         createPropertyChangedNotifierObject(reference.asInspectable())
@@ -778,6 +729,7 @@ object INotifyPropertyChangedProjection {
         }
 }
 internal object INotifyCollectionChangedProjection
+@InternalWinRTApi
 object INotifyDataErrorInfoProjection {
     fun fromAbi(reference: IUnknownReference): INotifyDataErrorInfo =
         createDataErrorInfoObject(reference.asInspectable())
@@ -943,21 +895,8 @@ private class INotifyDataErrorInfoObject(
         get() = invokeBooleanGetter(nativeObject, slot = 6)
 
     override fun getErrors(propertyName: String?): Iterable<Any?>? {
-        val resultPointer =
-            withOptionalHString(propertyName) { propertyNameHandle ->
-                PlatformAbi.confinedScope().use { scope ->
-                    val resultOut = PlatformAbi.allocatePointerSlot(scope)
-                    val hr = nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        9,
-                        propertyNameHandle,
-                        resultOut,
-                    ) }
-                    WinRTPlatformApi.checkSucceededRaw(hr)
-                    PlatformAbi.readPointer(resultOut)
-                }
-            }
-        return WinRTBindableIterableProjection.fromAbi(resultPointer)
+        val result = withWinRTHStringReference(propertyName) { nativeObject.readOwnedInterfaceResult(9, it) }
+        return WinRTBindableIterableProjection.fromAbi(result)
     }
 
     override fun addErrorsChanged(handler: DataErrorsChangedEventHandler) {
@@ -976,18 +915,8 @@ private class IXamlServiceProviderObject(
         get() = serviceProviderTypeHandle()
 
     override fun getService(type: KClass<*>?): Any? =
-        withTypeNameArgument(type) { typePointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        6,
-                        typePointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+        TypeProjection.createInputMarshaler(type).use { typeName ->
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(6, typeName.abi))
         }
 }
 
@@ -1011,17 +940,7 @@ private class ICustomPropertyObject(
 
     override fun getValue(target: Any?): Any? =
         withObjectArgument(target) { targetPointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        8,
-                        targetPointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(8, targetPointer))
         }
 
     override fun setValue(
@@ -1044,18 +963,7 @@ private class ICustomPropertyObject(
         index: Any?,
     ): Any? =
         withTwoObjectArguments(target, index) { targetPointer, indexPointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        10,
-                        targetPointer,
-                        indexPointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(10, targetPointer, indexPointer))
         }
 
     override fun setIndexedValue(
@@ -1083,44 +991,24 @@ private class ICustomPropertyProviderObject(
         get() = customPropertyProviderTypeHandle()
 
     override fun getCustomProperty(name: String): ICustomProperty? =
-        withOptionalHString(name) { nameHandle ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        6,
-                        nameHandle,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.use { reference ->
-                createCustomPropertyObject(reference.asInspectable())
-            }
+        withWinRTHStringReference(name) { nameHandle ->
+            customProperty(nativeObject.readOwnedInterfaceResult(6, nameHandle))
         }
 
     override fun getIndexedProperty(
         name: String,
         indexParameterType: KClass<*>?,
     ): ICustomProperty? =
-        withOptionalHString(name) { nameHandle ->
-            withTypeNameArgument(indexParameterType) { typePointer ->
-                RawObjectAbiSupport.nullableObjectResult(
-                    invoke = { resultOut ->
-                        nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                            leasedPointer,
-                            7,
-                            nameHandle,
-                            typePointer,
-                            resultOut,
-                        ) }
-                    },
-                    wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-                )?.let { reference ->
-                    reference.use { createCustomPropertyObject(it.asInspectable()) }
-                }
+        withWinRTHStringReference(name) { nameHandle ->
+            TypeProjection.createInputMarshaler(indexParameterType).use { typeName ->
+                customProperty(nativeObject.readOwnedInterfaceResult(7, nameHandle, typeName.abi))
             }
         }
+
+    private fun customProperty(pointer: RawAddress): ICustomProperty? {
+        if (PlatformAbi.isNull(pointer)) return null
+        return winRTAdoptProjectedInterfaceReference(pointer, IID.IUnknown).use { createCustomPropertyObject(it.asInspectable()) }
+    }
 
     override fun getStringRepresentation(): String =
         invokeHStringGetter(nativeObject, slot = 8)
@@ -1183,45 +1071,22 @@ private fun invokeDataErrorsChanged(
     TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
-private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeCommandChangedHandler>("CanExecuteChangedEventHandler")
+private fun createCommandDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeCommandChangedHandler>("CanExecuteChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.ICommand,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        val handler = NativeCommandChangedHandler(rawArgs[0] as RawAddress)
-                        val token = tokenTable.addEventHandler(handler)
-                        command.addCanExecuteChanged(handler)
-                        EventRegistrationToken.copyTo(token, rawArgs[1] as RawAddress)
-                        KnownHResults.S_OK.value
-                    },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Int64),
-                    ) { rawArgs ->
-                        tokenTable.removeEventHandler(EventRegistrationToken(rawArgs[0] as Long))?.let { handler ->
-                            try {
-                                command.removeCanExecuteChanged(handler)
-                            } finally {
-                                handler.close()
-                            }
-                        }
-                        KnownHResults.S_OK.value
-                    },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    event.addMethod(::NativeCommandChangedHandler),
+                    event.removeMethod(),
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { target, rawArgs ->
                         val parameter = decodeBorrowedInspectable(rawArgs[0] as RawAddress)
-                        PlatformAbi.writeInt8(rawArgs[1] as RawAddress, if (command.canExecute(parameter)) 1 else 0)
+                        PlatformAbi.writeInt8(rawArgs[1] as RawAddress, if ((target as ICommand).canExecute(parameter)) 1 else 0)
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        command.execute(decodeBorrowedInspectable(rawArgs[0] as RawAddress))
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { target, rawArgs ->
+                        (target as ICommand).execute(decodeBorrowedInspectable(rawArgs[0] as RawAddress))
                         KnownHResults.S_OK.value
                     },
                 ),
@@ -1231,22 +1096,27 @@ private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
     )
 }
 
-private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativePropertyChangedHandler>("PropertyChangedEventHandler")
+private fun createPropertyChangedNotifierDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativePropertyChangedHandler>("PropertyChangedEventHandler")
+    val remove = event.removeMethod()
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.MUX_INotifyPropertyChanged,
                 methods = listOf(
-                    createPropertyChangedAddMethod(tokenTable, notifier, useWuxDelegate = false),
-                    createPropertyChangedRemoveMethod(tokenTable, notifier),
+                    event.addMethod {
+                        NativePropertyChangedHandler(it, useWuxDelegate = false)
+                    },
+                    remove,
                 ),
             ),
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.WUX_INotifyPropertyChanged,
                 methods = listOf(
-                    createPropertyChangedAddMethod(tokenTable, notifier, useWuxDelegate = true),
-                    createPropertyChangedRemoveMethod(tokenTable, notifier),
+                    event.addMethod {
+                        NativePropertyChangedHandler(it, useWuxDelegate = true)
+                    },
+                    remove,
                 ),
             ),
         ),
@@ -1254,22 +1124,27 @@ private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyCha
     )
 }
 
-private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectionChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeCollectionChangedHandler>("NotifyCollectionChangedEventHandler")
+private fun createCollectionChangedNotifierDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeCollectionChangedHandler>("NotifyCollectionChangedEventHandler")
+    val remove = event.removeMethod()
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.MUX_INotifyCollectionChanged,
                 methods = listOf(
-                    createCollectionChangedAddMethod(tokenTable, notifier, useWuxDelegate = false),
-                    createCollectionChangedRemoveMethod(tokenTable, notifier),
+                    event.addMethod {
+                        NativeCollectionChangedHandler(it, useWuxDelegate = false)
+                    },
+                    remove,
                 ),
             ),
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.WUX_INotifyCollectionChanged,
                 methods = listOf(
-                    createCollectionChangedAddMethod(tokenTable, notifier, useWuxDelegate = true),
-                    createCollectionChangedRemoveMethod(tokenTable, notifier),
+                    event.addMethod {
+                        NativeCollectionChangedHandler(it, useWuxDelegate = true)
+                    },
+                    remove,
                 ),
             ),
         ),
@@ -1277,26 +1152,22 @@ private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectio
     )
 }
 
-private fun createDataErrorInfoDefinition(dataErrorInfo: INotifyDataErrorInfo): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeDataErrorsChangedHandler>("DataErrorsChangedEventHandler")
+private fun createDataErrorInfoDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeDataErrorsChangedHandler>("DataErrorsChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.INotifyDataErrorInfo,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if (dataErrorInfo.hasErrors) 1 else 0)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { target, rawArgs ->
+                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if ((target as INotifyDataErrorInfo).hasErrors) 1 else 0)
                         KnownHResults.S_OK.value
                     },
-                    createDataErrorsChangedAddMethod(tokenTable, dataErrorInfo),
-                    createDataErrorsChangedRemoveMethod(tokenTable, dataErrorInfo),
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    event.addMethod(::NativeDataErrorsChangedHandler),
+                    event.removeMethod(),
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { target, rawArgs ->
                         val propertyName = decodeBorrowedString(rawArgs[0] as RawAddress)
-                        val result = dataErrorInfo.getErrors(propertyName)
+                        val result = (target as INotifyDataErrorInfo).getErrors(propertyName)
                         (rawArgs[1] as RawAddress).writeReturnedPointer(
                             WinRTBindableIterableProjection.fromManaged(result?.toList()),
                         )
@@ -1309,17 +1180,15 @@ private fun createDataErrorInfoDefinition(dataErrorInfo: INotifyDataErrorInfo): 
     )
 }
 
-private fun createServiceProviderDefinition(serviceProvider: IXamlServiceProvider): WinRTCcwDefinition =
+private fun createServiceProviderDefinition(): WinRTCcwDefinition =
     WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.IServiceProvider,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { target, rawArgs ->
                         val requestedType = TypeProjection.fromAbi(rawArgs[0] as RawAddress)
-                        val service = serviceProvider.getService(requestedType)
+                        val service = (target as IXamlServiceProvider).getService(requestedType)
                         (rawArgs[1] as RawAddress).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(service))
                         KnownHResults.S_OK.value
                     },
@@ -1329,71 +1198,55 @@ private fun createServiceProviderDefinition(serviceProvider: IXamlServiceProvide
         defaultInterfaceId = IID.IServiceProvider,
     )
 
-private fun createCustomPropertyDefinition(customProperty: ICustomProperty): WinRTCcwDefinition =
+private fun createCustomPropertyDefinition(): WinRTCcwDefinition =
     WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.ICustomProperty,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        TypeProjection.copyTo(customProperty.type, rawArgs[0] as RawAddress)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+                        TypeProjection.copyTo((owner as ICustomProperty).type, rawArgs[0] as RawAddress)
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        writeOptionalHString(customProperty.name, rawArgs[0] as RawAddress)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+                        writeOptionalHString((owner as ICustomProperty).name, rawArgs[0] as RawAddress)
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { owner, rawArgs ->
                         val target = decodeBorrowedInspectable(rawArgs[0] as RawAddress)
-                        val value = customProperty.getValue(target)
+                        val value = (owner as ICustomProperty).getValue(target)
                         (rawArgs[1] as RawAddress).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(value))
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        customProperty.setValue(
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { owner, rawArgs ->
+                        (owner as ICustomProperty).setValue(
                             decodeBorrowedInspectable(rawArgs[0] as RawAddress),
                             decodeBorrowedInspectable(rawArgs[1] as RawAddress),
                         )
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        val value = customProperty.getIndexedValue(
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr_Ptr) { owner, rawArgs ->
+                        val value = (owner as ICustomProperty).getIndexedValue(
                             decodeBorrowedInspectable(rawArgs[0] as RawAddress),
                             decodeBorrowedInspectable(rawArgs[1] as RawAddress),
                         )
                         (rawArgs[2] as RawAddress).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(value))
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        customProperty.setIndexedValue(
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr_Ptr) { owner, rawArgs ->
+                        (owner as ICustomProperty).setIndexedValue(
                             decodeBorrowedInspectable(rawArgs[0] as RawAddress),
                             decodeBorrowedInspectable(rawArgs[1] as RawAddress),
                             decodeBorrowedInspectable(rawArgs[2] as RawAddress),
                         )
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if (customProperty.canWrite) 1 else 0)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if ((owner as ICustomProperty).canWrite) 1 else 0)
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if (customProperty.canRead) 1 else 0)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if ((owner as ICustomProperty).canRead) 1 else 0)
                         KnownHResults.S_OK.value
                     },
                 ),
@@ -1402,7 +1255,7 @@ private fun createCustomPropertyDefinition(customProperty: ICustomProperty): Win
         defaultInterfaceId = IID.ICustomProperty,
     )
 
-private fun createCustomPropertyProviderDefinition(): WinRTCcwDefinition =
+internal fun createCustomPropertyProviderDefinition(): WinRTCcwDefinition =
     CustomPropertyProviderDefinitionHolder.definition
 
 private object CustomPropertyProviderDefinitionHolder {
@@ -1411,9 +1264,7 @@ private object CustomPropertyProviderDefinitionHolder {
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.ICustomPropertyProvider,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { managedValue, rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { managedValue, rawArgs ->
                         val provider = explicitOrBindableCustomPropertyProvider(requireNotNull(managedValue))
                         val name = decodeBorrowedString(rawArgs[0] as RawAddress)
                         val property = provider?.getCustomProperty(name)
@@ -1421,9 +1272,7 @@ private object CustomPropertyProviderDefinitionHolder {
                         (rawArgs[1] as RawAddress).writeReturnedPointer(propertyPointer(property))
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { managedValue, rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr_Ptr) { managedValue, rawArgs ->
                         val provider = explicitOrBindableCustomPropertyProvider(requireNotNull(managedValue))
                         val property = provider?.getIndexedProperty(
                             name = decodeBorrowedString(rawArgs[0] as RawAddress),
@@ -1432,9 +1281,7 @@ private object CustomPropertyProviderDefinitionHolder {
                         (rawArgs[2] as RawAddress).writeReturnedPointer(propertyPointer(property))
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { managedValue, rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { managedValue, rawArgs ->
                         val source = requireNotNull(managedValue)
                         val provider = explicitOrBindableCustomPropertyProvider(source)
                         writeOptionalHString(
@@ -1443,9 +1290,7 @@ private object CustomPropertyProviderDefinitionHolder {
                         )
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { managedValue, rawArgs ->
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { managedValue, rawArgs ->
                         val source = requireNotNull(managedValue)
                         val provider = explicitOrBindableCustomPropertyProvider(source)
                         TypeProjection.copyTo(provider?.type ?: source::class, rawArgs[0] as RawAddress)
@@ -1458,99 +1303,75 @@ private object CustomPropertyProviderDefinitionHolder {
     )
 }
 
-private fun createPropertyChangedEventArgsDefinition(value: PropertyChangedEventArgs): WinRTCcwDefinition =
+private fun createPropertyChangedEventArgsDefinition(): WinRTCcwDefinition =
     createSinglePropertyRuntimeClassDefinition(
         interfaceIds = listOf(muxPropertyChangedEventArgsInterfaceId, wuxPropertyChangedEventArgsInterfaceId),
         runtimeClassName = propertyChangedEventArgsTypeName(),
         defaultInterfaceId = propertyChangedEventArgsInterfaceId(),
-        propertyName = value.propertyName,
+        propertyName = { (it as PropertyChangedEventArgs).propertyName },
     )
 
-private fun createDataErrorsChangedEventArgsDefinition(value: DataErrorsChangedEventArgs): WinRTCcwDefinition =
+private fun createDataErrorsChangedEventArgsDefinition(): WinRTCcwDefinition =
     createSinglePropertyRuntimeClassDefinition(
         interfaceIds = listOf(dataErrorsChangedEventArgsInterfaceId),
         runtimeClassName = muxDataErrorsChangedEventArgsTypeName,
         defaultInterfaceId = dataErrorsChangedEventArgsInterfaceId,
-        propertyName = value.propertyName,
+        propertyName = { (it as DataErrorsChangedEventArgs).propertyName },
     )
 
 private fun createSinglePropertyRuntimeClassDefinition(
     interfaceIds: List<Guid>,
     runtimeClassName: String,
     defaultInterfaceId: Guid,
-    propertyName: String?,
-): WinRTCcwDefinition =
-    WinRTCcwDefinition(
-        interfaceDefinitions = interfaceIds.map { interfaceId ->
-            WinRTInspectableInterfaceDefinition(
-                interfaceId = interfaceId,
-                methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        writeOptionalHString(propertyName, rawArgs[0] as RawAddress)
-                        KnownHResults.S_OK.value
-                    },
-                ),
-            )
-        },
+    propertyName: (Any?) -> String?,
+): WinRTCcwDefinition {
+    val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { value, args ->
+        writeOptionalHString(propertyName(value), args[0] as RawAddress)
+        KnownHResults.S_OK.value
+    }
+    return WinRTCcwDefinition(
+        interfaceDefinitions = interfaceIds.map { WinRTInspectableInterfaceDefinition(it, listOf(getter)) },
         defaultInterfaceId = defaultInterfaceId,
         runtimeClassName = runtimeClassName,
     )
+}
 
-private fun createNotifyCollectionChangedEventArgsDefinition(value: NotifyCollectionChangedEventArgs): WinRTCcwDefinition =
-    WinRTCcwDefinition(
+private fun createNotifyCollectionChangedEventArgsDefinition(): WinRTCcwDefinition {
+    val methods = listOf(
+        WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+            PlatformAbi.writeInt32(rawArgs[0] as RawAddress, (owner as NotifyCollectionChangedEventArgs).action.abiValue)
+            KnownHResults.S_OK.value
+        },
+        WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+            (rawArgs[0] as RawAddress).writeReturnedPointer(
+                WinRTBindableVectorProjection.fromManaged((owner as NotifyCollectionChangedEventArgs).newItems?.toMutableList()),
+            )
+            KnownHResults.S_OK.value
+        },
+        WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+            (rawArgs[0] as RawAddress).writeReturnedPointer(
+                WinRTBindableVectorProjection.fromManaged((owner as NotifyCollectionChangedEventArgs).oldItems?.toMutableList()),
+            )
+            KnownHResults.S_OK.value
+        },
+        WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+            PlatformAbi.writeInt32(rawArgs[0] as RawAddress, (owner as NotifyCollectionChangedEventArgs).newStartingIndex)
+            KnownHResults.S_OK.value
+        },
+        WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { owner, rawArgs ->
+            PlatformAbi.writeInt32(rawArgs[0] as RawAddress, (owner as NotifyCollectionChangedEventArgs).oldStartingIndex)
+            KnownHResults.S_OK.value
+        },
+    )
+    return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
-            createNotifyCollectionChangedEventArgsInterfaceDefinition(IID.MUX_INotifyCollectionChangedEventArgs, value),
-            createNotifyCollectionChangedEventArgsInterfaceDefinition(IID.WUX_INotifyCollectionChangedEventArgs, value),
+            WinRTInspectableInterfaceDefinition(IID.MUX_INotifyCollectionChangedEventArgs, methods),
+            WinRTInspectableInterfaceDefinition(IID.WUX_INotifyCollectionChangedEventArgs, methods),
         ),
         defaultInterfaceId = notifyCollectionChangedEventArgsInterfaceId(),
         runtimeClassName = notifyCollectionChangedEventArgsTypeName(),
     )
-
-private fun createNotifyCollectionChangedEventArgsInterfaceDefinition(
-    interfaceId: Guid,
-    value: NotifyCollectionChangedEventArgs,
-): WinRTInspectableInterfaceDefinition =
-    WinRTInspectableInterfaceDefinition(
-        interfaceId = interfaceId,
-        methods = listOf(
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                PlatformAbi.writeInt32(rawArgs[0] as RawAddress, value.action.ordinal)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                (rawArgs[0] as RawAddress).writeReturnedPointer(
-                    WinRTBindableVectorProjection.fromManaged(value.newItems?.toMutableList()),
-                )
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                (rawArgs[0] as RawAddress).writeReturnedPointer(
-                    WinRTBindableVectorProjection.fromManaged(value.oldItems?.toMutableList()),
-                )
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                PlatformAbi.writeInt32(rawArgs[0] as RawAddress, value.newStartingIndex)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                PlatformAbi.writeInt32(rawArgs[0] as RawAddress, value.oldStartingIndex)
-                KnownHResults.S_OK.value
-            },
-        ),
-    )
+}
 
 // The token table and the notifier must receive the same callable owner. Converting a
 // Function2 to EventHandler at each call site would give them separate SAM adapters.
@@ -1563,6 +1384,9 @@ private abstract class NativeAbiEventHandler<T>(
     } else handlerPointer,
     interfaceId,
 ), EventHandler<T> {
+    abstract fun subscribe(target: Any?)
+    abstract fun unsubscribe(target: Any?)
+
     protected fun invokeWithAbi(
         sender: Any?,
         argsPointer: RawAddress,
@@ -1582,6 +1406,9 @@ private class NativeCommandChangedHandler(
         handlerPointer,
         XamlEventDelegates.command.interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as ICommand).addCanExecuteChanged(this)
+    override fun unsubscribe(target: Any?) = (target as ICommand).removeCanExecuteChanged(this)
+
     override fun invoke(
         sender: Any?,
         args: Any?,
@@ -1599,6 +1426,9 @@ private class NativePropertyChangedHandler(
         handlerPointer,
         XamlEventDelegates.property(useWuxDelegate).interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyPropertyChanged).addPropertyChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyPropertyChanged).removePropertyChanged(this)
+
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
             wuxPropertyChangedEventArgsInterfaceId
@@ -1623,6 +1453,9 @@ private class NativeCollectionChangedHandler(
         handlerPointer,
         XamlEventDelegates.collection(useWuxDelegate).interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyCollectionChanged).addCollectionChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyCollectionChanged).removeCollectionChanged(this)
+
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
             IID.WUX_INotifyCollectionChangedEventArgs
@@ -1646,6 +1479,9 @@ private class NativeDataErrorsChangedHandler(
         handlerPointer,
         XamlEventDelegates.dataErrors.interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyDataErrorInfo).addErrorsChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyDataErrorInfo).removeErrorsChanged(this)
+
     override fun invoke(
         sender: Any?,
         args: DataErrorsChangedEventArgs?,
@@ -1656,98 +1492,30 @@ private class NativeDataErrorsChangedHandler(
     }
 }
 
-private fun createPropertyChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<NativePropertyChangedHandler>,
-    notifier: INotifyPropertyChanged,
-    useWuxDelegate: Boolean,
+private fun <H : NativeAbiEventHandler<*>> CcwEventKey<H>.addMethod(
+    wrap: (RawAddress) -> H,
 ): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-    ) { rawArgs ->
-        val handler = NativePropertyChangedHandler(rawArgs[0] as RawAddress, useWuxDelegate = useWuxDelegate)
-        val token = tokenTable.addEventHandler(handler)
-        notifier.addPropertyChanged(handler)
-        EventRegistrationToken.copyTo(token, rawArgs[1] as RawAddress)
-        KnownHResults.S_OK.value
-    }
-
-private fun createPropertyChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<NativePropertyChangedHandler>,
-    notifier: INotifyPropertyChanged,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Int64),
-    ) { rawArgs ->
-        tokenTable.removeEventHandler(EventRegistrationToken(rawArgs[0] as Long))?.let { handler ->
-            try {
-                notifier.removePropertyChanged(handler)
-            } finally {
-                handler.close()
+    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { host, publisher, arguments ->
+        val result = arguments[1] as RawAddress
+        if (PlatformAbi.isNull(result)) return@WinRTInspectableMethodDefinition KnownHResults.E_POINTER.value
+        PlatformAbi.writeInt64(result, 0L)
+        val table = checkNotNull(host.eventTokens(this, create = true))
+        val handler = wrap(arguments[0] as RawAddress)
+        // No table lock is held across user code, including a reentrant subscription.
+        ComWrappersSupport.withProjectionFailureCleanup(handler) {
+            val token = table.addEventHandler(handler)
+            ComWrappersSupport.withProjectionFailureCleanup({ table.removeEventHandler(token) }) {
+                handler.subscribe(publisher)
+                EventRegistrationToken.copyTo(token, result)
             }
         }
         KnownHResults.S_OK.value
     }
 
-private fun createCollectionChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<NativeCollectionChangedHandler>,
-    notifier: INotifyCollectionChanged,
-    useWuxDelegate: Boolean,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-    ) { rawArgs ->
-        val handler = NativeCollectionChangedHandler(rawArgs[0] as RawAddress, useWuxDelegate = useWuxDelegate)
-        val token = tokenTable.addEventHandler(handler)
-        notifier.addCollectionChanged(handler)
-        EventRegistrationToken.copyTo(token, rawArgs[1] as RawAddress)
-        KnownHResults.S_OK.value
-    }
-
-private fun createCollectionChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<NativeCollectionChangedHandler>,
-    notifier: INotifyCollectionChanged,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Int64),
-    ) { rawArgs ->
-        tokenTable.removeEventHandler(EventRegistrationToken(rawArgs[0] as Long))?.let { handler ->
-            try {
-                notifier.removeCollectionChanged(handler)
-            } finally {
-                handler.close()
-            }
-        }
-        KnownHResults.S_OK.value
-    }
-
-private fun createDataErrorsChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<NativeDataErrorsChangedHandler>,
-    dataErrorInfo: INotifyDataErrorInfo,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-    ) { rawArgs ->
-        val handler = NativeDataErrorsChangedHandler(rawArgs[0] as RawAddress)
-        val token = tokenTable.addEventHandler(handler)
-        dataErrorInfo.addErrorsChanged(handler)
-        EventRegistrationToken.copyTo(token, rawArgs[1] as RawAddress)
-        KnownHResults.S_OK.value
-    }
-
-private fun createDataErrorsChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<NativeDataErrorsChangedHandler>,
-    dataErrorInfo: INotifyDataErrorInfo,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(
-        signature = ComMethodSignature.of(ComAbiValueKind.Int64),
-    ) { rawArgs ->
-        tokenTable.removeEventHandler(EventRegistrationToken(rawArgs[0] as Long))?.let { handler ->
-            try {
-                dataErrorInfo.removeErrorsChanged(handler)
-            } finally {
-                handler.close()
-            }
-        }
+private fun <H : NativeAbiEventHandler<*>> CcwEventKey<H>.removeMethod(): WinRTInspectableMethodDefinition =
+    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { host, publisher, arguments ->
+        val token = EventRegistrationToken(arguments[0] as Long)
+        host.eventTokens(this, create = false)?.removeEventHandler(token)?.use { it.unsubscribe(publisher) }
         KnownHResults.S_OK.value
     }
 
@@ -1817,7 +1585,12 @@ private fun invokeHStringGetter(reference: ComObjectReference, slot: Int): Strin
     reference.comPtr.withCallPointer { invokeHStringGetter(it, slot) }
 
 private fun invokeHStringGetter(pointer: RawComPtr, slot: Int): String =
-    RawAbiResultSupport.hStringResult { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }.use(HString::toKString)
+    withVtablePointerResult(pointer, slot) { hr, handle ->
+        ComWrappersSupport.withProjectionFailureCleanup({ NativeStringMarshaller.disposeAbi(handle) }) {
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
+        consumeOwnedHString(handle)
+    }
 
 private fun invokeInt32Getter(pointer: RawComPtr, slot: Int): Int =
     RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }
@@ -1837,26 +1610,17 @@ private fun readDataErrorsChangedEventArgs(pointer: RawComPtr): DataErrorsChange
 private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference): NotifyCollectionChangedEventArgs =
     reference.comPtr.withCallPointer(::readNotifyCollectionChangedEventArgs)
 
+private fun readCollectionChangedItems(pointer: RawComPtr, slot: Int): List<Any?>? =
+    withVtablePointerResult(pointer, slot) { hr, items ->
+        if (hr < 0) throwOwnedInterfaceResultFailure(hr, items, "WinRT call")
+        // FromAbi adopts this vector. No intermediate IUnknown can own the same reference.
+        WinRTBindableVectorProjection.fromAbi(items)?.use { it.toList() }
+    }
+
 private fun readNotifyCollectionChangedEventArgs(pointer: RawComPtr): NotifyCollectionChangedEventArgs {
     val action = NotifyCollectionChangedAction.entries[invokeInt32Getter(pointer, slot = 6)]
-    val newItems =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut ->
-                ComVtableInvoker.invokeArgs(pointer, 7, resultOut)
-            },
-            wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-        )?.use { listReference ->
-            WinRTBindableVectorProjection.fromAbi(listReference.pointer.asRawAddress())?.use { it.toList() }
-        }
-    val oldItems =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut ->
-                ComVtableInvoker.invokeArgs(pointer, 8, resultOut)
-            },
-            wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-        )?.use { listReference ->
-            WinRTBindableVectorProjection.fromAbi(listReference.pointer.asRawAddress())?.use { it.toList() }
-        }
+    val newItems = readCollectionChangedItems(pointer, slot = 7)
+    val oldItems = readCollectionChangedItems(pointer, slot = 8)
     val newStartingIndex = invokeInt32Getter(pointer, slot = 9)
     val oldStartingIndex = invokeInt32Getter(pointer, slot = 10)
     return NotifyCollectionChangedEventArgs(
@@ -1876,6 +1640,7 @@ private fun decodeXamlEventObject(pointer: RawAddress): Any? =
         else -> argument
     }
 
+@InternalWinRTApi
 fun PropertyChangedEventArgsFromAbi(argument: Any?): PropertyChangedEventArgs =
     decodePropertyChangedEventArgsArgument(argument)
         ?: error("PropertyChangedEventArgs ABI value is null")
@@ -1924,47 +1689,11 @@ private fun writeOptionalHString(
         PlatformAbi.writePointer(destination, PlatformAbi.nullPointer)
         return
     }
-    PlatformAbi.writePointer(destination, HString.create(value).handle)
+    PlatformAbi.writePointer(destination, NativeStringMarshaller.toOwnedAbi(value))
 }
 
-private fun invokeTypeNameGetter(
-    reference: ComObjectReference,
-    slot: Int,
-): KClass<*>? =
-    PlatformAbi.confinedScope().use { scope ->
-        val buffer = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes)
-        val hr = reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, slot, buffer) }
-        WinRTPlatformApi.checkSucceededRaw(hr)
-        try {
-            TypeProjection.fromAbi(buffer)
-        } finally {
-            TypeProjection.disposeAbi(buffer)
-        }
-    }
-
-private inline fun <T> withTypeNameArgument(
-    type: KClass<*>?,
-    block: (RawAddress) -> T,
-): T =
-    PlatformAbi.confinedScope().use { scope ->
-        val buffer = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes)
-        TypeProjection.copyTo(type, buffer)
-        try {
-            block(buffer)
-        } finally {
-            TypeProjection.disposeAbi(buffer)
-        }
-    }
-
-private inline fun <T> withOptionalHString(
-    value: String?,
-    block: (RawAddress) -> T,
-): T {
-    if (value == null) {
-        return block(PlatformAbi.nullPointer)
-    }
-    return HString.create(value).use { block(it.handle) }
-}
+private fun invokeTypeNameGetter(reference: ComObjectReference, slot: Int): KClass<*>? =
+    reference.comPtr.withCallPointer { readOwnedTypeNameForActiveCall(it, slot) }
 
 private inline fun <T> withObjectArgument(
     value: Any?,
@@ -2058,8 +1787,4 @@ private fun invokeExecute(
         val hr = reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, 9, parameterPointer) }
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
-}
-
-private fun RawAddress.writeReturnedPointer(pointer: RawAddress) {
-    PlatformAbi.writePointer(this, pointer)
 }

@@ -6,6 +6,7 @@ import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 import java.util.concurrent.ConcurrentHashMap
 
+@InternalWinRTApi
 actual object WinRTNativeExportInvoker {
     private val linker: Linker = Linker.nativeLinker()
     private val handles = ConcurrentHashMap<String, MethodHandle>()

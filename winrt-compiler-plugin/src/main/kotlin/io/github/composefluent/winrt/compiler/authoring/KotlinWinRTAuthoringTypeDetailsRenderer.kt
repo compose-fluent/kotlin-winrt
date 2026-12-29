@@ -58,14 +58,12 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
     private val iWinRTObjectType = ClassName("io.github.composefluent.winrt.runtime", "IWinRTObject")
     private val iidType = ClassName("io.github.composefluent.winrt.runtime", "IID")
     private val exceptionHelpersType = ClassName("io.github.composefluent.winrt.runtime", "ExceptionHelpers")
-    private val eventRegistrationTokenType = ClassName("windows.foundation", "EventRegistrationToken")
     private val knownHResultsType = ClassName("io.github.composefluent.winrt.runtime", "KnownHResults")
     private val marshalDelegateType = ClassName("io.github.composefluent.winrt.runtime", "MarshalDelegate")
     private val parameterizedInterfaceIdType = ClassName("io.github.composefluent.winrt.runtime", "ParameterizedInterfaceId")
     private val platformAbiType = ClassName("io.github.composefluent.winrt.runtime", "PlatformAbi")
     private val projectionsType = ClassName("io.github.composefluent.winrt.runtime", "Projections")
     private val rawAddressType = ClassName("io.github.composefluent.winrt.runtime", "RawAddress")
-    private val winRTTypeHandleType = ClassName("io.github.composefluent.winrt.runtime", "WinRTTypeHandle")
     private val comWrappersSupportType = ClassName("io.github.composefluent.winrt.runtime", "ComWrappersSupport")
     private val winRTCcwDefinitionType = ClassName("io.github.composefluent.winrt.runtime", "WinRTCcwDefinition")
     private val winRTInspectableInterfaceDefinitionType =
@@ -165,19 +163,19 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         assemblyName: String? = null,
         declarationTransform: (FileSpec) -> FileSpec = { it },
     ) {
-        val typesByName = metadataModel.namespaces
-            .flatMap { namespace -> namespace.types }
-            .associateBy { type -> type.qualifiedName }
-        val semanticHelpers = WinRTMetadataSemanticHelpers(metadataModel)
-        val authoredRuntimeClassNames = candidates.mapTo(mutableSetOf(), KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
         val expectedFiles = linkedSetOf<Path>()
-        candidates.forEach { candidate ->
-            val interfaces = resolveAuthoringInterfaces(candidate, typesByName, semanticHelpers)
-            val ownerRoot = candidate.sourceSetName?.let { outputDirectory.resolve("sourceSets/$it") } ?: outputDirectory
-            val packageDirectory = ownerRoot.resolve(candidate.packageName.replace('.', '/'))
-            packageDirectory.createDirectories()
-            val file = render(candidate, interfaces, typesByName, semanticHelpers, authoredRuntimeClassNames)
-            writeIfChanged(declarationTransform(file), ownerRoot).also(expectedFiles::add)
+        if (candidates.isNotEmpty()) {
+            val typesByName = metadataModel.typesByQualifiedName
+            val semanticHelpers = WinRTMetadataSemanticHelpers(metadataModel)
+            val authoredRuntimeClassNames = candidates.mapTo(mutableSetOf(), KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
+            candidates.forEach { candidate ->
+                val interfaces = resolveAuthoringInterfaces(candidate, typesByName, semanticHelpers)
+                val ownerRoot = candidate.sourceSetName?.let { outputDirectory.resolve("sourceSets/$it") } ?: outputDirectory
+                val packageDirectory = ownerRoot.resolve(candidate.packageName.replace('.', '/'))
+                packageDirectory.createDirectories()
+                val file = render(candidate, interfaces, typesByName, semanticHelpers, authoredRuntimeClassNames)
+                writeIfChanged(declarationTransform(file), ownerRoot).also(expectedFiles::add)
+            }
         }
         val groups = candidates.groupBy { it.sourceSetName }.ifEmpty { mapOf(null to emptyList()) }
         groups.forEach { (owner, ownedCandidates) ->
@@ -393,6 +391,11 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         val typeDetailsName = detailsObjectName(candidate)
         val file = FileSpec.builder(candidate.packageName, typeDetailsName)
             .addAnnotation(generatedAuthoringTypeDetailsSuppressAnnotation())
+            .addAnnotation(
+                AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+                    .addMember("%T::class", ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi"))
+                    .build(),
+            )
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
         interfaces.filterNot { it.isRuntimeDictionary }.forEach { descriptor ->
             val dispatchTarget = authoredDispatchTarget(candidate, descriptor.definition, typesByName, semanticHelpers)

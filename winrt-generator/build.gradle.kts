@@ -9,8 +9,35 @@ plugins {
 
 description = "Kotlin source generator for WinRT and WinUI projection bindings"
 
+kotlin.compilerOptions.optIn.add("io.github.composefluent.winrt.runtime.InternalWinRTApi")
+
+// Read the runtime's binary annotations without loading or publishing its implementation.
+val intrinsicCatalog by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+// The toolkit compiles against generator classes. Only executing or packaging
+// the generator requires the runtime-derived intrinsic catalog.
+configurations.consumable("generatorCompileClasses") {
+    outgoing.artifact(tasks.compileKotlin.flatMap { it.destinationDirectory }) {
+        builtBy(tasks.compileKotlin)
+        type = "java-classes-directory"
+    }
+}
+
+tasks.processResources {
+    dependsOn(intrinsicCatalog)
+    from({ zipTree(intrinsicCatalog.singleFile) }) {
+        include("io/github/composefluent/winrt/runtime/WinRTProjectionIntrinsic.class")
+        eachFile { path = "META-INF/winrt/projection-intrinsics.bin" }
+        includeEmptyDirs = false
+    }
+}
+
 dependencies {
-    implementation(projects.winrtRuntime)
+    intrinsicCatalog(project(path = ":winrt-runtime", configuration = "jvmRuntimeElements"))
+    implementation(projects.winrtRuntime.contracts)
     implementation(projects.winrtMetadata)
     implementation(projects.winrtCompilerPlugin.callsiteContract)
     implementation(libs.kotlinpoet)
@@ -24,9 +51,12 @@ application {
 
 tasks.withType<Test>().configureEach {
     minHeapSize = "128m"
-    maxHeapSize = "768m"
+    // The main build sets the test heap and collector centrally.
+    if (rootProject.name != "kotlin-winrt") {
+        maxHeapSize = "768m"
+        jvmArgs("-XX:+UseSerialGC")
+    }
     jvmArgs(
-        "-XX:+UseSerialGC",
         "-XX:TieredStopAtLevel=1",
         "-XX:CICompilerCount=1",
         "-XX:HeapBaseMinAddress=8g",

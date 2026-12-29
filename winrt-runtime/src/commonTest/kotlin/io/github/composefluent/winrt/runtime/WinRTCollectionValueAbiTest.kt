@@ -9,6 +9,100 @@ import kotlin.test.assertTrue
 /** Independent ABI fixtures for CsWinRT IListMethods<T,TAbi> and IDictionaryMethods<K,KAbi,V,VAbi>. */
 class WinRTCollectionValueAbiTest {
     private data class TextRecord(val text: String)
+    private data class RangeRecord(val start: Int, val length: Int)
+    private data class PackedColor(val rgba: Int)
+
+    @Test
+    fun packed_struct_vector_and_map_arguments_pass_packed_register_words() {
+        val name = "Test.CollectionRange"
+        val signature = WinRTTypeSignature.struct(name, WinRTTypeSignature.int32(), WinRTTypeSignature.int32())
+        val struct = object : NativeStructAdapter<RangeRecord> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("Start", NativeStructScalarKind.INT32),
+                NativeScalarFieldSpec("Length", NativeStructScalarKind.INT32),
+            )
+            override fun read(source: RawAddress) =
+                RangeRecord(PlatformAbi.readInt32(source), PlatformAbi.readInt32(RawAddress(source.value + 4)))
+            override fun write(value: RangeRecord, destination: RawAddress) {
+                PlatformAbi.writeInt32(destination, value.start)
+                PlatformAbi.writeInt32(RawAddress(destination.value + 4), value.length)
+            }
+        }
+        WinRTValueBoxingRegistration.registerPackedStruct(
+            RangeRecord::class, name, signature.render(), struct, emptyArray<RangeRecord>()::class,
+        ) { (start, length) -> (length.toLong() shl 32) or start.toUInt().toLong() }
+        val adapter = WinRTReferenceValueAdapters.valueType(RangeRecord::class, name, signature)
+        val range = RangeRecord(28, 11)
+        assertEquals(ComAbiValueKind.Int64, adapter.valueAbi?.collectionArgumentKind)
+        assertEquals(ComAbiValueKind.Struct(struct.layout.abiLayout), adapter.elementAbiKind)
+        adapter.withElementWord(range) { word ->
+            assertEquals(0x0000000b0000001cL, word)
+        }
+        assertNativeVector(adapter, RangeRecord(0, 1), range, ComAbiValueKind.Struct(struct.layout.abiLayout),
+            { address, value -> struct.write(value, address) }, { struct.read(it as RawAddress) })
+
+        val colorName = "Test.CollectionPackedColor"
+        val colorSignature = WinRTTypeSignature.struct(colorName, WinRTTypeSignature.int32())
+        val colorStruct = object : NativeStructAdapter<PackedColor> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("Rgba", NativeStructScalarKind.INT32),
+            )
+            override fun read(source: RawAddress) = PackedColor(PlatformAbi.readInt32(source))
+            override fun write(value: PackedColor, destination: RawAddress) {
+                PlatformAbi.writeInt32(destination, value.rgba)
+            }
+        }
+        WinRTValueBoxingRegistration.registerPackedStruct(
+            PackedColor::class, colorName, colorSignature.render(), colorStruct, emptyArray<PackedColor>()::class,
+        ) { it.rgba.toUInt().toLong() }
+        val colorAdapter = WinRTReferenceValueAdapters.valueType(PackedColor::class, colorName, colorSignature)
+        assertEquals(ComAbiValueKind.Int32, colorAdapter.valueAbi?.collectionArgumentKind)
+        assertNativeVector(colorAdapter, PackedColor(0x11223344), PackedColor(0x7f665544),
+            ComAbiValueKind.Struct(colorStruct.layout.abiLayout),
+            { address, value -> colorStruct.write(value, address) }, { colorStruct.read(it as RawAddress) })
+
+        // Verify outgoing packed-struct key+value calls against a managed COM IMap host
+        // whose inbound vtable expects by-value Struct carriers.
+        val mapId = WinRTCollectionInterfaceIds.map(signature, colorSignature)
+        val backing = mutableMapOf(RangeRecord(0, 1) to PackedColor(0x01020304))
+        WinRTMapReference(WinRTDictionaryProjection.fromManaged(backing, adapter, colorAdapter), mapId).use { map ->
+            assertTrue(map.hasElementKey(RangeRecord(0, 1), adapter))
+            assertEquals(PackedColor(0x01020304), map.lookupElement(RangeRecord(0, 1), adapter, colorAdapter))
+            map.insertElement(range, PackedColor(0x7f665544), adapter, colorAdapter)
+            assertEquals(PackedColor(0x7f665544), backing[range])
+            assertEquals(PackedColor(0x7f665544), map.lookupElement(range, adapter, colorAdapter))
+        }
+    }
+
+    private enum class ChainResult(val abiValue: Int) { Untrusted(1), Expired(3), InvalidName(7) }
+
+    private enum class Flags(override val abiValue: UInt) : WinRTUInt32EnumValue {
+        High(0x80000000u), All(UInt.MAX_VALUE),
+    }
+
+    @Test
+    fun unsigned_enum_vectors_keep_the_high_bit_in_both_directions() {
+        val name = "Test.CollectionFlags"
+        val signature = WinRTTypeSignature.enum(name, WinRTTypeSignature.uint32())
+        Projections.registerUInt32EnumType(Flags::class, name, signature.render(), Flags.entries.toTypedArray())
+        assertNativeVector(
+            WinRTReferenceValueAdapters.valueType(Flags::class, name, signature),
+            Flags.High, Flags.All, ComAbiValueKind.Int32,
+            { address, flag -> PlatformAbi.writeInt32(address, flag.abiValue.toInt()) },
+            { argument -> Flags.entries.single { it.abiValue == (argument as Int).toUInt() } },
+        )
+    }
+
+    @Test
+    fun nullable_object_vector_transports_a_boxed_integer_and_null_as_pointers() {
+        for (element in listOf(42, null)) {
+            assertNativeVector(
+                WinRTReferenceValueAdapters.object_, null, element, ComAbiValueKind.Pointer,
+                { address, _ -> PlatformAbi.writePointer(address, PlatformAbi.nullPointer) },
+                { argument -> WinRTObjectMarshaller.fromAbi(argument as RawAddress) },
+            )
+        }
+    }
 
     @Test
     fun collection_callback_scalar_arguments_preserve_abi_carriers() {
@@ -25,17 +119,21 @@ class WinRTCollectionValueAbiTest {
     }
 
     @Test
+    @OptIn(InternalWinRTApi::class)
     fun registered_struct_elements_share_layout_and_owned_field_cleanup_with_arrays() {
         var disposed = 0
+        var failDisposal = false
         val struct = object : NativeStructAdapter<TextRecord> {
             override val layout = NativeStructLayout.sequential(NativeScalarFieldSpec("Text", NativeStructScalarKind.ADDRESS))
             override fun read(source: RawAddress) = TextRecord(NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)))
             override fun write(value: TextRecord, destination: RawAddress) {
-                PlatformAbi.writePointer(destination, NativeStringMarshaller.getAbi(NativeStringMarshaller.fromManaged(value.text)))
+                PlatformAbi.writePointer(destination, NativeStringMarshaller.toOwnedAbi(value.text))
+                if (value.text == "partial") error("failed after writing an owned field")
             }
             override fun disposeAbi(source: RawAddress) {
                 disposed++
                 NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(source))
+                if (failDisposal) error("release $disposed")
             }
         }
         val signature = WinRTTypeSignature.struct("Test.CollectionTextRecord", WinRTTypeSignature.string())
@@ -45,10 +143,11 @@ class WinRTCollectionValueAbiTest {
             { address, value -> struct.write(value, address) }, { struct.read(it as RawAddress) })
         assertEquals(2, disposed)
         val marshaler = Marshaler.referenceValueAdapter(adapter)
-        marshaler.createMarshalerArray(arrayOf(TextRecord("a"), TextRecord("b")))!!.use { array ->
-            assertEquals(listOf(TextRecord("a"), TextRecord("b")), marshaler.fromAbiArray(array.length, array.data))
+        val decoded = marshaler.createMarshalerArray(arrayOf(TextRecord("a"), TextRecord("b")))!!.use { array ->
+            marshaler.fromAbiArray(array.length, array.data)
         }
         assertEquals(4, disposed)
+        assertEquals(listOf(TextRecord("a"), TextRecord("b")), decoded)
 
         // Both an instance-bound vector view and a host-bound map borrow the struct
         // carrier provided by the upcall. The caller disposes its HSTRING exactly once.
@@ -63,6 +162,29 @@ class WinRTCollectionValueAbiTest {
             assertTrue(map.hasElementKey(item, adapter))
         }
         assertEquals(6, disposed)
+        PlatformAbi.confinedScope().use { scope ->
+            val data = PlatformAbi.allocatePointerArray(scope, 2)
+            assertFailsWith<IllegalStateException> {
+                marshaler.copyManagedArray(arrayOf(TextRecord("first"), TextRecord("partial")), data)
+            }
+            assertEquals(8, disposed)
+            repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+        }
+        val owned = marshaler.createMarshalerArray(arrayOf(TextRecord("x"), TextRecord("y")))!!
+        failDisposal = true
+        val first = assertFailsWith<IllegalStateException> { owned.close() }
+        failDisposal = false
+        owned.close()
+        assertEquals(10, disposed)
+        assertEquals("release 9", first.message)
+        assertEquals("release 10", first.suppressedExceptions.single().message)
+        assertFailsWith<IllegalStateException> {
+            marshaler.createFillArray(2).use { array ->
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(array.data, it))) }
+                struct.write(TextRecord("partial"), array.data)
+            }
+        }
+        assertEquals(12, disposed)
     }
 
     @Test
@@ -89,6 +211,53 @@ class WinRTCollectionValueAbiTest {
         )
     }
 
+    @Test
+    fun enum_vector_elements_use_their_int32_abi_value() {
+        // #31: an IReference<T> box passed to IVector<ChainValidationResult>.Append failed with E_INVALIDARG.
+        val name = "Test.CollectionChainResult"
+        Projections.registerEnumType(ChainResult::class, name, "enum($name;i4)", ChainResult::abiValue, ChainResult.entries.toTypedArray())
+        val adapter = WinRTReferenceValueAdapters.valueType(ChainResult::class, name, WinRTTypeSignature.enum(name, WinRTTypeSignature.int32()))
+        // The vtable fixture stores the raw i4 arguments a native IVector<T> receives.
+        val stored = mutableListOf<Int>()
+        PlatformAbi.confinedScope().use { scope ->
+            ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer)) { args ->
+                PlatformAbi.writeInt32(args[2] as RawAddress, stored[args[1] as Int])
+                KnownHResults.S_OK.value
+            }.use { getAt ->
+                ComAbiInteropBridge.createRawInt32Callback(
+                    listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
+                ) { args ->
+                    val index = stored.indexOf(args[1] as Int)
+                    PlatformAbi.writeInt32(args[2] as RawAddress, maxOf(index, 0))
+                    PlatformAbi.writeInt8(args[3] as RawAddress, if (index >= 0) 1 else 0)
+                    KnownHResults.S_OK.value
+                }.use { indexOf ->
+                    ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32)) { args ->
+                        stored += args[1] as Int
+                        KnownHResults.S_OK.value
+                    }.use { append ->
+                        val vtable = PlatformAbi.allocatePointerArray(scope, 14)
+                        PlatformAbi.writePointerAt(vtable, WinRTCollectionSlots.VectorGetAt, getAt.pointer)
+                        PlatformAbi.writePointerAt(vtable, 9, indexOf.pointer)
+                        PlatformAbi.writePointerAt(vtable, WinRTCollectionSlots.VectorAppend, append.pointer)
+                        val instance = PlatformAbi.allocatePointerSlot(scope)
+                        PlatformAbi.writePointer(instance, vtable)
+                        val vector = WinRTVectorReference(instance, WinRTCollectionInterfaceIds.vector(adapter.typeSignature), true)
+                        WinRTVectorListAdapter(vector, adapter, adapter::createInputMarshaler).use { list ->
+                            list.add(ChainResult.Untrusted)
+                            list.add(ChainResult.InvalidName)
+                            assertEquals(listOf(1, 7), stored)
+                            assertTrue(ChainResult.InvalidName in list)
+                            assertFalse(ChainResult.Expired in list)
+                            assertEquals(1, list.indexOf(ChainResult.InvalidName))
+                            assertEquals(ChainResult.InvalidName, list[1])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun <T> assertNativeVector(
         adapter: WinRTReferenceValueAdapter<T>, first: T, second: T, nativeKind: ComAbiValueKind,
         write: (RawAddress, T) -> Unit, readArgument: (Any?) -> T,
@@ -96,12 +265,14 @@ class WinRTCollectionValueAbiTest {
         // Vtable fixture writes actual native bytes, never invoking the Kotlin CCW marshaler.
         PlatformAbi.confinedScope().use { scope ->
             var appended: T? = null
+            var appendCalls = 0
             ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer)) { args ->
                 write(args[2] as RawAddress, first)
                 KnownHResults.S_OK.value
             }.use { getAt ->
                 ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, nativeKind)) { args ->
                     appended = readArgument(args[1])
+                    appendCalls++
                     KnownHResults.S_OK.value
                 }.use { append ->
                     val vtable = PlatformAbi.allocatePointerArray(scope, 14)
@@ -113,6 +284,7 @@ class WinRTCollectionValueAbiTest {
                     WinRTVectorListAdapter(vector, adapter, adapter::createInputMarshaler).use { list ->
                         assertEquals(first, list[0])
                         list.add(second)
+                        assertEquals(1, appendCalls)
                         assertEquals(second, appended)
                     }
                 }

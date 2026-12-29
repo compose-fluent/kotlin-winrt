@@ -10,6 +10,26 @@ import kotlin.test.assertTrue
 
 class InteropRuntimeTest {
     @Test
+    fun sta_dispatch_to_mta_preserves_context_and_callback_failure() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val expected = Context.getContextToken()
+            assertNotNull(Context.getContextCallback()).use { callback ->
+                runReferenceContentionWorkers(1) {
+                    RuntimeScope.initializeSingleThreaded().use {
+                        assertTrue(expected != Context.getContextToken())
+                        var observed = RawAddress.Null
+                        assertTrue(dispatchForeignContextCallback(callback) { observed = Context.getContextToken() })
+                        assertEquals(expected, observed)
+                        assertTrue(dispatchForeignContextCallbackResult(callback) { error("failure") } < 0)
+                        assertTrue(dispatchForeignContextCallback(callback) {})
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun concurrent_handoff_preparations_preserve_the_owner_and_respect_close() {
         if (!PlatformRuntime.isWindows) return
         // An explicit C++/WinRT make_agile handoff registers on the producer.
@@ -32,6 +52,37 @@ class InteropRuntimeTest {
                 assertFailsWith<WinRTObjectDisposedException> { reference.prepareForCrossApartmentAccess() }
                 original.prepareForCrossApartmentAccess()
                 assertFalse(original.isDisposed)
+            }
+        }
+    }
+
+    @Test
+    fun cached_sta_pointer_remains_valid_during_concurrent_owner_close() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow().use { source ->
+                // Force the standard path even when Resolve returns an agile interface.
+                val owner = createProjectedResultOwner(
+                    source.acquireOwnedPointer(), source.interfaceId, WinRTObjectReferenceMarshalingType.Standard,
+                )
+                owner.use {
+                    runReferenceContentionWorkers(1) {
+                        RuntimeScope.initializeSingleThreaded().use {
+                            val first = owner.resolveContextPointer()
+                            owner.withCallPointer { active ->
+                                assertEquals(first, active)
+                                runReferenceContentionWorkers(1) {
+                                    RuntimeScope.initializeMultithreaded().use { owner.close() }
+                                }
+                                assertTrue(owner.isDisposed)
+                                val identity = tryQueryComInterface(active.asRawAddress(), IID.IUnknown)
+                                assertFalse(PlatformAbi.isNull(identity))
+                                WinRTPlatformApi.releaseRaw(identity)
+                            }
+                            assertFailsWith<WinRTObjectDisposedException> { owner.resolveContextPointer() }
+                        }
+                    }
+                }
             }
         }
     }
@@ -199,6 +250,51 @@ class InteropRuntimeTest {
                     state = Unit,
                 )
                 assertTrue(invoked)
+            }
+        }
+    }
+
+    @Test
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    fun foreign_release_does_not_retry_an_action_that_entered_and_failed() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val original = Context.getContextToken()
+            WinRTInspectableComObject.inspectableBox(Any()).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val iid = IID.IInspectable
+                    val calls = kotlin.concurrent.atomics.AtomicInt(0)
+                    val failure = IllegalStateException("release failed after returning the pointer")
+                    // Borrow to make a second release observable without freeing native storage twice.
+                    val owner = RawComObjectReferenceSupport.create(
+                        source.pointer, iid.abiLowBits, iid.abiHighBits, iid,
+                        preventReleaseOnDispose = true, marshalingType = WinRTObjectReferenceMarshalingType.Standard,
+                        afterRelease = {
+                            if (calls.fetchAndAdd(1) == 0) assertEquals(original, Context.getContextToken())
+                            throw failure
+                        },
+                    )
+                    val closed = checkNotNull(Context.getContextCallback()).also { it.close() }
+                    try {
+                        runReferenceContentionWorkers(1) {
+                            RuntimeScope.initializeSingleThreaded().use {
+                                assertFalse(owner.isCallableInCurrentContext)
+                                assertTrue(failure === assertFailsWith<IllegalStateException> { owner.close() })
+
+                                // If dispatch failed before entry, cleanup still belongs to the caller.
+                                var fallbacks = 0
+                                val result = Context.callInContext(
+                                    closed, original, { error("closed callback entered") }, { fallbacks++ }, Unit,
+                                )
+                                assertTrue(result.isFailure)
+                                assertEquals(1, fallbacks)
+                            }
+                        }
+                        assertEquals(1, calls.load())
+                    } finally {
+                        owner.close()
+                    }
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 
 package io.github.composefluent.winrt.compiler.callsites.lowering
 
+import io.github.composefluent.winrt.compiler.callsites.OwnedProjectionResult.Use
 import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_CALL_SITE_ANNOTATION_FQ_NAME
 import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_PARAMETER_ANNOTATION_FQ_NAME
 import io.github.composefluent.winrt.compiler.callsites.WINRT_ENUM_CONSTANT_ANNOTATION_FQ_NAME
@@ -22,6 +23,7 @@ import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
@@ -61,6 +63,8 @@ import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrBlock
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
@@ -87,9 +91,8 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.platform.jvm.isJvm
 import org.jetbrains.kotlin.platform.konan.isNative
-import java.util.Collections
-import java.util.WeakHashMap
 
 @OptIn(ExperimentalCompilerApi::class)
 class WinRTProjectionCallSiteCompilerPluginRegistrar : CompilerPluginRegistrar() {
@@ -97,16 +100,29 @@ class WinRTProjectionCallSiteCompilerPluginRegistrar : CompilerPluginRegistrar()
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        IrGenerationExtension.registerExtension(WinRTProjectionCallSiteIrGenerationExtension())
+        IrGenerationExtension.registerExtension(WinRTProjectionCallSiteIrGenerationExtension {
+            // Registrars may run in either order. The full projection extension performs
+            // lowering after XAML generation, and is absent in semantic-only compilations.
+            // Its published class name also works with an older plugin or a separate loader.
+            this[IrGenerationExtension].any {
+                it.javaClass.name == "io.github.composefluent.winrt.compiler.KotlinWinRTIrGenerationExtension"
+            }
+        })
     }
 }
 
-class WinRTProjectionCallSiteIrGenerationExtension : IrGenerationExtension {
+class WinRTProjectionCallSiteIrGenerationExtension internal constructor(
+    private val fullProjectionRegistered: () -> Boolean,
+) : IrGenerationExtension {
+    constructor() : this({ false })
+
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     override fun generate(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
-    ) = lowerWinRTProjectionCallSites(moduleFragment, pluginContext)
+    ) {
+        if (!fullProjectionRegistered()) lowerWinRTProjectionCallSites(moduleFragment, pluginContext)
+    }
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -117,21 +133,33 @@ fun lowerWinRTProjectionCallSites(
 ) {
     lowerWinRTAuthoredEventInitialization(moduleFragment, pluginContext)
     lowerWinRTManagedProjectionStateOwners(moduleFragment, pluginContext)
-    lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    val freshAdapters = lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    lowerWinRTEnumConstantReads(moduleFragment, pluginContext)
+    val samFiles = lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
+    val freshAdapters = lowerWinRTGenericDelegateSamReferences(samFiles, pluginContext, guidSignaturesByKotlinClass)
+    val candidates = lowerWinRTProjectionReads(moduleFragment, pluginContext)
     val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
-    if (pluginContext.platform?.isNative() == true) {
-        lowerFreshSecondaryGetters(moduleFragment, pluginContext)
-        lowerTemporaryProjectionCalls(moduleFragment, pluginContext)
-        lowerRetainedMapLookups(moduleFragment, pluginContext)
-    }
+    lowerFreshSecondaryGetters(candidates.fresh, pluginContext)
+    lowerScopedActivationArguments(candidates.scoped, pluginContext)
+    val mapFiles = lowerTemporaryProjectionCalls(moduleFragment, pluginContext, pluginContext.platform?.isNative() == true)
+    lowerRetainedMapLookups(mapFiles, pluginContext)
     val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
     val annotatedFunctions = mutableListOf<Pair<IrSimpleFunction, IrFunctionAccessExpression>>()
     val abiFunctions = mutableListOf<IrSimpleFunction>()
     val inlineCallSites = mutableListOf<InlineProjectionCallSite>()
+    val inbound = InboundCallSites()
     moduleFragment.acceptChildrenVoid(
         object : IrVisitorVoid() {
+            private lateinit var file: IrFile
+
+            override fun visitFile(declaration: IrFile) {
+                file = declaration
+                super.visitFile(declaration)
+            }
+
+            override fun visitCall(expression: IrCall) {
+                inbound.collect(expression, file)
+                super.visitCall(expression)
+            }
+
             private fun collectInlineCallSites(statements: List<IrStatement>) {
                 statements.forEachIndexed { index, statement ->
                     val result = statement as? IrVariable ?: return@forEachIndexed
@@ -162,6 +190,7 @@ fun lowerWinRTProjectionCallSites(
             }
 
             override fun visitSimpleFunction(declaration: IrSimpleFunction) {
+                inbound.collect(declaration)
                 if (declaration.annotations.any {
                     it.type.classFqName?.asString() == "io.github.composefluent.winrt.runtime.WinRTAbiCallSite"
                 }) abiFunctions += declaration
@@ -190,9 +219,12 @@ fun lowerWinRTProjectionCallSites(
         runCatching { lowerWinRTAbiCallSite(function, pluginContext, context.directBackend) }
             .onFailure { pluginContext.reportError(function, "cannot lower fixed ABI signature: ${it.message}") }
     }
-    lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
+    inbound.lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
 
-    if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) return
+    if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) {
+        lowerPublishingConstructors(moduleFragment, pluginContext)
+        return
+    }
 
     val projectedTypes = context.projectedTypes
     val planner = runCatching { context.planner }.getOrElse { failure ->
@@ -208,7 +240,7 @@ fun lowerWinRTProjectionCallSites(
     val symbols = symbolResolution.getOrNull()
     val symbolResolutionDetail = symbolResolution.exceptionOrNull()?.message
     for ((function, annotation) in annotatedFunctions) {
-        if (function in loweredCallSiteFunctions) continue
+        if (function.isProjectionCallLowered) continue
         val metadata = parseMetadata(annotation, function.regularParameters().drop(2), function, pluginContext) ?: continue
         val plan = runCatching { planner.plan(function, metadata) }.getOrElse { failure ->
             pluginContext.reportError(function, "cannot plan typed ABI lowering: ${failure.message}")
@@ -238,12 +270,12 @@ fun lowerWinRTProjectionCallSites(
             )
             continue
         }
-        loweredCallSiteFunctions += function
+        function.isProjectionCallLowered = true
     }
 
     for (callSite in inlineCallSites) {
         val result = callSite.result
-        if (result in loweredInlineCallSiteResults) continue
+        if (result.isInlineCallLowered) continue
         val metadata = parseMetadata(
             callSite.annotation,
             callSite.arguments.drop(2),
@@ -281,20 +313,46 @@ fun lowerWinRTProjectionCallSites(
             continue
         }
         val parent = result.parent as IrFunction
-        result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = false)
-        loweredInlineCallSiteResults += result
+        // This local function was built solely for this marker and is never emitted.
+        result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = true)
+        result.isInlineCallLowered = true
     }
+    lowerPublishingConstructors(moduleFragment, pluginContext)
 }
 
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun lowerWinRTEnumConstantReads(
+// Keep the file on the context stack even when only a subset needs a transformer.
+internal fun Iterable<IrFile>.transformProjectionFiles(transformer: IrElementTransformerVoidWithContext) {
+    for (file in this) file.transform(transformer, null)
+}
+
+private class ActivationCandidates {
+    val fresh = linkedSetOf<IrFile>()
+    val scoped = linkedSetOf<IrFile>()
+}
+
+private fun lowerWinRTProjectionReads(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
-) {
+): ActivationCandidates {
+    val candidates = ActivationCandidates()
+    val consumption = if (pluginContext.platform?.isJvm() == true) ProjectionConsumptionPlanner(native = false) else null
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val call = super.visitCall(expression) as IrCall
+                // Post-order includes constructors produced by enum reads. A fresh
+                // getter replacement returns Int and cannot introduce a scoped setter.
+                if (call.arguments.size == 1 && call.type == pluginContext.irBuiltIns.intType &&
+                    call.arguments[0] is IrConstructorCall) candidates.fresh += currentFile
+                if (call.arguments.size == 2 && call.type == pluginContext.irBuiltIns.unitType) {
+                    val input = call.arguments[1]?.setterArgument()
+                    if (input is IrConstructorCall || input is IrClassReference) candidates.scoped += currentFile
+                }
+                if (consumption != null) {
+                    (call.operandComparedToNull(pluginContext) as? IrCall)
+                        ?.lowerDelegateNullTest(consumption, Use.CompareNull, pluginContext, currentFile, currentScope?.scope?.scopeOwnerSymbol)
+                        ?.let { return it }
+                }
                 val annotations = call.symbol.owner.annotations.filter(::isWinRTEnumConstantAnnotation)
                 if (annotations.isEmpty()) return call
                 if (annotations.size != 1) {
@@ -338,6 +396,7 @@ private fun lowerWinRTEnumConstantReads(
             }
         },
     )
+    return candidates
 }
 
 private fun DeclarationIrBuilder.integralConstant(valueBits: Long, type: IrType): IrExpression? =
@@ -525,12 +584,10 @@ private fun isWinRTEnumConstantAnnotation(annotation: IrFunctionAccessExpression
 private fun isProjectionParameterAnnotation(annotation: IrFunctionAccessExpression): Boolean =
     annotation.type.classFqName?.asString() == WINRT_PROJECTION_PARAMETER_ANNOTATION_FQ_NAME
 
-private val loweredCallSiteFunctions = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrSimpleFunction, Boolean>()),
-)
-private val loweredInlineCallSiteResults = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrVariable, Boolean>()),
-)
+// Mark only the successfully transformed IR node. A repeated visit sees the mark,
+// while a copy or a different compilation starts with independent state.
+private var IrSimpleFunction.isProjectionCallLowered by irFlag(copyByDefault = false)
+private var IrVariable.isInlineCallLowered by irFlag(copyByDefault = false)
 
 private fun validateCallSiteFunction(
     function: IrSimpleFunction,
@@ -543,7 +600,9 @@ private fun validateCallSiteFunction(
     if (parameters.size != descriptor.functionParameterCount + 2) {
         return "must declare receiver, slot, and exactly ${descriptor.functionParameterCount} marshaler parameters"
     }
-    if (parameters[0].type.classFqName != WINRT_COM_OBJECT_REFERENCE_FQ_NAME) {
+    if (parameters[0].type.classFqName != WINRT_COM_OBJECT_REFERENCE_FQ_NAME &&
+        parameters[0].type.classFqName != WINRT_OBJECT_BASE_RECEIVER
+    ) {
         return "must use ComObjectReference as its first parameter"
     }
     if (parameters[0].type.isNullable()) return "must use a non-null ComObjectReference receiver"
@@ -637,46 +696,13 @@ private fun IrDeclaration.callSiteSourceLocation(): CompilerMessageLocation? {
     else CompilerMessageLocation.create(entry.name, entry.getLineNumber(startOffset) + 1, entry.getColumnNumber(startOffset) + 1, null)
 }
 
-private fun IrPluginContext.findClassSymbol(classId: ClassId, fromFile: IrFile? = null): IrClassSymbol? =
-    fromFile?.let { finderForSource(it).findClass(classId) } ?: finderForBuiltins().findClass(classId)
-
-private fun IrPluginContext.findFunctionSymbols(
-    callableId: CallableId,
-    fromFile: IrFile? = null,
-): Collection<IrSimpleFunctionSymbol> {
-    val source = fromFile?.let { finderForSource(it).findFunctions(callableId) }.orEmpty()
-    return source.ifEmpty { finderForBuiltins().findFunctions(callableId) }
-}
-
-private fun IrClassSymbol.functionNamed(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name.asString() == name }?.symbol
-
-private fun IrClassSymbol.functionNamedWithRegularParameterCount(name: String, count: Int): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrSimpleFunction>()
-        .singleOrNull { it.name.asString() == name && it.regularParameters().size == count }
-        ?.symbol
-
-private fun IrClassSymbol.propertyGetter(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrProperty>().singleOrNull { it.name.asString() == name }?.getter?.symbol
-
 private fun IrClassSymbol.singleValueConstructor(): IrConstructorSymbol? =
     owner.declarations.filterIsInstance<IrConstructor>().singleOrNull { it.regularParameters().size == 1 }?.symbol
 
-private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
-private val WINRT_COM_VTABLE_INVOKER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComVtableInvoker")
+internal val WINRT_OBJECT_BASE_RECEIVER = FqName("io.github.composefluent.winrt.runtime.WinRTObjectBase")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
-private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeScalarScratchFrame")
-private val WINRT_NATIVE_HSTRING_REFERENCE_FRAME_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeHStringReferenceFrame")
-private val WINRT_NATIVE_STRUCT_ADAPTER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeStructAdapter")
-private val WINRT_MARSHALER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.Marshaler")
-private val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
-private val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")
 private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
-private val WINRT_HRESULT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.HResult")
-private val WINRT_INSPECTABLE_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.InspectableReference")
-private val WINRT_IUNKNOWN_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.IUnknownReference")
 private val KOTLIN_UNIT_FQ_NAME = FqName("kotlin.Unit")
-private val KOTLIN_BOOLEAN_FQ_NAME = FqName("kotlin.Boolean")
 private val KOTLIN_BYTE_FQ_NAME = FqName("kotlin.Byte")
 private val KOTLIN_UBYTE_FQ_NAME = FqName("kotlin.UByte")
 private val KOTLIN_SHORT_FQ_NAME = FqName("kotlin.Short")
@@ -685,9 +711,6 @@ private val KOTLIN_INT_FQ_NAME = FqName("kotlin.Int")
 private val KOTLIN_UINT_FQ_NAME = FqName("kotlin.UInt")
 private val KOTLIN_LONG_FQ_NAME = FqName("kotlin.Long")
 private val KOTLIN_ULONG_FQ_NAME = FqName("kotlin.ULong")
-private val KOTLIN_FLOAT_FQ_NAME = FqName("kotlin.Float")
-private val KOTLIN_DOUBLE_FQ_NAME = FqName("kotlin.Double")
-private val KOTLIN_STRING_FQ_NAME = FqName("kotlin.String")
 
 private const val INLINE_CALL_SITE_ARGUMENT_PREFIX = "__winrtCallSiteArgument"
 private const val INLINE_CALL_SITE_RESULT_NAME = "__winrtCallSiteResult"

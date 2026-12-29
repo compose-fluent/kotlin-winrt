@@ -169,12 +169,8 @@ sealed interface WinRTTypeSemantics {
     data class GenericTypeParameter(val parameter: WinRTGenericParameterDefinition) : WinRTTypeSemantics
 }
 
-class WinRTTypeSemanticsResolver(private val model: WinRTMetadataModel) {
-    private val typesByQualifiedName: Map<String, WinRTTypeDefinition> =
-        model.normalized()
-            .namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+class WinRTTypeSemanticsResolver(model: WinRTMetadataModel) {
+    private val typesByQualifiedName = buildTypesByQualifiedName(model)
 
     fun resolve(type: WinRTTypeRef, currentNamespace: String? = null): WinRTTypeSemantics =
         resolve(type, currentNamespace, genericParameters = emptyList())

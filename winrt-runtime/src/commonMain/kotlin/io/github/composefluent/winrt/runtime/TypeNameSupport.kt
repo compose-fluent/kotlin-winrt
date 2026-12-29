@@ -24,9 +24,15 @@ object TypeNameSupport {
     private val erasedReferenceArrayType = emptyArray<Any?>()::class
     private val registeredReferenceArrayTypesLock = PlatformLock()
     private val projectionTypeNameToBaseTypeNameMappingsLock = PlatformLock()
-    private val projectionTypeNameToBaseTypeNameMappings = mutableListOf<Map<String, String>>()
+    private val projectionTypeNameToBaseTypeNameMappings = mutableMapOf<String, List<String>>()
     internal val typeNameCache = TypeNameLookupCache(::resolveTypeByName)
     private val baseRcwTypeCache = ConcurrentCacheMap<String, TypeLookupResult>()
+    private val resolvedBases = MetadataResolutionCache<String, TypeLookupResult>()
+
+    internal fun invalidateTypeLookups() {
+        typeNameCache.clear()
+        resolvedBases.invalidate()
+    }
 
     fun registerProjectionAssembly(
         vararg projectionTypes: KClass<*>,
@@ -42,8 +48,7 @@ object TypeNameSupport {
             registeredProjectionTypes[runtimeClassName] = type
             WinRTTypeRegistry.registerAlias(type, runtimeClassName)
         }
-        typeNameCache.clear()
-        baseRcwTypeCache.clear()
+        invalidateTypeLookups()
     }
 
     fun registerProjectionTypes(
@@ -56,9 +61,12 @@ object TypeNameSupport {
         typeNameToBaseTypeNameMapping: Map<String, String>,
     ) {
         projectionTypeNameToBaseTypeNameMappingsLock.withLock {
-            projectionTypeNameToBaseTypeNameMappings += typeNameToBaseTypeNameMapping.toMap()
+            for ((name, base) in typeNameToBaseTypeNameMapping) {
+                val current = projectionTypeNameToBaseTypeNameMappings[name].orEmpty()
+                if (base !in current) projectionTypeNameToBaseTypeNameMappings[name] = current + base
+            }
         }
-        baseRcwTypeCache.clear()
+        resolvedBases.invalidate()
     }
 
     fun registerBaseTypeForTypeName(
@@ -77,6 +85,7 @@ object TypeNameSupport {
                 else -> TypeLookupResult.Found(baseType)
             }
         }
+        resolvedBases.invalidate()
     }
 
     /** Uses the generator's WinMD inheritance index on JVM and Native alike. */
@@ -88,7 +97,7 @@ object TypeNameSupport {
                 return true
             }
             typeName = projectionTypeNameToBaseTypeNameMappingsLock.withLock {
-                projectionTypeNameToBaseTypeNameMappings.firstNotNullOfOrNull { it[typeName] }
+                projectionTypeNameToBaseTypeNameMappings[typeName]?.firstOrNull()
             } ?: return false
         }
         return false
@@ -113,7 +122,7 @@ object TypeNameSupport {
                 }
             }
         }
-        typeNameCache.clear()
+        invalidateTypeLookups()
         invalidateTypeProjectionNameCache()
     }
 
@@ -128,15 +137,19 @@ object TypeNameSupport {
             return direct
         }
 
-        return when (val cached = baseRcwTypeCache.computeIfAbsent(runtimeClassName) { missingName ->
-            projectionTypeNameToBaseTypeNameMappingsLock.withLock {
-                projectionTypeNameToBaseTypeNameMappings.firstNotNullOfOrNull { mapping ->
-                    mapping[missingName]?.let { baseTypeName ->
-                        findRcwKClassByNameCached(baseTypeName)?.let(TypeLookupResult::Found)
-                    }
-                } ?: TypeLookupResult.Missing
+        val cached = baseRcwTypeCache[runtimeClassName] ?: resolvedBases.getOrResolveCurrent(runtimeClassName) {
+            // A new base may initialize a projection and invalidate the map during this lookup.
+            // Keep immutable candidates in registration order and run initializers outside the lock.
+            val names = projectionTypeNameToBaseTypeNameMappingsLock.withLock {
+                projectionTypeNameToBaseTypeNameMappings[runtimeClassName]
             }
-        }) {
+            // Cache only declared inheritance edges, never arbitrary unknown class names.
+            if (names == null) return null
+            names.firstNotNullOfOrNull { base ->
+                findRcwKClassByNameCached(base)?.let(TypeLookupResult::Found)
+            } ?: TypeLookupResult.Missing
+        }
+        return when (cached) {
             is TypeLookupResult.Found -> cached.type
             TypeLookupResult.Missing -> null
         }
@@ -149,6 +162,7 @@ object TypeNameSupport {
 
     internal fun findKClassByAbiName(name: RawAddress): KClass<*>? = typeNameCache.getAbiName(name)
 
+    @WinRTProjectionLookup
     fun getNameForType(
         type: KClass<*>?,
         flags: Set<TypeNameGenerationFlag> = emptySet(),
@@ -169,8 +183,7 @@ object TypeNameSupport {
 
         WinRTTypeClassifier.classify(type)?.let { return it.canonicalRuntimeName }
 
-        type.registeredWinRTType()?.projectedTypeName
-            ?.takeIf { type.registeredWinRTType()?.isWindowsRuntimeType == true || type.registeredWinRTType()?.isRuntimeClass == true }
+        type.registeredWinRTType()?.takeIf { it.isWindowsRuntimeType || it.isRuntimeClass }?.projectedTypeName
             ?.let { return it }
 
         inferRuntimeClassName(type)?.let { return it }
@@ -190,14 +203,14 @@ object TypeNameSupport {
 
     internal fun clearRegistriesForTests() {
         registeredProjectionTypes.clear()
+        baseRcwTypeCache.clear()
         registeredReferenceArrayTypes.clear()
         registeredReferenceArrayElementTypes.clear()
         ambiguousReferenceArrayTypes.clear()
         projectionTypeNameToBaseTypeNameMappingsLock.withLock {
             projectionTypeNameToBaseTypeNameMappings.clear()
         }
-        typeNameCache.clear()
-        baseRcwTypeCache.clear()
+        invalidateTypeLookups()
         invalidateTypeProjectionNameCache()
     }
 

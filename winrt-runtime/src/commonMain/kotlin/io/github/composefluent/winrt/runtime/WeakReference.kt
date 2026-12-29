@@ -12,10 +12,14 @@ class WeakReference<T : Any>(
 ) {
     @kotlin.concurrent.Volatile
     private var managedTarget = ManagedWeakTarget.of(target)
-    private var nativeWeakReference = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+    private var nativeWeakReference = target?.let { WeakReferenceInterop.tryCreateNativeWeakReference(it) }
     // Managed-only targets can expire without a COM lookup. During a mutation
     // or native resolve the published lock also serializes reentrant callbacks.
-    private val targetAccess = atomic<Any?>(if (nativeWeakReference == null) ManagedOnly else null)
+    private val targetAccess = atomic<Any?>(null)
+
+    init {
+        if (nativeWeakReference == null) targetAccess.value = ManagedOnly
+    }
 
     private object ManagedOnly
     internal object PreviouslyAccessed
@@ -23,7 +27,7 @@ class WeakReference<T : Any>(
     fun setTarget(target: T?) {
         withTargetAccess {
             val managed = ManagedWeakTarget.of(target)
-            val native = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+            val native = target?.let { WeakReferenceInterop.tryCreateNativeWeakReference(it) }
             nativeWeakReference = native
             managedTarget = managed
         }
@@ -166,19 +170,28 @@ internal inline fun <R> PlatformLock.withLock(block: () -> R): R {
     }
 }
 
+internal expect fun projectEmbeddedWeakReference(target: WinRTObjectBase<*>): IWinRTObject?
+
 internal object WeakReferenceInterop {
     // The projected weak interface is shared. Keeping the RCW in the owner field
     // retains it until retargeting or collection; other owners keep their own reference.
-    fun tryCreateNativeWeakReference(target: Any): IWinRTObject? {
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun tryCreateNativeWeakReference(target: Any): IWinRTObject? {
         val winrtObject = target as? IWinRTObject
         if (winrtObject?.hasUnwrappableNativeObject == true) {
             return try {
-                winrtObject.nativeObject.tryGetProjectedWeakReference()
+                if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
+                    projectEmbeddedWeakReference(target)
+                } else winrtObject.nativeObject.tryGetProjectedWeakReference()
             } finally {
                 winRTKeepAlive(target)
             }
         }
 
+        return tryCreateUnwrappedWeakReference(target)
+    }
+
+    private fun tryCreateUnwrappedWeakReference(target: Any): IWinRTObject? {
         val unwrapped = ComWrappersSupport.tryUnwrapObject(target) ?: return null
         return unwrapped.use { reference ->
             reference.tryGetProjectedWeakReference()

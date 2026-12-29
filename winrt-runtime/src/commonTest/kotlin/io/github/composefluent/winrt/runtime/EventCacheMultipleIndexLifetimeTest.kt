@@ -6,6 +6,34 @@ import kotlin.test.assertSame
 
 class EventCacheMultipleIndexLifetimeTest {
     @Test
+    fun resizing_and_removing_publishers_preserves_each_live_subscription() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val owners = mutableListOf<ComObjectReference>()
+            val states = mutableListOf<State>()
+            try {
+                repeat(64) {
+                    val owner = WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow()
+                    owners += owner
+                    val state = State(owner.pointer.asRawAddress(), 41)
+                    states += state
+                    EventSourceCache.create(owner, 41, state.getWeakReferenceForCache())
+                }
+                for (i in owners.indices step 2) states[i].close()
+                owners.forEachIndexed { i, owner ->
+                    val expected = if (i % 2 == 0) null else states[i].getWeakReferenceForCache()
+                    assertSame(expected, EventSourceCache.getState(owner, 41))
+                }
+                EventSourceCache.clearForTests()
+                owners.forEach { assertNull(EventSourceCache.getState(it, 41)) }
+            } finally {
+                states.forEach { it.close() }
+                owners.forEach { it.close() }
+            }
+        }
+    }
+
+    @Test
     fun late_admission_with_a_known_publisher_preserves_the_replacement() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {

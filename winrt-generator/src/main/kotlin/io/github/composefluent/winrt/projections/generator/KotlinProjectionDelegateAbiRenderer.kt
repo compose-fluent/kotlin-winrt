@@ -1,104 +1,13 @@
 package io.github.composefluent.winrt.projections.generator
 
-import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerSlotDescriptor
-import io.github.composefluent.winrt.metadata.WinRTCustomMappedMemberOutputDescriptor
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
-import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
-import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
-import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
-import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
-import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTNamespace
-import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
-import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
-import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeRef
-import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
-import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
-import io.github.composefluent.winrt.metadata.requireValidForProjection
-import io.github.composefluent.winrt.metadata.semanticHelpers
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
-import io.github.composefluent.winrt.runtime.ActivationFactory
-import io.github.composefluent.winrt.runtime.ComObjectReference
-import io.github.composefluent.winrt.runtime.ComVtableInvoker
-import io.github.composefluent.winrt.runtime.HResult
-import io.github.composefluent.winrt.runtime.HString
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.IWinRTObject
-import io.github.composefluent.winrt.runtime.Marshaler
-import io.github.composefluent.winrt.runtime.PlatformAbi
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
-import io.github.composefluent.winrt.runtime.RawAddress
-import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
-import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
-import io.github.composefluent.winrt.runtime.NativeStructLayout
-import io.github.composefluent.winrt.runtime.NativeStructScalarKind
-import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
-import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
-import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTListProjection
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyListProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceArrayProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTPlatformApi
-import io.github.composefluent.winrt.runtime.WinRTTypeSignature
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
-import io.github.composefluent.winrt.runtime.WinRTDelegateBridge
-import io.github.composefluent.winrt.runtime.WinRTDelegateDescriptor
-import io.github.composefluent.winrt.runtime.WinRTDelegateReference
-import io.github.composefluent.winrt.runtime.WinRTDelegateValueKind
-import io.github.composefluent.winrt.runtime.WinRTEvent
-import com.squareup.kotlinpoet.AnnotationSpec
+import io.github.composefluent.winrt.runtime.Guid
 import com.squareup.kotlinpoet.ANY
-import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
-import com.squareup.kotlinpoet.FileSpec
-import com.squareup.kotlinpoet.FunSpec
-import com.squareup.kotlinpoet.KModifier
-import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
-import com.squareup.kotlinpoet.PropertySpec
-import com.squareup.kotlinpoet.TypeName
-import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.UNIT
-import com.squareup.kotlinpoet.asClassName
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Duration
-import java.time.OffsetDateTime
-import kotlin.collections.AbstractList
-import kotlin.collections.AbstractMap
-import kotlin.LazyThreadSafetyMode
-import kotlin.io.path.extension
 
 internal fun abiArgumentKindForIntegralType(type: WinRTIntegralType): KotlinProjectionComArgumentKind =
     integralAbiDescriptor(type).comArgumentKind
@@ -152,8 +61,9 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): CodeBlock? {
     val delegateIid = invokeShape.interfaceId ?: return null
-    if (typeBinding.typeArguments.isEmpty()) {
-        return CodeBlock.of("%T(%S)", GUID_CLASS_NAME, delegateIid.toString())
+    if (typeBinding.typeArguments.isEmpty()) return delegateIid.literal()
+    if (typeBinding.interfaceId == delegateIid) {
+        typeBinding.verifiedClosedIid()?.let { return it.literal() }
     }
     typeBinding.guidSignature
         ?.takeIf { typeBinding.hasClosedGuidSignature() }
@@ -164,6 +74,14 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
                 signature,
             )
         }
+    return delegateIidFromArguments(typeBinding, delegateIid)
+}
+
+internal fun KotlinProjectionRenderer.delegateIidFromArguments(
+    typeBinding: KotlinProjectionAbiTypeBinding,
+    delegateIid: Guid,
+): CodeBlock? {
+    if (typeBinding.typeArguments.isEmpty()) return delegateIid.literal()
     val argumentSignatures = typeBinding.typeArguments.map { typeArgument ->
         abiTypeSignature(typeArgument) ?: return null
     }
@@ -177,44 +95,6 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
         .add(")")
         .build()
 }
-
-internal fun KotlinProjectionRenderer.enumReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-    returnType: ClassName?,
-): CodeBlock? {
-    val integralType = returnBinding.enumUnderlyingType ?: return null
-    val enumType = returnType ?: return null
-    return CodeBlock.builder()
-        .addStatement("val __enumValue = %L", abiIntegralReadbackExpression(integralType))
-        .addStatement("val __enumResult = %T.Metadata.fromAbi(__enumValue)", enumType)
-        .addStatement("return __enumResult")
-        .build()
-}
-
-internal fun KotlinProjectionRenderer.abiResultAllocationForIntegralType(type: WinRTIntegralType): CodeBlock =
-    integralResultSlotAllocation(type, "__scope")
-
-internal fun KotlinProjectionRenderer.abiIntegralArgumentConversionSuffix(type: WinRTIntegralType): String =
-    integralAbiDescriptor(type).argumentConversionSuffix
-
-internal fun KotlinProjectionRenderer.abiIntegralReadbackExpression(type: WinRTIntegralType): CodeBlock =
-    integralPlatformReadExpression(type, CodeBlock.of("__resultOut"))
-
-internal fun KotlinProjectionRenderer.delegateParameterKindsCode(
-    parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-): CodeBlock =
-    CodeBlock.builder()
-        .add("listOf(")
-        .apply {
-            parameterBindings.forEachIndexed { index, parameterBinding ->
-                if (index > 0) {
-                    add(", ")
-                }
-                add("%L", delegateValueKindCode(parameterBinding.typeBinding))
-            }
-        }
-        .add(")")
-        .build()
 
 internal fun KotlinProjectionRenderer.delegateDescriptorCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
@@ -242,57 +122,30 @@ internal fun KotlinProjectionRenderer.delegateInvokeParameterKindsCode(
                 if (index > 0) {
                     add(", ")
                 }
-                add("%L", delegateInvokeValueKindCode(parameterBinding.typeBinding))
+                add("%L", delegateParameterKindCode(parameterBinding.typeBinding))
             }
         }
         .add(")")
         .build()
 
+// An IINSPECTABLE argument queries and owns an extra interface. Runtime-mapped
+// objects are already decoded from the caller's exact borrowed ABI pointer.
+internal fun KotlinProjectionRenderer.delegateParameterKindCode(binding: KotlinProjectionAbiTypeBinding): CodeBlock =
+    if (binding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass && customObjectAbi(binding) != null) {
+        CodeBlock.of("%T.IUNKNOWN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
+    } else {
+        delegateInvokeValueKindCode(binding)
+    }
+
 internal fun KotlinProjectionRenderer.delegateInvokeReturnKindCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
 ): CodeBlock = delegateInvokeValueKindCode(returnBinding)
-
-internal fun KotlinProjectionRenderer.delegateValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
-    KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.HSTRING", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.BOOLEAN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int8 -> CodeBlock.of("%T.INT8", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%T.UINT8", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int16 -> CodeBlock.of("%T.INT16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt16 -> CodeBlock.of("%T.UINT16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int32 -> CodeBlock.of("%T.INT32", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt32 -> CodeBlock.of("%T.UINT32", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int64 -> CodeBlock.of("%T.INT64", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt64 -> CodeBlock.of("%T.UINT64", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Float -> CodeBlock.of("%T.FLOAT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Double -> CodeBlock.of("%T.DOUBLE", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Char16 -> CodeBlock.of("%T.CHAR16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.GuidValue -> CodeBlock.of("%T.GUID", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Struct -> CodeBlock.of("%T.STRUCT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Enum -> delegateEnumValueKindCode(typeBinding)
-    KotlinProjectionAbiValueKind.Object -> CodeBlock.of("%T.OBJECT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("%T.OBJECT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.ProjectedInterface,
-    KotlinProjectionAbiValueKind.MappedAsyncAction,
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-    KotlinProjectionAbiValueKind.MappedAsyncOperation,
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView,
-    KotlinProjectionAbiValueKind.UnknownReference -> CodeBlock.of("%T.IUNKNOWN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Array -> delegateArrayValueKindCode(typeBinding)
-    KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-    KotlinProjectionAbiValueKind.InspectableReference -> CodeBlock.of("%T.IINSPECTABLE", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    else -> error("Unsupported delegate callback ABI kind: ${typeBinding.describeAbiKind()}")
-}
 
 internal fun KotlinProjectionRenderer.delegateEnumValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock =
     typeBinding.enumUnderlyingType?.let(::integralDelegateValueKindCode)
         ?: error("Delegate enum ABI kind requires enum underlying type for ${typeBinding.resolvedTypeName}")
 
-internal fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
+private fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
     KotlinProjectionAbiValueKind.Unit -> CodeBlock.of("%T.UNIT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
     KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.HSTRING", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
     KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.BOOLEAN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
@@ -332,8 +185,10 @@ internal fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: K
 internal fun KotlinProjectionRenderer.dynamicDelegateInvokeBodyCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): CodeBlock {
-    val collectionMarshalerBindings = invokeShape.parameterBindings.mapIndexedNotNull { index, parameterBinding ->
-        delegateInvokeCollectionMarshalerCode(index, parameterBinding)
+    val marshalers = invokeShape.parameterBindings.mapNotNull { parameter ->
+        val initializer = collectionMarshalerCode(parameter.typeBinding, CodeBlock.of("%L", parameter.name))
+            ?: return@mapNotNull null
+        "__${parameter.name}Marshaler" to initializer
     }
     val argumentList = CodeBlock.builder()
         .add("listOf(")
@@ -348,30 +203,14 @@ internal fun KotlinProjectionRenderer.dynamicDelegateInvokeBodyCode(
         .add(")")
         .build()
     val nativeInvokeExpression = CodeBlock.of("this.nativeObject.invoke(%L)", argumentList)
-    val invokeCode = delegateInvokeReturnCode(invokeShape.returnBinding, nativeInvokeExpression)
-    if (collectionMarshalerBindings.isEmpty()) {
-        return invokeCode
+    // Each acquisition is inside the preceding scope, including throwing conversions.
+    val invoke = delegateInvokeReturnCode(invokeShape.returnBinding, nativeInvokeExpression)
+    return marshalers.foldRight(invoke) { (name, initializer), body ->
+        CodeBlock.builder()
+            .add("%L.use { %L ->\n", initializer, name)
+            .indent().add(body).unindent()
+            .add("}\n").build()
     }
-    return CodeBlock.builder()
-        .apply {
-            collectionMarshalerBindings.forEach { (name, initializer) ->
-                addStatement("val %L = %L", name, initializer)
-            }
-        }
-        .add("try {\n")
-        .indent()
-        .add("%L", invokeCode)
-        .unindent()
-        .add("} finally {\n")
-        .indent()
-        .apply {
-            collectionMarshalerBindings.asReversed().forEach { (name, _) ->
-                addStatement("%L?.close()", name)
-            }
-        }
-        .unindent()
-        .add("}\n")
-        .build()
 }
 
 private fun KotlinProjectionAbiTypeBinding.hasClosedGuidSignature(): Boolean =
@@ -437,19 +276,6 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
         returnType,
         invokeBody,
     )
-}
-
-private data class DelegateCollectionMarshalerBinding(
-    val name: String,
-    val initializer: CodeBlock,
-)
-
-private fun KotlinProjectionRenderer.delegateInvokeCollectionMarshalerCode(
-    index: Int,
-    parameterBinding: KotlinProjectionAbiParameterBinding,
-): DelegateCollectionMarshalerBinding? {
-    val initializer = collectionMarshalerCode(parameterBinding.typeBinding, CodeBlock.of("%L", parameterBinding.name)) ?: return null
-    return DelegateCollectionMarshalerBinding("__${parameterBinding.name}Marshaler", initializer)
 }
 
 internal fun KotlinProjectionRenderer.delegateInvokeArgumentCode(
@@ -547,48 +373,64 @@ internal fun KotlinProjectionRenderer.delegateInvokeReturnCode(
         CodeBlock.of("return %L as %T\n", nativeInvokeExpression, resolveValueTypeName(returnBinding))
     KotlinProjectionAbiValueKind.InspectableReference ->
         CodeBlock.of("return %L as %T\n", nativeInvokeExpression, IINSPECTABLE_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncAction ->
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-        val progressType = returnBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(progressType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-        val resultType = returnBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(resultType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-        val resultType = returnBinding.typeArguments.getOrNull(0)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        val progressType = returnBinding.typeArguments.getOrNull(1)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(resultType, progressType))
-    }
+    KotlinProjectionAbiValueKind.MappedAsyncAction,
+    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
+    KotlinProjectionAbiValueKind.MappedAsyncOperation,
+    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
     KotlinProjectionAbiValueKind.MappedIterable,
     KotlinProjectionAbiValueKind.MappedVector,
     KotlinProjectionAbiValueKind.MappedMap,
     KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView -> delegateCollectionReturnCode(returnBinding, nativeInvokeExpression)
+    KotlinProjectionAbiValueKind.MappedMapView -> delegateProjectedReturnCode(returnBinding, nativeInvokeExpression)
     else -> error("Unsupported projected delegate return ABI kind: ${returnBinding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCallbackArgumentCodeList(
-    parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-): CodeBlock =
-    CodeBlock.builder()
-        .apply {
-            parameterBindings.forEachIndexed { index, parameterBinding ->
-                if (index > 0) {
-                    add(", ")
-                }
-                add("%L", delegateCallbackArgumentCode(index, parameterBinding.typeBinding))
-            }
-        }
-        .build()
+internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
+    shape: KotlinProjectionDelegateInvokeShape,
+): CodeBlock {
+    val call = CodeBlock.builder().add("this(")
+    shape.parameterBindings.forEachIndexed { index, parameter ->
+        if (index > 0) call.add(", ")
+        call.add("%L", delegateCallbackArgumentCode(index, parameter.typeBinding))
+    }
+    val invoke = call.add(")").build()
+    detachAsyncResult(shape.returnBinding, invoke)?.let { return it }
+    customObjectAbi(shape.returnBinding)?.let { return detachCustomObject(it, invoke) }
+    if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
+    // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
+    return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
+        ?.let(::retainProjectionMetadata)
+        ?: error("Missing collection ABI for delegate result ${shape.returnBinding.describeAbiKind()}")
+}
 
 internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     index: Int,
     typeBinding: KotlinProjectionAbiTypeBinding,
+    ownerIdentity: String? = supportOwnerIdentity,
 ): CodeBlock {
-    // CsWinRT Marshaler<T>.FromAbi preserves a null reference before wrapping it.
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface ||
+        typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass
+    ) {
+        val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(__args[%L])", WINRT_DELEGATE_BRIDGE_CLASS_NAME, index)
+        customObjectAbi(typeBinding)?.let { abi ->
+            val type = resolveTypeName(typeBinding.resolvedTypeName)
+            val read = retainProjectionMetadata(customObjectRead(abi, pointer, type, owned = false))
+            return if (typeBinding.isNullableAbiTypeName) read
+            else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
+        }
+        if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+            return borrowedProjectedInterfaceExpression(typeBinding, pointer, ownerIdentity)
+        }
+    }
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.UnknownReference ||
+        mappedTypeByAbiKind(typeBinding.kind)?.callSiteAdapter?.outputUsesAsyncExpression == true ||
+        isSupportedCollectionReturn(typeBinding)
+    ) {
+        val read = borrowedDelegateProjection(typeBinding, CodeBlock.of("__args[%L]", index))
+        return if (typeBinding.isNullableAbiTypeName) read
+        else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
+    }
+    // Preserve a null input before wrapping a decoded reference.
     if (typeBinding.isNullableAbiTypeName) {
         return CodeBlock.of("if (__args[%L] == null) null else %L", index,
             delegateNonNullCallbackArgumentCode(index, typeBinding.copy(
@@ -622,48 +464,8 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
         CodeBlock.of("__args[%L] as %T", index, structType)
     }
     KotlinProjectionAbiValueKind.Enum -> delegateEnumCallbackArgumentCode(index, typeBinding)
-    KotlinProjectionAbiValueKind.ProjectedInterface ->
-        typeBinding.closedGenericProjectionHelperClassName(supportOwnerIdentity)?.let { helperClass ->
-            CodeBlock.of(
-                "%T.wrap(__args[%L] as %T)",
-                helperClass,
-                index,
-                IUNKNOWN_REFERENCE_CLASS_NAME,
-            )
-        } ?: CodeBlock.of(
-            "%T.Metadata.wrap(__args[%L] as %T)",
-            resolveTypeName(typeBinding.resolvedTypeName),
-            index,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-        )
     KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-        customObjectAbi(typeBinding)?.let { customAbi ->
-            val projectedType = resolveTypeName(typeBinding.resolvedTypeName).copy(nullable = false)
-            if (customAbi.fromAbiFunctionName == "objectFromAbi") {
-                CodeBlock.of(
-                    "%T.%L(((__args[%L] as %T).acquireOwnedPointer()).asRawAddress(), %T(%S, %T(%S)), %T::class) ?: error(%S)",
-                    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                    customAbi.fromAbiFunctionName,
-                    index,
-                    IINSPECTABLE_REFERENCE_CLASS_NAME,
-                    WINRT_TYPE_HANDLE_CLASS_NAME,
-                    customAbi.typeHandleName,
-                    GUID_CLASS_NAME,
-                    customAbi.interfaceId.toString(),
-                    projectedType,
-                    "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT",
-                )
-            } else {
-                CodeBlock.of(
-                    "%T.%L(((__args[%L] as %T).acquireOwnedPointer()).asRawAddress()) ?: error(%S)",
-                    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                    customAbi.fromAbiFunctionName,
-                    index,
-                    IINSPECTABLE_REFERENCE_CLASS_NAME,
-                    "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT",
-                )
-            }
-        } ?: if (mappedTypeByAbiName(typeBinding.resolvedTypeName)?.descriptionName == "PropertyChangedEventArgs") {
+        if (mappedTypeByAbiName(typeBinding.resolvedTypeName)?.descriptionName == "PropertyChangedEventArgs") {
             CodeBlock.of(
                 "%M(__args[%L])",
                 WINRT_PROPERTY_CHANGED_EVENT_ARGS_FROM_ABI_FUNCTION_NAME,
@@ -677,26 +479,6 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
                 IINSPECTABLE_REFERENCE_CLASS_NAME,
             )
         }
-    KotlinProjectionAbiValueKind.UnknownReference -> CodeBlock.of("__args[%L] as %T", index, IUNKNOWN_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncAction -> CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-        val progressType = typeBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(progressType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-        val resultType = typeBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(resultType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-        val resultType = typeBinding.typeArguments.getOrNull(0)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        val progressType = typeBinding.typeArguments.getOrNull(1)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(resultType, progressType))
-    }
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView -> delegateCollectionCallbackArgumentCode(index, typeBinding)
     KotlinProjectionAbiValueKind.Array -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.Object -> CodeBlock.of("__args[%L]", index)
@@ -712,35 +494,29 @@ internal fun KotlinProjectionRenderer.delegateArrayValueKindCode(typeBinding: Ko
     error("Unsupported delegate array ABI kind: ${typeBinding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCollectionCallbackArgumentCode(
-    index: Int,
-    typeBinding: KotlinProjectionAbiTypeBinding,
+private fun KotlinProjectionRenderer.borrowedDelegateProjection(
+    binding: KotlinProjectionAbiTypeBinding,
+    reference: CodeBlock,
 ): CodeBlock {
-    val initializer =
-        readOnlyCollectionBindingForReturn(typeBinding)?.let(::renderReadOnlyCollectionDelegateInitializer)
-            ?: mutableCollectionBindingForReturn(typeBinding)?.let(::renderMutableCollectionDelegateInitializer)
-            ?: error("Delegate collection callback binding requires runtime collection projection for ${typeBinding.describeAbiKind()}")
-    return CodeBlock.of(
-        "run {\nval __collectionRef = __args[%L] as %T\n%L}",
-        index,
-        IUNKNOWN_REFERENCE_CLASS_NAME,
-        initializer,
-    )
+    val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(%L)", WINRT_DELEGATE_BRIDGE_CLASS_NAME, reference)
+    return borrowedReferenceExpression(binding, pointer)
+        ?: collectionProjectionCall(binding, "fromBorrowedAbi", pointer, hoistMetadata = true)
+            ?.let(::retainProjectionMetadata)
+        ?: error("Missing projection ABI for delegate ${binding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCollectionReturnCode(
+private fun KotlinProjectionRenderer.delegateProjectedReturnCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
     nativeInvokeExpression: CodeBlock,
 ): CodeBlock {
-    val initializer =
-        readOnlyCollectionBindingForReturn(returnBinding)?.let(::renderReadOnlyCollectionDelegateInitializer)
-            ?: mutableCollectionBindingForReturn(returnBinding)?.let(::renderMutableCollectionDelegateInitializer)
-            ?: error("Delegate collection return binding requires runtime collection projection for ${returnBinding.describeAbiKind()}")
+    // Invoke owns the temporary reference. The managed result must outlive that reference.
+    val read = borrowedDelegateProjection(returnBinding, CodeBlock.of("__reference"))
     return CodeBlock.of(
-        "val __collectionRef = %L as %T\nreturn %L",
+        "return (%L as %T?)?.use { __reference -> %L }%L\n",
         nativeInvokeExpression,
         IUNKNOWN_REFERENCE_CLASS_NAME,
-        initializer,
+        read,
+        if (returnBinding.isNullableAbiReturn) CodeBlock.of("") else CodeBlock.of(" ?: error(%S)", "WINRT_E_NULL_ABI_RETURN"),
     )
 }
 
@@ -748,50 +524,10 @@ internal fun KotlinProjectionRenderer.collectionMarshalerCode(
     typeBinding: KotlinProjectionAbiTypeBinding,
     valueExpression: CodeBlock,
 ): CodeBlock? {
-    readOnlyCollectionBindingForReturn(typeBinding)?.let { binding ->
-        return readOnlyCollectionMarshalerCode(binding, valueExpression)
-    }
-    mutableCollectionBindingForReturn(typeBinding)?.let { binding ->
-        return mutableCollectionMarshalerCode(binding, valueExpression)
-    }
-    return null
+    if (!isSupportedCollectionReturn(typeBinding)) return null
+    return collectionProjectionCall(typeBinding, "createMarshaler", valueExpression, hoistMetadata = true)
+        ?.let(::retainProjectionMetadata)
 }
-
-private fun KotlinProjectionRenderer.readOnlyCollectionMarshalerCode(
-    binding: KotlinProjectionReadOnlyCollectionBinding,
-    valueExpression: CodeBlock,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_ITERABLE_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L, %L)", WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, valueExpression, keyAdapter, valueAdapter)
-        }
-    }
-
-private fun KotlinProjectionRenderer.mutableCollectionMarshalerCode(
-    binding: KotlinProjectionMutableCollectionBinding,
-    valueExpression: CodeBlock,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionMutableCollectionKind.Vector -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_LIST_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionMutableCollectionKind.Map -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L, %L)", WINRT_DICTIONARY_PROJECTION_CLASS_NAME, valueExpression, keyAdapter, valueAdapter)
-        }
-    }
 
 internal fun KotlinProjectionRenderer.delegateEnumCallbackArgumentCode(
     index: Int,

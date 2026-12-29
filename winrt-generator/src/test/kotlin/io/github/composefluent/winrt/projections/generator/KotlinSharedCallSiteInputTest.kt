@@ -82,6 +82,13 @@ class KotlinSharedCallSiteInputTest {
         assertEquals(5, support.observedTypedCallSitePlans().size)
 
         val output = System.getProperty("winrt.callsite.integration.output") ?: return
+        val reference = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.InspectableReference, "$RUNTIME.IInspectableReference")
+        val references = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Array, "Array<$RUNTIME.IInspectableReference>",
+            typeArguments = listOf(reference))
+        val pass = renderer.composeTypedProjectionCallSite(call(references, category = WinRTMetadataParameterCategory.PassArray))
+        val passCall = support.typedInvocation("receiver", CodeBlock.of("slot"), pass)
+        val fill = renderer.composeTypedProjectionCallSite(call(references, category = WinRTMetadataParameterCategory.FillArray))
+        val fillCall = support.typedInvocation("receiver", CodeBlock.of("slot"), fill)
         support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).forEach { file ->
             File(output, file.relativePath).apply { parentFile.mkdirs(); writeText(file.contents) }
         }
@@ -108,7 +115,50 @@ class KotlinSharedCallSiteInputTest {
                 companion object Metadata { fun toAbi(value: SharedEnumTwo): UInt = value.raw }
             }
             ${wrappers.joinToString("\n")}
+            private fun passReferences(receiver: ComObjectReference, slot: Int, value: Array<IInspectableReference>) = $passCall
+            private fun fillReferences(receiver: ComObjectReference, slot: Int, value: Array<IInspectableReference>) = $fillCall
             class GeneratedSharedInputIntegrationTest {
+                @Test fun fill_releases_each_written_reference_even_after_a_failed_call() {
+                    val iid = Guid("330f2053-2faa-4056-8266-b612b9a78b2c")
+                    var pointer = PlatformAbi.nullPointer
+                    var failed = true
+                    val signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer)
+                    val read = WinRTInspectableMethodDefinition(signature) { args ->
+                        val data = args[1] as RawAddress
+                        if (args[0] == 2 && PlatformAbi.readPointerAt(data, 0) == pointer &&
+                            PlatformAbi.readPointerAt(data, 1) == pointer) 0 else KnownHResults.E_FAIL.value
+                    }
+                    val write = WinRTInspectableMethodDefinition(signature) { args ->
+                        repeat(if (failed) 1 else 2) { index ->
+                            WinRTPlatformApi.addRefRaw(pointer)
+                            PlatformAbi.writePointerAt(args[1] as RawAddress, index, pointer)
+                        }
+                        if (failed) KnownHResults.E_FAIL.value else 0
+                    }
+                    val iface = WinRTInspectableInterfaceDefinition(iid, listOf(write, read))
+                    WinRTInspectableComObject(listOf(iface), defaultInterfaceId = iid).use { host ->
+                        host.createPrimaryReference().use { receiver ->
+                            receiver.asInspectable().use { input ->
+                                pointer = input.pointer.asRawAddress()
+                                fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                                val before = count()
+                                val values = arrayOf(input, input)
+                                passReferences(receiver, 7, values)
+                                assertSame(input, values[0])
+                                assertEquals(before, count())
+                                assertFailsWith<WinRTRuntimeException> { fillReferences(receiver, 6, values) }
+                                assertSame(input, values[0])
+                                assertEquals(before, count())
+                                failed = false
+                                fillReferences(receiver, 6, values)
+                                assertEquals(before + 2u, count())
+                                values.forEach { it.close() }
+                                assertEquals(before, count())
+                            }
+                        }
+                    }
+                }
+
                 @Test fun shared_inputs_preserve_native_reference_lifetimes_and_enum_bits() {
                     val iid = Guid("515724c1-22d3-43db-89fa-973c9351b717")
                     var received = PlatformAbi.nullPointer

@@ -15,49 +15,26 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
-import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.UNIT
 
 internal class KotlinExpectActualProjectionRenderer(
     private val baseRenderer: KotlinProjectionRenderer,
 ) : KotlinProjectionFileRenderer {
-    internal fun collectCallSites(plan: KotlinTypeProjectionPlan) {
+    override fun collectCallSites(plan: KotlinTypeProjectionPlan) {
+        baseRenderer.projectionTypesByQualifiedName = plan.typesByQualifiedName
         when {
-            canRenderExpectActualInterfaceSlice(plan) -> collectJvmInterfaceNativeProjectionCallSites(plan)
-            canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmActualRuntimeClassCallSites(plan)
+            canRenderExpectActualInterfaceSlice(plan) -> collectJvmProxyCallSites(plan, baseRenderer.collectInterfaceProxyTypes(plan))
+            canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmProxyCallSites(plan, publicRuntimeClassInterfaceProxyTypes(plan))
             else -> baseRenderer.collectCallSites(plan)
         }
     }
 
-    private fun collectJvmInterfaceNativeProjectionCallSites(plan: KotlinTypeProjectionPlan) {
-        baseRenderer.collectInterfaceProxyTypes(plan).forEach { interfaceType ->
-            interfaceType.methods
-                .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-                .forEach { method ->
-                    baseRenderer.collectInterfaceProxyMethodCallSite(
-                        slotInterfaceType = interfaceType,
-                        method = method,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                        genericTypeArguments = emptyList(),
-                    )
-                }
-            interfaceType.properties
-                .filterNot(WinRTPropertyDefinition::isStatic)
-                .filter { it.hasNativeProjectionPropertyAccessor() }
-                .forEach { property ->
-                    baseRenderer.collectInterfaceProxyPropertyCallSites(
-                        slotInterfaceType = interfaceType,
-                        property = property,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                        genericTypeArguments = emptyList(),
-                    )
-                }
-        }
-    }
-
-    private fun collectJvmActualRuntimeClassCallSites(plan: KotlinTypeProjectionPlan) {
-        publicRuntimeClassInterfaceProxyTypes(plan).forEach { interfaceType ->
+    private fun collectJvmProxyCallSites(
+        plan: KotlinTypeProjectionPlan,
+        interfaces: List<io.github.composefluent.winrt.metadata.WinRTTypeDefinition>,
+    ) {
+        interfaces.forEach { interfaceType ->
             interfaceType.methods
                 .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
                 .forEach { method ->
@@ -192,7 +169,7 @@ internal class KotlinExpectActualProjectionRenderer(
 
     private fun publicRuntimeClassInterfaces(plan: KotlinTypeProjectionPlan): List<io.github.composefluent.winrt.metadata.WinRTTypeDefinition> =
         plan.type.implementedInterfaces
-            .filter { implemented -> isPublicRuntimeClassInterface(plan, implemented.interfaceName) }
+            .filter { implemented -> plan.isPublicRuntimeClassInterface(implemented.interfaceName) }
             .mapNotNull { implemented -> plan.typesByQualifiedName[implemented.interfaceName.rawWinRTTypeName()] }
             .distinctBy { it.qualifiedName }
 
@@ -213,17 +190,6 @@ internal class KotlinExpectActualProjectionRenderer(
                 )
             }
             .distinctBy { it.qualifiedName }
-
-    private fun isPublicRuntimeClassInterface(
-        plan: KotlinTypeProjectionPlan,
-        interfaceName: String,
-    ): Boolean {
-        val rawName = interfaceName.rawWinRTTypeName()
-        val descriptor = plan.classMemberMergeDescriptor
-            ?.interfaceDescriptors
-            ?.firstOrNull { it.interfaceTypeName == rawName }
-        return descriptor?.let { !it.isOverridableInterface && !it.isProtectedInterface } ?: true
-    }
 
     private fun String.rawWinRTTypeName(): String =
         substringBefore('<').removeSuffix("?")
@@ -513,20 +479,22 @@ internal class KotlinExpectActualProjectionRenderer(
                 builder.addSuperinterface(typeName)
             }
         }
+        val wrapperInner = plan.scopedWrapperInput(builder, CodeBlock.of("_inner"))
         if (runtimeClassBaseTypeName != null) {
             builder.superclass(baseRenderer.resolveTypeName(runtimeClassBaseTypeName))
-            builder.addSuperclassConstructorParameter("_inner")
+            builder.addSuperclassConstructorParameter(wrapperInner)
             builder.addSuperclassConstructorParameter("kotlin.Unit")
             if (hasPrimaryTypeHandle) {
                 builder.addInitializerBlock(CodeBlock.of("primaryTypeHandle = Metadata.TYPE_HANDLE\n"))
             }
         } else {
             builder.superclass(WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(IINSPECTABLE_REFERENCE_CLASS_NAME))
-            builder.addSuperclassConstructorParameter("_inner")
+            builder.addSuperclassConstructorParameter(wrapperInner)
             builder.addSuperclassConstructorParameter(
                 if (hasPrimaryTypeHandle) CodeBlock.of("Metadata.TYPE_HANDLE") else CodeBlock.of("null"),
             )
         }
+        if (plan.usesFusedOwner()) builder.addFusedOwnerArguments()
         val wrapperConstructor = FunSpec.constructorBuilder()
             .addModifiers(KModifier.ACTUAL)
             .addModifiers(plan.runtimeClassWrapperConstructorVisibility())
@@ -536,13 +504,13 @@ internal class KotlinExpectActualProjectionRenderer(
             builder.primaryConstructor(
                 FunSpec.constructorBuilder()
                     .addModifiers(KModifier.PRIVATE)
-                    .addParameter("_inner", IINSPECTABLE_REFERENCE_CLASS_NAME)
-                    .addParameter("__winrtRegisterIdentity", Boolean::class)
+                    .addOwnerParameters(plan)
                     .build(),
             )
             builder.addFunction(wrapperConstructor.callThisConstructor("_inner", "true").build())
             builder.addInitializerBlock(CodeBlock.of(
-                "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
+                if (plan.usesFusedOwner()) "if (__winrtRegisterIdentity) %T.registerFusedRuntimeClassWrapper(this)\n"
+                        else "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
                 COM_WRAPPERS_SUPPORT_CLASS_NAME,
             ))
         } else {
@@ -550,7 +518,6 @@ internal class KotlinExpectActualProjectionRenderer(
         }
         addJvmRuntimeClassInterfaceForwards(builder, plan, delegatedInterfaceNames = proxyTypesByName.keys)
         builder.addType(baseRenderer.buildMetadataCompanionShell(plan, emptyList(), emptyList(), emptyList(), normalizeSealedWrapperInputs = false))
-        baseRenderer.appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata))
         return builder.build()
     }
 
@@ -566,7 +533,7 @@ internal class KotlinExpectActualProjectionRenderer(
             if (interfaceType.qualifiedName in delegatedInterfaceNames) {
                 return@forEach
             }
-            val cacheName = "_${interfaceType.name.replaceFirstChar(Char::lowercase)}"
+            val cacheName = plan.referenceNames.property(interfaceType.qualifiedName)
             builder.addManagedValueCacheProperty(
                 name = cacheName,
                 type = baseRenderer.resolveTypeName(interfaceType.qualifiedName),
@@ -702,22 +669,22 @@ internal class KotlinExpectActualProjectionRenderer(
             .addSuperclassConstructorParameter("nativeObject")
             .addSuperclassConstructorParameter(primaryTypeHandleExpression)
 
-        baseRenderer.addInterfaceNativeProjectionMemberCaches(builder, plan, emptyList(), emptyList(), emptyList())
+        val references = baseRenderer.InterfaceProjectionReferences(builder, plan)
         val emittedMethods = mutableSetOf<String>()
         val emittedProperties = mutableSetOf<String>()
         val emittedEvents = mutableSetOf<String>()
         baseRenderer.collectInterfaceProxyTypes(plan).forEach { interfaceType ->
-            val invokeTarget = baseRenderer.interfaceNativeProjectionObjectReference(plan, interfaceType).toString()
+            fun invokeTarget() = references.receiver(interfaceType.qualifiedName)
             interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
                 val key = projectedMethodSignatureKey(method)
                 if (emittedMethods.add(key)) {
-                    builder.addFunction(renderJvmInterfaceProxyMethod(interfaceType, method, plan.typesByQualifiedName, invokeTarget))
+                    builder.addFunction(renderJvmInterfaceProxyMethod(interfaceType, method, plan.typesByQualifiedName, invokeTarget()))
                 }
             }
             interfaceType.properties.filterNot(WinRTPropertyDefinition::isStatic).filter { it.hasNativeProjectionPropertyAccessor() }.forEach { property ->
                 val propertyName = property.name.replaceFirstChar(Char::lowercase)
                 if (emittedProperties.add(propertyName)) {
-                    builder.addProperty(renderJvmInterfaceProxyProperty(interfaceType, property, plan.typesByQualifiedName, invokeTarget))
+                    builder.addProperty(renderJvmInterfaceProxyProperty(interfaceType, property, plan.typesByQualifiedName, invokeTarget()))
                 }
             }
             interfaceType.events.filterNot(WinRTEventDefinition::isStatic).forEach { event ->
@@ -734,9 +701,10 @@ internal class KotlinExpectActualProjectionRenderer(
                             ?.events
                             ?.firstOrNull { rawEvent -> rawEvent.name == event.name }
                             ?.delegateTypeName,
-                        eventSourceObjectReference = baseRenderer.interfaceNativeProjectionObjectReference(plan, interfaceType),
+                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget()),
                         eventSourceAddSlot = baseRenderer.metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                         fallbackToAddRemove = false,
+                        xamlLifetime = interfaceType.hasXamlEventLifetime,
                     )
                     baseRenderer.renderInterfaceProxyEventFunctions(interfaceType, event).forEach(builder::addFunction)
                 }
@@ -863,21 +831,11 @@ internal class KotlinExpectActualProjectionRenderer(
             .addType(type)
             .apply { baseRenderer.fileIids?.properties?.values?.forEach(::addProperty) }
             .build()
-        return KotlinProjectionFile(
-            relativePath = "$sourceSetPrefix/${plan.relativePath}",
-            packageName = plan.packageName,
-            contents = if (renderContents) file.toString() else "",
-            kotlinPoetFile = file.takeUnless { renderContents },
-        )
+        return file.projectionFile("$sourceSetPrefix/${plan.relativePath}", renderContents)
     }
 
     private fun prefixFile(prefix: String, file: KotlinProjectionFile): KotlinProjectionFile =
-        KotlinProjectionFile(
-            relativePath = "$prefix/${file.relativePath}",
-            packageName = file.packageName,
-            contents = file.contents,
-            kotlinPoetFile = file.kotlinPoetFile,
-        )
+        file.copy(relativePath = "$prefix/${file.relativePath}")
 
     private fun jvmInterfaceProjectionSupportClassName(
         plan: KotlinTypeProjectionPlan,
@@ -934,7 +892,7 @@ internal class KotlinExpectActualProjectionRenderer(
         return copy(
             returnRecipePlan = recipePlan.copy(
                 outputCodecs = recipePlan.outputCodecs +
-                    (recipePlan.recipe to outputCodec.copy(body = codecBody)),
+                    (recipePlan.recipe to outputCodec.copy(renderedBody = lazyOf(codecBody))),
             ),
         )
     }

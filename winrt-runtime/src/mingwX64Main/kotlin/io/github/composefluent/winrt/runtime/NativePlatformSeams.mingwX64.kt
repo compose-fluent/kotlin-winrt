@@ -1,5 +1,6 @@
 @file:OptIn(
     kotlin.experimental.ExperimentalNativeApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
 )
@@ -7,7 +8,16 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_co_task_mem_free
+import io.github.composefluent.winrt.runtime.nativeapi.kw_async_call_and_try_complete
+import io.github.composefluent.winrt.runtime.nativeapi.kw_async_put_completed
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_qi_and_identity_wide
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_fast
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_unknown_ref_count
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_retain_delegate
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_supports_interface
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_query_interface
 import kotlinx.cinterop.addressOf
@@ -15,15 +25,18 @@ import kotlinx.cinterop.usePinned
 import platform.posix.memcpy
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_current_context_token
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_current_object_context
-import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_put_type_name
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_put_type_name_abi
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_query_interface_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_interface_result_at_slot
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_consume_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_value
+import io.github.composefluent.winrt.runtime.nativeapi.KOTLIN_WINRT_ASYNC_RESULTS_CALLED
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_optional_queried_int32
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_complete_async
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_array_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_append_string
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_scalar_array_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_indexed_pointer_result
@@ -62,6 +75,11 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_type_create
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_type_release
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_create_scalar
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_create_bytes
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_probe
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
@@ -120,37 +138,47 @@ internal actual inline fun <T> withResolvedInterfaceResult(
     return consume(result.getIntAt(2), RawAddress(result.getLongAt(0)))
 }
 
-@Suppress("NOTHING_TO_INLINE")
-internal actual inline fun queryObjectReferenceInterface(
-    unknown: RawAddress,
-    interfaceId: Guid,
-): NativePointerResult = withQueryInterfaceResult(unknown, interfaceId, ::NativePointerResult)
+internal actual fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectReferenceMarshalingType {
+    val result = kotlin_winrt_retain_delegate(pointer.value.toULong())
+    val code = result.getIntAt(2)
+    if (code < 0) {
+        val marshal = RawAddress(result.getLongAt(0))
+        if (marshal == RawAddress.Null) throwNullNativePointer() // No AddRef was possible.
+        ComWrappersSupport.withProjectionFailureCleanup(pointer.asRawAddress()) {
+            throwOwnedInterfaceResultFailure(code, marshal, "IMarshal.GetUnmarshalClass")
+        }
+    }
+    return if (code != 0) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Standard
+}
 
 internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
     if (pointer.value == 0L) throwNullNativePointer()
     val result = kotlin_winrt_classify_agility(pointer.value.toULong())
     val code = result.getIntAt(2)
     if (code < 0) {
-        // GetUnmarshalClass can set restricted error information. Capture it
-        // before Release can reenter COM and replace the thread's error state.
-        try {
-            throwHResultFailure(HResult(code), "IMarshal.GetUnmarshalClass")
-        } finally {
-            WinRTPlatformApi.releaseRaw(RawAddress(result.getLongAt(0)))
-        }
+        throwOwnedInterfaceResultFailure(code, RawAddress(result.getLongAt(0)), "IMarshal.GetUnmarshalClass")
     }
     return code != 0
+}
+
+internal actual fun createTypeNameInput(name: String, kind: Int): TypeNameInput {
+    val block = PlatformAbi.allocateBytesOwned(typeNameCharsOffset + (name.length + 1L) * 2, 8)
+    try {
+        block.writeTerminatedUtf16(typeNameCharsOffset, name)
+        initializeTypeNameInput(block.pointer, name.length, kind)
+    } catch (failure: Throwable) {
+        block.close()
+        throw failure
+    }
+    return TypeNameInput(block.pointer, createCleaner(block) { it.close() })
 }
 
 internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?) {
     val name = TypeProjection.resolveManagedTypeName(value)
     val hr = try {
-        kotlin_winrt_put_type_name(
-            instance.value.toULong(), slot, winRTStringAddress(name.pinnedName, name.length).value.toULong(),
-            name.length.toUInt(), name.kind.ordinal,
-        )
+        kotlin_winrt_put_type_name_abi(instance.value.toULong(), slot, name.input.abi.value.toULong())
     } finally {
-        winRTKeepAlive(name.pinnedName)
+        winRTKeepAlive(name)
     }
     WinRTPlatformApi.checkSucceededRaw(hr)
 }
@@ -180,19 +208,33 @@ internal actual fun tryConsumeQueriedScalarArray(
     }
 }
 
+internal actual fun <T> singleValueList(value: T): List<T> = SingleValueList(value)
+
+internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = values.asList()
+
+internal actual inline fun scalarCallbackValues(count: Int, read: (Int) -> Any?): List<Any?> =
+    when (count) {
+        2 -> WinRTDelegateAbiMarshaller.ArgumentPair(read(0), read(1))
+        else -> Array(count) { read(it) }.asList()
+    }
+
+// Kotlin/Native's listOf(element) builds two arrays and an iterator. A decoded
+// element is already independent of the ABI buffer.
+private class SingleValueList<T>(private val value: T) : AbstractList<T>(), RandomAccess {
+    override val size: Int get() = 1
+
+    override fun get(index: Int): T {
+        if (index != 0) throw IndexOutOfBoundsException(index.toString())
+        return value
+    }
+}
+
 private fun queriedScalarArrayResult(pointer: RawAddress, interfaceId: Guid): Vector128 {
     val result = kotlin_winrt_queried_scalar_array(
         pointer.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
     )
     val hr = result.getIntAt(2)
-    val address = RawAddress(result.getLongAt(0))
-    if (hr < 0) {
-        try {
-            WinRTPlatformApi.checkSucceededRaw(hr)
-        } finally {
-            if (!PlatformAbi.isNull(address)) WinRTPlatformApi.releaseRaw(address)
-        }
-    }
+    if (hr < 0) throwQueriedGetterFailure(hr, RawAddress(result.getLongAt(0)))
     return result
 }
 
@@ -325,76 +367,80 @@ internal actual fun <T : Any> tryConsumeQueriedReferenceScalar(
         throw failure
     }
     // The native call consumed the successful input even if conversion throws.
+    // Box a built-in Int32 in this frame. A custom reader for the same IID must still run.
+    @Suppress("UNCHECKED_CAST")
+    if (reader === WinRTScalarReaders.int32) return result.getIntAt(0) as T
     return reader.fromBits(result.getLongAt(0))
 }
 
 internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? = withCallPointer { active ->
     if (!canUseScopedQueryInterfaceLease) return@withCallPointer readOptionalQueriedInt32WithLease(active, interfaceId, slot)
-    readAgileOptionalQueriedInt32(active, interfaceId, slot)
-}
-
-// Both callers own this exact agile interface for the entire query.
-internal fun readAgileOptionalQueriedInt32(active: RawComPtr, interfaceId: Guid, slot: Int): Int? {
     val result = kotlin_winrt_optional_queried_int32(
         active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(), slot,
     )
+    decodeOptionalQueriedInt32(result) { it }
+}
+
+internal actual inline fun callTemporaryAsync(
+    receiver: RawComPtr, slot: Int, arg: UInt, hasArg: Boolean, scalar: Boolean, allow: Boolean,
+    consume: (Long, Int, Int) -> RawAddress,
+): RawAddress {
+    val result = kw_async_call_and_try_complete(receiver.value.toULong(), slot, arg, if (hasArg) 1 else 0,
+        if (scalar) 1 else 0, if (allow) 1 else 0)
+    return consume(result.getLongAt(0), result.getIntAt(2), result.getIntAt(3))
+}
+
+internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long, mode: Int) {
+    WinRTPlatformApi.checkSucceededRaw(kw_async_put_completed(raw.value.toULong(), iid.abiLowBits.toULong(),
+        iid.abiHighBits.toULong(), id, staticCFunction(::dispatchAsyncHandler).rawValue.toLong().toULong(), mode))
+}
+
+// Only GetResults (including its decoding) is subject to the second cancellation
+// check. A failed Status must still be translated before releasing IAsyncInfo.
+internal actual inline fun <T : Any> consumeAgileAsyncIfCompleted(
+    active: RawComPtr,
+    scalar: Boolean,
+    resultsSlot: Int,
+    checkCancellation: () -> Unit,
+    decode: (Long) -> T,
+    fallback: (RawComPtr) -> T,
+    incomplete: (WinRTAsyncStatus?) -> Unit,
+): T? {
+    val iid = WinRTAsyncInterfaceIds.IAsyncInfo
+    val result = kotlin_winrt_try_complete_async(
+        active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
+        WinRTAsyncInfoVftblSlots.Status, WinRTAsyncStatus.Completed.abiValue,
+        resultsSlot,
+        if (scalar) 1 else 0,
+    )
+    if (result.getIntAt(3) == KOTLIN_WINRT_ASYNC_RESULTS_CALLED) {
+        return consumeCompletedAsync(checkCancellation) {
+            WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
+            decode(result.getLongAt(0))
+        }
+    }
+    val status = decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
+    if (status == WinRTAsyncStatus.Completed) return consumeCompletedAsync(checkCancellation) { fallback(active) }
+    incomplete(status)
+    return null
+}
+
+private inline fun <T : Any> decodeOptionalQueriedInt32(result: Vector128, decode: (Int) -> T): T? {
     if (result.getIntAt(3) != 0) return null
     val hr = result.getIntAt(2)
-    if (hr < 0) {
-        try {
-            WinRTPlatformApi.checkSucceededRaw(hr)
-        } finally {
-            WinRTPlatformApi.releaseRaw(RawAddress(result.getLongAt(0)))
-        }
-    }
-    return result.getIntAt(0)
+    if (hr < 0) throwQueriedGetterFailure(hr, RawAddress(result.getLongAt(0)))
+    return decode(result.getIntAt(0))
 }
 
-/** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */
-@PublishedApi
-internal fun readTemporaryVectorSize(receiver: IWinRTObject, slot: Int, iidLow: Long, iidHigh: Long, view: Boolean): Int? {
-    return readTemporaryVectorSizeWithShape(receiver, slot, view) {
-        ClosedProjectionShape(Guid.fromAbiWords(iidLow, iidHigh))
-    }
+// Only a failed getter transfers a query reference. Keep this Unit boundary
+// to avoid extra GC roots in callers that inline the successful read.
+@kotlin.native.NoInline
+private fun throwQueriedGetterFailure(hr: Int, queried: RawAddress) {
+    throwOwnedInterfaceResultFailure(hr, queried, "WinRT call")
 }
 
-@PublishedApi
-internal fun readTemporaryMutableVectorSize(
-    receiver: IWinRTObject,
-    slot: Int,
-    descriptor: () -> WinRTListProjection.Descriptor<*>,
-): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = false) { descriptor().cacheShape }
-
-@PublishedApi
-internal fun readTemporaryVectorViewSize(
-    receiver: IWinRTObject,
-    slot: Int,
-    reader: () -> WinRTClosedCollectionReader<List<*>>,
-): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = true) {
-    (reader() as WinRTReadOnlyListProjection.OwnedReader<*>).shape
-}
-
-private inline fun readTemporaryVectorSizeWithShape(
-    receiver: IWinRTObject,
-    slot: Int,
-    view: Boolean,
-    shape: () -> ClosedProjectionShape,
-): Int? {
-    val pointer = receiver.nativeObject.comPtr.withCallPointer { active ->
-        withVtablePointerResult(active, slot) { hr, result ->
-            if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
-            result
-        }
-    }
-    if (PlatformAbi.isNull(pointer)) return null
-    val cached = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
-        ComWrappersSupport.lookupClosedInterfaceRcw(pointer, pointer.value, shape()) {}
-    }
-    if (cached != null) {
-        WinRTPlatformApi.releaseRaw(pointer)
-        return (cached as Collection<*>).size
-    }
-    val result = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
+internal actual fun readOwnedVectorSize(pointer: RawAddress): UInt =
+    ComWrappersSupport.withProjectionFailureCleanup(pointer) {
         val vector = pointer.asRawComPtr()
         val size = nativeVtableEntryWord(vector, WinRTCollectionSlots.VectorSize)
         val release = nativeVtableEntryWord(vector, IUnknownVftblSlots.Release)
@@ -402,8 +448,6 @@ private inline fun readTemporaryVectorSizeWithShape(
         WinRTPlatformApi.checkSucceededRaw(value.getIntAt(2))
         value.getIntAt(0).toUInt()
     }
-    return result.toIntChecked(if (view) "IVectorView.Size" else "IVector.Size")
-}
 
 // Like C++/WinRT IUnknown::operator bool, testing a nullable delegate only
 // observes the address. Its getter and terminal Release can both reenter Kotlin.
@@ -422,6 +466,21 @@ internal inline fun isTemporaryDelegateResultNull(receiver: IWinRTObject, slot: 
     }
 }
 
+/** The caller consumes the scalar in this expression. Neither the base nor a view escapes. */
+@PublishedApi
+internal fun tryReadFreshFastAbiInt32(receiver: IWinRTObject, baseSlot: Int, getterSlot: Int): Long {
+    val owner = receiver.nativeObject.comPtr
+    return owner.withCallPointer { pointer ->
+        if (!owner.canUseScopedQueryInterfaceLease) return Long.MIN_VALUE
+        val result = kotlin_winrt_borrowed_base_int32(
+            pointer.value.toULong(), nativeVtableEntryWord(pointer, baseSlot).toULong(), getterSlot,
+        )
+        if (result.getIntAt(3) != 0) throwNullFastAbiBase(baseSlot)
+        WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
+        result.getIntAt(0).toLong()
+    }
+}
+
 /** Native compiler entry. Long.MIN_VALUE requests the original ownership-aware getter. */
 @PublishedApi
 internal fun tryReadFreshSecondaryInt32(receiver: IWinRTObject, iidLow: Long, iidHigh: Long, slot: Int): Long {
@@ -436,11 +495,7 @@ internal fun tryReadFreshSecondaryInt32(receiver: IWinRTObject, iidLow: Long, ii
                 val iid = Guid.fromAbiWords(iidLow, iidHigh)
                 throw WinRTUnsupportedOperationException("QueryInterface failed for $iid with ${KnownHResults.E_NOINTERFACE}", KnownHResults.E_NOINTERFACE)
             }
-            try {
-                WinRTPlatformApi.checkSucceededRaw(hr)
-            } finally {
-                if (owned != 0L) WinRTPlatformApi.releaseRaw(RawAddress(owned))
-            }
+            throwQueriedGetterFailure(hr, RawAddress(owned))
         }
         result.getIntAt(0).toLong()
     }
@@ -465,6 +520,7 @@ internal actual inline fun tryConsumeOwnedRuntimeClassRcw(
 internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? =
     ComWrappersSupport.findRcwCandidateForOwnedRuntimeClass(pointer)
 
+@InternalWinRTApi
 actual class NativeScope internal constructor(
     private val ownsAllocations: Boolean,
 ) : AutoCloseable {
@@ -505,6 +561,7 @@ actual class NativeScope internal constructor(
     }
 }
 
+@InternalWinRTApi
 actual open class OwnedNativeAllocation internal constructor(
     private val allocationPointer: COpaquePointer,
     private val basePointer: NativePtr,
@@ -641,41 +698,16 @@ internal actual class NativeScalarScratchFrame internal constructor(
     }
 }
 
-internal class MingwNativeScalarScratchFramePool {
+internal class MingwNativeScalarScratchFramePool : NativeScratchFrameStack<NativeScalarScratchFrame>("scalar scratch") {
     private val allocations = NativeScratchAllocations()
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeScalarScratchFrame>()
-    private var depth: Int = 0
 
-    fun acquire(clear: Boolean): NativeScalarScratchFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(clear)
-        depth += 1
-        return frame
-    }
+    fun acquire(clear: Boolean): NativeScalarScratchFrame = acquireFrame { it.acquire(clear) }
 
-    private fun createFrame(): NativeScalarScratchFrame =
+    override fun createFrame(): NativeScalarScratchFrame =
         NativeScalarScratchFrame(
             storage = allocations.allocate(Long.SIZE_BYTES.toLong()).reinterpret<LongVar>(),
             owner = this,
         )
-
-    private fun createNestedFrame(): NativeScalarScratchFrame =
-        createFrame().also(nestedFrames::add)
-
-    internal fun release(frame: NativeScalarScratchFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native scalar scratch frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
 
     internal fun allocationOwner(pointer: RawAddress): NativeScratchAllocation = allocations.owner(pointer)
 }
@@ -758,42 +790,13 @@ internal actual class NativeStructScratchFrame internal constructor(
     }
 }
 
-internal class MingwNativeStructScratchFramePool {
+internal class MingwNativeStructScratchFramePool : NativeScratchFrameStack<NativeStructScratchFrame>("struct scratch") {
     private val allocations = NativeScratchAllocations()
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeStructScratchFrame>()
-    private var depth: Int = 0
 
-    fun acquire(
-        sizeBytes: Long,
-        alignmentBytes: Long,
-        clear: Boolean,
-    ): NativeStructScratchFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(sizeBytes, alignmentBytes, clear)
-        depth += 1
-        return frame
-    }
+    fun acquire(sizeBytes: Long, alignmentBytes: Long, clear: Boolean): NativeStructScratchFrame =
+        acquireFrame { it.acquire(sizeBytes, alignmentBytes, clear) }
 
-    private fun createFrame(): NativeStructScratchFrame =
-        NativeStructScratchFrame(owner = this)
-
-    private fun createNestedFrame(): NativeStructScratchFrame =
-        createFrame().also(nestedFrames::add)
-
-    internal fun release(frame: NativeStructScratchFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native struct scratch frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
+    override fun createFrame(): NativeStructScratchFrame = NativeStructScratchFrame(owner = this)
 
     internal fun allocationOwner(pointer: RawAddress): NativeScratchAllocation = allocations.owner(pointer)
 
@@ -892,38 +895,12 @@ internal actual class NativeHStringReferenceFrame internal constructor(
     }
 }
 
-internal class MingwNativeHStringReferenceFramePool {
+internal class MingwNativeHStringReferenceFramePool : NativeScratchFrameStack<NativeHStringReferenceFrame>("HSTRING reference") {
     private val allocations = NativeScratchAllocations()
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeHStringReferenceFrame>()
-    private var depth: Int = 0
 
-    fun acquire(value: String): NativeHStringReferenceFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(value)
-        depth += 1
-        return frame
-    }
+    fun acquire(value: String): NativeHStringReferenceFrame = acquireFrame { it.acquire(value) }
 
-    private fun createFrame(): NativeHStringReferenceFrame =
-        NativeHStringReferenceFrame(owner = this)
-
-    private fun createNestedFrame(): NativeHStringReferenceFrame =
-        createFrame().also(nestedFrames::add)
-
-    internal fun release(frame: NativeHStringReferenceFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native HSTRING reference frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
+    override fun createFrame(): NativeHStringReferenceFrame = NativeHStringReferenceFrame(owner = this)
 
     internal fun allocationOwner(pointer: RawAddress): NativeScratchAllocation = allocations.owner(pointer)
 
@@ -942,14 +919,21 @@ internal actual fun acquireNativeHStringReferenceFrame(value: String): NativeHSt
 internal actual inline fun acquireScopedNativeHStringReferenceFrame(
     value: String,
     length: Int,
+    copyToScratch: Boolean,
 ): RawAddress {
     val frame = acquireScopedNativeHStringFrame()
     return try {
-        initializeScopedNativeHStringFrame(
-            frame = frame,
-            chars = winRTStringAddress(value, length),
-            length = length,
-        )
+        val chars = if (copyToScratch) {
+            check(length in 1 until scopedHStringScratchUnits)
+            val scratch = scopedNativeHStringReferenceScratch(frame)
+            val text = scratch.asCPointer<UShortVar>()
+            for (i in 0 until length) text[i] = value[i].code.toUShort()
+            text[length] = 0u
+            scratch
+        } else {
+            winRTStringAddress(value, length)
+        }
+        initializeScopedNativeHStringFrame(frame, chars, length)
         frame
     } catch (error: Throwable) {
         releaseScopedNativeHStringFrame(frame)
@@ -976,9 +960,7 @@ internal actual inline fun releaseScopedNativeHStringReferenceFrame(frame: RawAd
 @PublishedApi
 internal fun acquireScopedNativeHStringFrame(): RawAddress {
     val index = ScopedNativeHStringFrames.index
-    val pool = scopedNativeHStringFlsGetValue(index).let { current ->
-        if (current != 0L) current.toCPointer<LongVar>() else createScopedNativeHStringPool(index)
-    } ?: error("Native HSTRING scope has no frame pool.")
+    val pool = scopedNativeHStringFlsGetValue(index).toCPointer<LongVar>() ?: createScopedNativeHStringPool(index)
     val depth = pool[scopedNativeHStringPoolDepthWord].toInt()
     val frame = if (depth < scopedNativeHStringEmbeddedFrameCount) {
         RawAddress(
@@ -987,18 +969,23 @@ internal fun acquireScopedNativeHStringFrame(): RawAddress {
                 Long.SIZE_BYTES,
         )
     } else {
-        val overflowIndex = depth - scopedNativeHStringEmbeddedFrameCount
-        val frames = ensureScopedNativeHStringOverflowCapacity(pool, overflowIndex)
-        val overflowFrame = frames[overflowIndex]
-            ?: nativeHeap.allocArray<LongVar>(scopedNativeHStringFrameWordCount).also { created ->
+        acquireScopedNativeHStringOverflowFrame(pool, depth)
+    }
+    pool[scopedNativeHStringPoolDepthWord] = (depth + 1).toLong()
+    return frame
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun acquireScopedNativeHStringOverflowFrame(pool: CPointer<LongVar>, depth: Int): RawAddress {
+    val overflowIndex = depth - scopedNativeHStringEmbeddedFrameCount
+    val frames = ensureScopedNativeHStringOverflowCapacity(pool, overflowIndex)
+    val overflowFrame = frames[overflowIndex]
+        ?: nativeHeap.allocArray<LongVar>(scopedNativeHStringFrameWordCount).also { created ->
             memset(created, 0, scopedNativeHStringFrameSizeBytes.toULong())
             created[scopedNativeHStringFrameOwnerWord] = pool.rawValue.toLong()
             frames[overflowIndex] = created.reinterpret<COpaque>()
         }.reinterpret<COpaque>()
-        RawAddress(overflowFrame.rawValue.toLong())
-    }
-    pool[scopedNativeHStringPoolDepthWord] = (depth + 1).toLong()
-    return frame
+    return RawAddress(overflowFrame.rawValue.toLong())
 }
 
 @PublishedApi
@@ -1047,6 +1034,7 @@ internal fun releaseScopedNativeHStringFrame(frame: RawAddress) {
 @GCUnsafeCall("FlsGetValue")
 private external fun scopedNativeHStringFlsGetValue(index: UInt): Long
 
+@RetainNativeEntry @NoNativeInline
 private fun createScopedNativeHStringPool(index: UInt): CPointer<LongVar> {
     val pool = nativeHeap.allocArray<LongVar>(scopedNativeHStringPoolWordCount)
     memset(pool, 0, scopedNativeHStringPoolSizeBytes.toULong())
@@ -1152,7 +1140,7 @@ private const val scopedNativeHStringFrameOwnerWord: Int = 0
 private const val scopedNativeHStringFrameResultWord: Int = 1
 private const val scopedNativeHStringFrameHeaderWord: Int = 2
 // Owner, transient output, three HSTRING_HEADER words, and two ABI scratch words.
-private const val scopedNativeHStringFrameWordCount: Int = 7
+private const val scopedNativeHStringFrameWordCount: Int = 5 + scopedHStringScratchWords
 private const val scopedNativeHStringFrameSizeBytes: Int = scopedNativeHStringFrameWordCount * Long.SIZE_BYTES
 private const val scopedNativeHStringPoolWordCount: Int =
     scopedNativeHStringEmbeddedFramesWord +
@@ -1162,6 +1150,7 @@ private const val scopedNativeHStringResultOffsetBytes: Long = 8L
 private const val scopedNativeHStringHeaderOffsetBytes: Long = 16L
 
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@InternalWinRTApi
 actual class NativeCallbackHandle internal constructor(
     actual val pointer: RawAddress,
     private val onClose: () -> Unit,
@@ -1182,8 +1171,57 @@ actual class NativeCallbackHandle internal constructor(
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun readGuidWord(address: Long): Long = readNativeWord(address)
 
+@GCUnsafeCall("kotlin_winrt_bump_rcw_invalidation_epoch")
+internal actual external fun bumpRcwInvalidationEpoch()
+
 @GCUnsafeCall("kotlin_winrt_write_guid_words")
 private external fun writeGuidWords(address: Long, low: Long, high: Long)
+
+internal actual inline val preferDirectVectorSlots: Boolean get() = true
+
+internal actual fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(value: String, literal: Boolean) {
+    val cached = cachedInputString(value, literal)
+    val bits = embeddedPointerBits
+    if (bits != 0L && (cached.value != 0L || value.isEmpty())) {
+        if (!changeLeases(0, 1)) beginNestedVectorCall()
+        try {
+            invokeLiteralHString(bits, WinRTCollectionSlots.VectorAppend, cached.value)
+        } finally {
+            if (!changeLeases(1, 0)) endNestedVectorCall()
+            winRTKeepAlive(this)
+        }
+        return
+    }
+    appendProjectedStringSlow(value, cached)
+}
+
+internal actual fun invokeLiteralHString(bits: Long, slot: Int, input: Long) {
+    val hr = winRTDirectInvokeHResultAddress(RawComPtr(bits), slot, RawAddress(input))
+    if (hr < 0) throwLiteralCallFailure(hr)
+}
+
+@NoNativeInline
+private fun throwLiteralCallFailure(hr: Int): Nothing = throwHResultFailure(HResult(hr), "WinRT call")
+
+@RetainNativeEntry @NoNativeInline
+private fun WinRTListProjection.FromAbiHelper<*>.appendProjectedStringSlow(value: String, cached: RawAddress) {
+    if (cached.value != 0L || value.isEmpty()) return withVectorPointer { active ->
+        WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
+    }
+    val length = value.length
+    val pinned = winRTPinStringSpan(value, length)
+    try {
+        withVectorPointer { instance ->
+            val hr = kotlin_winrt_append_string(
+                instance.value.toULong(), WinRTCollectionSlots.VectorAppend,
+                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+            )
+            if (hr < 0) throwHResultFailure(HResult(hr), "WinRT call")
+        }
+    } finally {
+        winRTKeepAlive(pinned)
+    }
+}
 
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,
@@ -1233,6 +1271,7 @@ internal actual fun copyPackedArrayToAbi(values: BooleanArray, destination: RawA
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 actual object PlatformAbi {
     actual val nullPointer: RawAddress get() = RawAddress.Null
     actual val nullComPtr: RawComPtr get() = RawComPtr.Null
@@ -1465,6 +1504,27 @@ internal inline fun <T> withHStringChars(handle: RawAddress, empty: T, decode: (
     return decode(utf16, length)
 }
 
+internal actual fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, value: String) {
+    val target = RawAddress(pointer.value + offset)
+    val bytes = value.length.toLong() * Char.SIZE_BYTES
+    if (bytes != 0L) {
+        val pinned = winRTPinStringSpan(value, value.length)
+        try {
+            memcpy(target.toOpaquePointer(), winRTStringAddress(pinned, value.length).toOpaquePointer(), bytes.toULong())
+        } finally {
+            winRTKeepAlive(pinned)
+        }
+    }
+    PlatformAbi.writeChar16(RawAddress(target.value + bytes), '\u0000')
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun writeOwnedHString(slot: RawAddress, value: String) {
+    // Resolve the pointer before acquiring the HSTRING. Only the Win64 store follows.
+    val output = slot.asNativePointed<LongVar>()
+    output.value = createOwnedHString(value).value
+}
+
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (value.isEmpty()) return RawAddress.Null
     // CsWinRT HStringMarshaller.ConvertToUnmanaged pins UTF-16 only for
@@ -1541,16 +1601,11 @@ internal inline fun <reified T : CPointed> RawAddress.asCPointer(): CPointer<T> 
     value.toNativeCPointer<T>() ?: throwNullNativePointer()
 
 @PublishedApi
+@kotlin.native.NoInline
 internal fun throwNullNativePointer(): Nothing =
     error("Cannot dereference a null native pointer.")
 
-private fun RawAddress.writeBytes(values: ByteArray) {
-    val bytes = asCPointer<ByteVar>()
-    values.forEachIndexed { index, value ->
-        bytes[index] = value
-    }
-}
-
+@InternalWinRTApi
 actual object WinRTPlatformApi {
     init {
         if (kotlin.native.Platform.isDebugBinary) {
@@ -1663,10 +1718,6 @@ actual object WinRTPlatformApi {
         GetProcAddress(ole32Module, "CoTaskMemAlloc")?.reinterpret()
     }
 
-    private val coTaskMemFreeProc: CPointer<CFunction<(COpaquePointer?) -> Unit>>? by lazy {
-        GetProcAddress(ole32Module, "CoTaskMemFree")?.reinterpret()
-    }
-
     private val getModuleHandleExWProc: CPointer<CFunction<(UInt, COpaquePointer?, COpaquePointer?) -> Int>>? by lazy {
         GetProcAddress(kernel32Module, "GetModuleHandleExW")?.reinterpret()
     }
@@ -1704,8 +1755,16 @@ actual object WinRTPlatformApi {
     actual fun addRefRaw(unknown: RawAddress): UInt =
         invokeUnknownRefCountMethod(unknown, IUnknownVftblSlots.AddRef)
 
-    actual inline fun releaseRaw(unknown: RawAddress): UInt =
-        invokeUnknownRefCountMethod(unknown, IUnknownVftblSlots.Release)
+    actual inline fun releaseRaw(unknown: RawAddress): UInt {
+        if (unknown.value == 0L) nativeNullComObjectPointer()
+        // Ordinary cinterop transition: final Release can reenter Kotlin.
+        val count = kotlin_winrt_release_fast(unknown.value.toULong())
+        if (count < 0) {
+            if (count == -1L) nativeNullComVtable()
+            nativeNullComVtableSlot(IUnknownVftblSlots.Release)
+        }
+        return count.toUInt()
+    }
 
     actual fun dllGetActivationFactoryRaw(
         getActivationFactoryProc: RawAddress,
@@ -1860,7 +1919,7 @@ actual object WinRTPlatformApi {
         coTaskMemAllocProc?.invoke(sizeBytes.toULong()).asRawAddress()
 
     actual fun coTaskMemFreeRaw(pointer: RawAddress) {
-        coTaskMemFreeProc?.invoke(pointer.toOpaquePointer())
+        kotlin_winrt_co_task_mem_free(pointer.value.toULong())
     }
 
     internal fun createOwnedString(characters: RawAddress, length: Int): RawAddress {
@@ -2023,13 +2082,16 @@ internal inline fun invokeUnknownRefCountMethod(
     unknown: RawAddress,
     slot: Int,
 ): UInt {
-    // Ordinary CFunction calls preserve the Native/managed transition: COM may
-    // reenter Kotlin, including during the final Release.
-    // CsWinRT's IUnknownVftbl uses the same native-word lookup for AddRef/Release
-    // as other interface methods. Reuse it here without CPointerVar conversions.
-    val function = nativeVtableEntryWord(unknown.asRawComPtr(), slot)
-        .toNativeCPointer<CFunction<(COpaquePointer?) -> UInt>>()!!
-    return function.invoke(unknown.value.toNativeCPointer<COpaque>())
+    // Keep an ordinary cinterop transition because final Release can reenter Kotlin.
+    val result = kotlin_winrt_unknown_ref_count(unknown.value.toULong(), slot)
+    if (result > UInt.MAX_VALUE.toULong()) {
+        when (result shr 32) {
+            1uL -> nativeNullComObjectPointer()
+            2uL -> nativeNullComVtable()
+            else -> nativeNullComVtableSlot(slot)
+        }
+    }
+    return result.toUInt()
 }
 
 private const val runtimeAssetsDirectoryName = "windows-package-runtime-assets"
@@ -2142,3 +2204,182 @@ private fun <T : Function<Int>> RawAddress.asCFunction(): CPointer<CFunction<T>>
 
 private fun RawAddress.asModuleHandle(): CPointer<HINSTANCE__>? =
     if (value == 0L) null else value.toCPointer()
+
+// A failed QI may leave both the instance and a distinct out pointer. The
+// callback is the last action before returning and we drain the spill before
+// translating the error or performing any potentially reentrant cleanup.
+@kotlin.native.concurrent.ThreadLocal
+private var failedActivationOutput = 0L
+
+private fun spillActivationOutput(output: ULong) {
+    failedActivationOutput = output.toLong()
+}
+
+internal actual fun tryActivateDefaultInstance(
+    factory: ActivationFactoryReference,
+    interfaceId: Guid,
+    marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean,
+    target: WinRTObjectBase<*>?,
+): IInspectableReference? {
+    if (marshalingType === WinRTObjectReferenceMarshalingType.Unknown || interfaceId == IID.IInspectable) return null
+    val agile = marshalingType === WinRTObjectReferenceMarshalingType.Agile
+    val tracker = IID.IReferenceTracker
+    var status = 0L
+    var unclaimed = RawAddress.Null
+    try {
+        val result = factory.readOwnedAbiResult { active ->
+            val pair = kotlin_winrt_activate_qi_and_identity_wide(
+                active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
+                tracker.abiLowBits.toULong(), tracker.abiHighBits.toULong(),
+                if (agile && unpublished) 1 else 0, staticCFunction(::spillActivationOutput),
+            )
+            val output = RawAddress(pair.getLongAt(0))
+            status = pair.getLongAt(1)
+            if (status != 0L) {
+                if (status and 1L != 0L) {
+                    if (status and 2L != 0L) unclaimed = output
+                    throwActivationFailure(status, output)
+                }
+                if (status and 2L != 0L) unclaimed = RawAddress(status and 2L.inv())
+            }
+            output
+        }
+        if (target != null && result.value != 0L && unclaimed.value == 0L) {
+            target.initializeFusedOwner(result.value, status == 0L)
+            return null
+        }
+        val pendingTracker = unclaimed
+        unclaimed = RawAddress.Null
+        return materializeActivation(result, interfaceId, marshalingType, unpublished,
+            status == 0L && agile && unpublished, pendingTracker)
+    } finally {
+        if (unclaimed.value != 0L) releaseUnclaimedActivation(unclaimed)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun throwActivationFailure(status: Long, output: RawAddress): Nothing {
+    val hr = (status shr 32).toInt()
+    if (status and 2L == 0L) throwOwnedInterfaceResultFailure(hr, output, "IActivationFactory.ActivateInstance")
+    val distinct = if (status and 4L == 0L) RawAddress.Null else {
+        RawAddress(failedActivationOutput).also { failedActivationOutput = 0L }
+    }
+    throwOwnedInterfaceResultFailure(hr, distinct, "IUnknown.QueryInterface")
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun releaseUnclaimedActivation(pointer: RawAddress) {
+    WinRTPlatformApi.releaseRaw(pointer)
+}
+
+// The ordinary fused result has neither an independent wrapper nor a tracker.
+@RetainNativeEntry @NoNativeInline
+private fun materializeActivation(
+    result: RawAddress, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean, canonical: Boolean, tracker: RawAddress,
+): IInspectableReference {
+    var unclaimed = tracker
+    try {
+        val reference = InspectableReference(result.asRawComPtr(), interfaceId, marshalingType, unpublished,
+            canonicalIdentity = canonical)
+        if (unclaimed.value == 0L) return reference
+        return ComWrappersSupport.withProjectionFailureCleanup(reference) {
+            val owner = reference.comPtr
+            val owned = unclaimed
+            unclaimed = RawAddress.Null
+            owner.consumeActivationTracker(owned)
+            reference
+        }
+    } finally {
+        if (unclaimed.value != 0L) WinRTPlatformApi.releaseRaw(unclaimed)
+    }
+}
+
+@GCUnsafeCall("kotlin_winrt_try_box_scalar")
+private external fun tryBoxScalar(type: Long, bits: Long): Long
+
+@GCUnsafeCall("kotlin_winrt_try_box_bytes")
+private external fun tryBoxBytes(type: Long, payload: Long): Long
+
+internal actual object PlatformValueBox {
+    actual val available get() = true
+
+    actual fun prepare(ids: Long, name: Long, size: Int, property: Int, slot: Int, flags: Int): Long =
+        kw_value_box_type_create(ids, name, size, property, slot, flags, staticCFunction(::dispatchValueBox).rawValue.toLong())
+
+    actual fun release(type: Long) = kw_value_box_type_release(type)
+    actual fun scalar(type: Long, bits: Long) = tryBoxScalar(type, bits).let {
+        if (it != 0L) it else kw_value_box_create_scalar(type, bits)
+    }
+    actual fun bytes(type: Long, payload: Long) = tryBoxBytes(type, payload).let {
+        if (it != 0L) it else kw_value_box_create_bytes(type, payload)
+    }
+    actual fun table(index: Int) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_table(index)
+    actual fun payload(candidate: Long, type: Long) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_payload(candidate, type)
+    actual fun probe(type: Long, candidate: Long) = kw_value_box_probe(type, candidate)
+}
+
+internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress {
+    val result = kotlin_winrt_get_weak_reference(pointer.value.toULong())
+    val hr = result.getIntAt(2)
+    val weak = RawAddress(result.getLongAt(0))
+    if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
+    return weak
+}
+
+@PublishedApi
+@NoNativeInline
+internal actual fun winRTReleaseRawPointer(pointer: RawAddress) {
+    if (pointer.value == 0L) nativeNullComObjectPointer()
+    // Final release can reenter Kotlin. Keep the ordinary cinterop transition.
+    val count = kotlin_winrt_release_fast(pointer.value.toULong())
+    if (count < 0) throwInvalidReleaseFast(count)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun throwInvalidReleaseFast(count: Long): Nothing {
+    if (count == -1L) nativeNullComVtable()
+    nativeNullComVtableSlot(IUnknownVftblSlots.Release)
+}
+
+@PublishedApi
+@NoNativeInline
+internal fun beginProjectedReferenceNative(value: Any, type: WinRTTypeHandle): Any {
+    val reference = projectedInterfaceReference(value, type)
+    if (reference == null) return prepareManagedReference(value, type)
+    if (!reference.canFinalizeOwnedPointer) return marshalBorrowedProjectionReference(reference)
+    reference.beginCall()
+    return reference
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun prepareManagedReference(value: Any, type: WinRTTypeHandle): WinRTProjectionMarshaler {
+    return checkNotNull(prepareProjectedInterfaceCall(value, type, null))
+}
+
+// The caller saves the resource before resolving a possibly apartment-specific pointer.
+@PublishedApi
+@NoNativeInline
+internal fun projectedReferencePointerNative(resource: Any?): RawAddress =
+    if (resource is ComObjectReference) resource.pointerForActiveCall().asRawAddress()
+    else (resource as WinRTProjectionMarshaler).abi
+
+@PublishedApi
+@NoNativeInline
+internal fun endProjectedInterfaceCallNative(value: Any?, lease: ManagedProjectionCall?, resource: Any?) {
+    when {
+        lease != null -> endManagedProjectionCall(lease, value as Any)
+        resource is ComObjectReference -> resource.endCall()
+        resource is WinRTProjectionMarshaler -> releaseWinRTProjectionCallMarshaler(resource, value)
+    }
+}
+
+@PublishedApi
+@RetainNativeEntry @NoNativeInline
+internal fun borrowManagedInspectableNative(value: Any?): RawAddress = tryBorrowWinRTManagedInspectableAbi(value)
+
+// Keep JVM projection bytecode stable, including inline source maps.
+@PublishedApi
+internal fun isLiveRuntimeClassRcwCandidateNative(value: WinRTObjectBase<*>): Boolean =
+    value.isLiveFusedOrMaterialized()

@@ -17,6 +17,9 @@ kotlin {
     mingwX64()
 
     sourceSets {
+        configureEach {
+            languageSettings.optIn("io.github.composefluent.winrt.runtime.InternalWinRTApi")
+        }
         commonMain.dependencies {
             implementation(projects.winrtRuntime)
         }

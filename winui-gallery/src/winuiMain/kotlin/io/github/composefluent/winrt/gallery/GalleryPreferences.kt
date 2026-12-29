@@ -30,8 +30,10 @@ internal object GalleryPreferences {
     }
     private val values get() = checkNotNull(checkNotNull(data!!.localSettings).values)
     fun text(key: String, fallback: String = ""): String =
-        if (values.containsKey(key)) values[key] as? String ?: fallback else fallback
-    fun put(key: String, value: String) { values[key] = value }
+        if (GalleryXamlValidation.frames == null && values.containsKey(key)) values[key] as? String ?: fallback else fallback
+    fun put(key: String, value: String) {
+        if (GalleryXamlValidation.frames == null) values[key] = value
+    }
     fun flag(key: String): Boolean = text(key) == "true"
     fun putFlag(key: String, value: Boolean) = put(key, value.toString())
     fun windowSize(defaultWidth: Int, defaultHeight: Int): SizeInt32 {

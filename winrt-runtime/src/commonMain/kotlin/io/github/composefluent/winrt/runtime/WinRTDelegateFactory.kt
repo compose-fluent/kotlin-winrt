@@ -8,6 +8,7 @@ package io.github.composefluent.winrt.runtime
  * code owns the augmented interface table and each instance's lifetime. Closed
  * generic adapters can instead implement the shared compatibility callback.
  */
+@InternalWinRTApi
 class WinRTDelegateFactory private constructor(
     private val descriptor: WinRTDelegateDescriptor,
     private val abiEntryPoint: RawAddress?,
@@ -62,15 +63,7 @@ class WinRTDelegateFactory private constructor(
         // Configuration resets are test-only. Retaining the generation check
         // keeps prepared and dynamically requested definitions semantically equal.
         return if (cached != null && cached.generation === WinRTDelegateCcwTemplates.generation) cached.definition else {
-            val definition = if (abiEntryPoint == null) {
-                WinRTDelegateCcwTemplates.CachedDefinition(
-                    WinRTDelegateCcwTemplates.generation,
-                    null,
-                    WinRTDelegateCcwTemplates.compatibility(descriptor),
-                )
-            } else {
-                WinRTDelegateCcwTemplates.prepareStatic(descriptor, abiEntryPoint)
-            }
+            val definition = WinRTDelegateCcwTemplates.prepare(descriptor, abiEntryPoint)
             definition.also { prepared = it }.definition
         }
     }

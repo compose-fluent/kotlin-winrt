@@ -1,6 +1,7 @@
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.Properties
 import java.util.zip.ZipFile
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -117,6 +118,17 @@ fun Configuration.assertNoWinRTPluginArtifacts(): List<String> = artifactEvidenc
     }
 }
 
+// Gradle may use the variant name (e.g. mingwX64Cinterop-winrtStringMain) in its
+// cache even though Maven published a -cinterop-winrtString classifier.
+fun File.hasRuntimeKlibIdentity(interop: String? = null): Boolean = ZipFile(this).use { archive ->
+    val manifest = checkNotNull(archive.getEntry("default/manifest")) { "Missing KLIB manifest in $name." }
+    val properties = Properties()
+    archive.getInputStream(manifest).use { properties.load(it) }
+    val suffix = interop?.let { "-cinterop-$it" }.orEmpty()
+    properties.getProperty("unique_name") == "io.github.compose-fluent:winrt-runtime$suffix" &&
+        properties.getProperty("interop", "false").toBooleanStrict() == (interop != null)
+}
+
 fun Configuration.runtimeArtifact(extension: String): Pair<ModuleComponentIdentifier, File> {
     val candidates = incoming.artifacts.artifacts.mapNotNull { artifact ->
         val component = artifact.id.componentIdentifier as? ModuleComponentIdentifier ?: return@mapNotNull null
@@ -130,7 +142,7 @@ fun Configuration.runtimeArtifact(extension: String): Pair<ModuleComponentIdenti
         } else {
             null
         }
-    }.filterNot { (_, file) -> file.name.contains("-cinterop-") }
+    }.filter { (_, file) -> extension != "klib" || file.hasRuntimeKlibIdentity() }
     check(candidates.size == 1) {
         "Expected one published primary $extension runtime artifact in $name, found ${candidates.map { it.second.name }}."
     }
@@ -144,7 +156,7 @@ fun Configuration.runtimeCInteropArtifact(cinteropName: String): Pair<ModuleComp
             component.group == "io.github.compose-fluent" &&
             component.module.startsWith("winrt-runtime") &&
             artifact.file.extension.equals("klib", ignoreCase = true) &&
-            artifact.file.name.contains("-cinterop-$cinteropName")
+            artifact.file.hasRuntimeKlibIdentity(cinteropName)
         ) {
             component to artifact.file
         } else {
@@ -216,6 +228,38 @@ fun dumpKlibIr(executable: File, klib: File): String {
     return runProcess("cmd", "/c", executable.absolutePath, "dump-ir", klib.absolutePath)
 }
 
+// Kotlin 2.5 serializes the inlined runtime Int32 body into the consumer KLIB.
+// Only that body may call the packed Native helper. A source filename recorded
+// by the inliner is not a reference to a ComVtableInvoker declaration.
+fun verifyPublishedNativeInt32(ir: String, localMarkers: Set<String>) {
+    val runtime = "io.github.composefluent.winrt.runtime"
+    val getter = "$runtime/WinRTProjectionIntrinsic.getInt32|getInt32($runtime.ComObjectReference;kotlin.Int){}[0]"
+    val packed = "$runtime.nativeapi/kotlin_winrt_packed_result_no_args|"
+    val lines = ir.lines()
+    check("CALL '$getter'" !in ir) { "Int32 must use the published inline body." }
+    val start = lines.indices.single { lines[it].trim() == "inlinedFunctionSymbol: $getter" }
+    val owner = lines.take(start).last { it.trimStart().startsWith("FUN name:") }
+    check("FUN name:consumePublishedInlineInt32 " in owner) { "Unexpected owner of inlined Int32: $owner" }
+    val indent = lines[start].takeWhile(Char::isWhitespace)
+    val body = lines.drop(start).takeWhile { it.isBlank() || it.startsWith(indent) }
+    check(lines.count { packed in it } == 1 && body.any { "CALL '$packed" in it }) {
+        "Expected exactly one packed ABI call, inside the published Int32 accessor."
+    }
+    listOf(
+        "inlinedFunctionSymbol: $runtime/ComObjectReference.beginCallWithState|",
+        "inlinedFunctionSymbol: $runtime/winRTPackedScalarResultInt32|",
+        "inlinedFunctionSymbol: $runtime/winRTPackedScalarResultHResult|",
+        "CALL '$runtime/throwHResultFailure|",
+        "inlinedFunctionSymbol: $runtime/ComObjectReference.endCallWithState|",
+    ).forEach { required -> check(body.any { required in it }) { "Missing $required in Native inline body." } }
+    val filenames = body.filter { it.trimStart().startsWith("inlinedFunctionFileEntry: FILE_ENTRY path:") }
+        .filter { it.endsWith("/ComVtableInvoker.kt") || it.endsWith("/ComVtableInvoker.mingwX64.kt") }
+    lines.forEachIndexed { index, line ->
+        if (index in start until start + body.size && line in filenames) return@forEachIndexed
+        check(localMarkers.none(line::contains)) { "Consumer-local ABI implementation: $line" }
+    }
+}
+
 val verifyPublishedRuntimeBoundary by tasks.registering {
     group = "verification"
     description = "Inspects the isolated published runtime and plugin-free JVM/mingwX64 consumer boundary."
@@ -236,9 +280,15 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         val jvmConfiguration = configurations.getByName("jvmCompileClasspath")
         val jvmRuntimeConfiguration = configurations.getByName("jvmRuntimeClasspath")
         val nativeConfiguration = configurations.getByName("mingwX64CompileKlibraries")
-        jvmConfiguration.assertPublishedRuntimeGraph()
-        jvmRuntimeConfiguration.assertPublishedRuntimeGraph()
-        nativeConfiguration.assertPublishedRuntimeGraph()
+        for (configuration in listOf(jvmConfiguration, jvmRuntimeConfiguration, nativeConfiguration)) {
+            configuration.assertPublishedRuntimeGraph()
+            val unexpected = configuration.artifactEvidence().filter {
+                it.startsWith("androidx.collection:") || it.startsWith("androidx.annotation:")
+            }
+            check(unexpected.isEmpty()) { "Unexpected dependencies in ${configuration.name}: $unexpected" }
+        }
+        val jvmGraph = jvmRuntimeConfiguration.artifactEvidence()
+        val nativeGraph = nativeConfiguration.artifactEvidence()
 
         val compilerPluginConfigurations = configurations
             .filter { configuration ->
@@ -259,6 +309,11 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         val (nativeComponent, runtimeKlib) = nativeConfiguration.runtimeArtifact("klib")
         val (nativeStringInteropComponent, nativeStringInteropKlib) =
             nativeConfiguration.runtimeCInteropArtifact("winrtString")
+        val (nativeComInteropComponent, nativeComInteropKlib) = nativeConfiguration.runtimeCInteropArtifact("winrtCom")
+        check(nativeComponent == nativeComInteropComponent && nativeComponent == nativeStringInteropComponent)
+        val publishedNativeComInteropKlib = nativeComInteropKlib.assertMatchesPublicationRepository(
+            "Resolved Native WinRT COM cinterop KLIB",
+        )
         val publishedJar = runtimeJar.assertMatchesPublicationRepository("Resolved JVM runtime JAR")
         val publishedKlib = runtimeKlib.assertMatchesPublicationRepository("Resolved Native runtime KLIB")
         val publishedNativeStringInteropKlib = nativeStringInteropKlib.assertMatchesPublicationRepository(
@@ -396,12 +451,14 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         check(consumerKlib.isDirectory) { "Missing compiled Native consumer KLIB at ${consumerKlib.absolutePath}." }
         consumerKlib.assertMarkersAbsent(
             "compiled Native consumer KLIB",
-            ownerPlaceholderMarkers + winrtPluginMarkers + localLoweringMarkers,
+            ownerPlaceholderMarkers + winrtPluginMarkers + (localLoweringMarkers - "ComVtableInvoker"),
         )
+        consumerKlib.assertMarkersAbsent("compiled Native consumer KLIB", setOf("ComVtableInvoker")) {
+            it != "default/ir/strings.knt"
+        }
         val nativeConsumerIr = dumpKlibIr(nativeKlibTool, consumerKlib)
         listOf(
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.setString|setString(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int;kotlin.String){}[0]'",
-            "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getInt32|getInt32(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getBoolean|getBoolean(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getString|getString(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime.consumer/consumeRuntimeOwnedWrappers|consumeRuntimeOwnedWrappers(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
@@ -411,9 +468,7 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
                 "Native consumer IR does not contain the ordinary published-runtime call $expectedCall."
             }
         }
-        check(localLoweringMarkers.none(nativeConsumerIr::contains)) {
-            "The Native consumer KLIB locally contains lowered runtime implementation instead of ordinary calls."
-        }
+        verifyPublishedNativeInt32(nativeConsumerIr, localLoweringMarkers)
 
         val nativeExecutable = layout.buildDirectory.dir("bin/mingwX64/releaseExecutable").get().asFile
             .walkTopDown()
@@ -473,13 +528,16 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
                 appendLine("nativeStringInteropResolved=${nativeStringInteropKlib.absolutePath}")
                 appendLine("nativeStringInteropPublished=${publishedNativeStringInteropKlib.absolutePath}")
                 appendLine("nativeStringInteropSha256=${nativeStringInteropKlib.sha256()}")
+                appendLine("nativeComInteropPublished=${publishedNativeComInteropKlib.absolutePath}")
+                appendLine("nativeComInteropSha256=${nativeComInteropKlib.sha256()}")
                 appendLine("nativeExecutable=${nativeExecutable.absolutePath}")
                 appendLine("nativeExecutableSha256=${nativeExecutable.sha256()}")
                 appendLine("catalogCount=$catalogCount")
                 appendLine("compilerArguments=$compilerArguments")
                 appendLine("compilerPluginClasspaths=$compilerPluginClasspathEvidence")
                 appendLine("buildscriptClasspath=$buildscriptClasspathEvidence")
-                appendLine("jvmRuntimeGraph=${jvmRuntimeConfiguration.artifactEvidence()}")
+                appendLine("jvmRuntimeGraph=$jvmGraph")
+                appendLine("nativeGraph=$nativeGraph")
                 appendLine("runtimePlaceholderMarkers=$runtimePlaceholderMarkers")
                 appendLine("ownerAndConsumerPlaceholderMarkers=$ownerPlaceholderMarkers")
             },

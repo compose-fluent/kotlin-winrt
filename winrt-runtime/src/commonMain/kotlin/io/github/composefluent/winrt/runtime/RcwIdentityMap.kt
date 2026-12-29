@@ -6,6 +6,7 @@ import kotlin.concurrent.atomics.AtomicArray
 
 internal expect val supportsConditionalRcwPublication: Boolean
 internal expect val useTableOwnedDelegateResults: Boolean
+internal expect val preferOwnedDelegateInsertion: Boolean
 
 internal const val RCW_READER_INDEX_BITS = 4
 internal const val RCW_READER_SLOT_COUNT = 1 shl RCW_READER_INDEX_BITS
@@ -54,16 +55,20 @@ internal class RcwIdentityReaders {
 // keys or maintain a second queue entry for every identity publication.
 internal expect class RcwIdentityMap() {
     fun reference(key: Long): RcwIdentityReference?
-    // Reads an identity held under the table lock. An unlocked reader is useful
-    // only when later accesses to the same address can reuse it.
+    // Full lookup may reuse a weak reader. Callers that already probed it
+    // can read the table directly and still contribute to reader publication.
+    fun lookupValue(key: Long, publication: RcwIdentityReaders): Any?
     fun readValue(key: Long, publication: RcwIdentityReaders): Any?
     fun put(key: Long, value: Any): RcwIdentityReference
     // Null means candidate was published; otherwise returns the intervening live target.
     fun compareAndPublish(key: Long, expected: Any?, value: Any, publication: RcwIdentityReaders?): Any?
-    // A short-lived caller can keep a generated wrapper visible until Invoke returns.
+    // A caller can keep a generated wrapper visible through a single protected call.
     // On an ordinary read it becomes a normal weak entry. False selects regular publication.
-    fun tryPublishScoped(key: Long, value: WinRTGeneratedDelegateReference): Boolean
-    fun retireUnobserved(key: Long, value: Any): Boolean
+    fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean
+    // Only abandoned activations contribute to the Native startup collection.
+    fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean
+    fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean
+    fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean)
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean
     fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean)
     fun removeIfSame(key: Long, expected: Any): Boolean
@@ -79,5 +84,16 @@ internal expect class RcwIdentityReference {
 internal expect inline fun RcwIdentityReference.getHotValue(): Any?
 internal expect inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any?
 
-/** Transient key for a synchronous lookup or removal. Publication always owns its key. */
-internal expect fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey
+// The key is the full (COM address, closed mapping) pair. A null publish
+// result means the candidate won. Validation and COM calls stay in the caller.
+internal expect class ClosedInterfaceRcwIdentityCache() {
+    fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean
+    fun detachOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject, persist: Boolean)
+    fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject?
+    operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject)
+    fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject)
+    fun clear()
+}

@@ -30,6 +30,10 @@ kotlin {
     }
 
     sourceSets {
+        jvmTest.get().kotlin.srcDir(rootProject.file("winrt-runtime/src/jvmTestSupport/kotlin"))
+        configureEach {
+            languageSettings.optIn("io.github.composefluent.winrt.runtime.InternalWinRTApi")
+        }
         commonMain.dependencies {
             implementation(libs.kotlinx.io.core)
         }
@@ -155,6 +159,8 @@ val benchmarkKotlinJvm by tasks.registering(JavaExec::class) {
 }
 
 tasks.named<Test>("jvmTest") {
+    // Include separately compiled component and Windows SDK projections before reference stubs.
+    classpath = files(benchmarkJvmArtifact, configurations.named("jvmRuntimeClasspath")) + classpath
     dependsOn(buildReferenceBenchmarkComponent)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty(
@@ -169,6 +175,95 @@ tasks.named<KotlinNativeTest>("mingwX64Test") {
         "KOTLIN_WINRT_RUNTIME_ASSETS_ROOT",
         referenceBenchmarkComponentDirectory.get().asFile.absolutePath,
     )
+}
+
+tasks.register("verifyNativeReleasePerformanceInvariants") {
+    group = "verification"
+    description = "Checks release hot function sizes, memset calls and retired native thunks."
+    dependsOn("linkReleaseExecutableMingwX64")
+    val binary = layout.buildDirectory.file("bin/mingwX64/releaseExecutable/winrt-benchmarks.exe")
+    val llvmBin = providers.gradleProperty("kotlinWinRT.llvmBinDir")
+    inputs.file(binary)
+
+    doLast {
+        val directories = buildList {
+            llvmBin.orNull?.let { add(File(it)) }
+            System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
+                .forEach { add(File(it.trim('"'))) }
+            File(System.getProperty("user.home"), ".konan/dependencies").listFiles()
+                ?.forEach { add(it.resolve("bin")) }
+            add(File("D:/Program Files/emsdk/upstream/bin"))
+        }
+        fun tool(name: String) = directories.firstNotNullOfOrNull { dir ->
+            listOf(dir.resolve("$name.exe"), dir.resolve(name)).firstOrNull { it.isFile }
+        }
+        val nm = tool("llvm-nm")
+        val objdump = tool("llvm-objdump")
+        if (nm == null || objdump == null) {
+            logger.warn("Skipping native performance checks. Set -PkotlinWinRT.llvmBinDir to a directory containing llvm-nm and llvm-objdump.")
+            return@doLast
+        }
+
+        fun runTool(tool: File, vararg args: String): String {
+            val process = ProcessBuilder(tool.absolutePath, *args, binary.get().asFile.absolutePath)
+                .redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0) { "$tool failed: $output" }
+            return output
+        }
+
+        val listing = runTool(nm, "--numeric-sort")
+        // WinRTDirectCallBackend appends an owner hash after the complete argument list.
+        // Multi-input thunks (e.g. integer_or_address_float64) are distinct ABI signatures.
+        val retired = Regex(
+            """kotlinWinRTNative(?:HResult|WideScalarResult)Thunk_integer_or_address(?:_[0-9a-fA-F]+(?:Address)?)?\b""",
+        )
+        val unexpected = listing.lineSequence().filter(retired::containsMatchIn).toList()
+        check(unexpected.isEmpty()) { "Found retired single-word thunks: $unexpected" }
+        logger.lifecycle("No single-word HRESULT or wide scalar result thunks")
+        // COFF nm has no reliable function sizes. Include padding up to the next distinct text address.
+        val textSymbol = Regex("""^([0-9a-fA-F]+)\s+[tT]\s+(.+)$""")
+        val symbols = listing.lineSequence().mapNotNull { line ->
+            val (address, name) = textSymbol.matchEntire(line)?.destructured ?: return@mapNotNull null
+            address.toLong(16) to name
+        }.toList()
+        val runtime = "io.github.composefluent.winrt.runtime"
+        val prefix = "kfun:$runtime"
+        val limits = mapOf(
+            "#winRTNativeReadPacked32(ComObjectReference;Int)" to 512,
+            "#winRTNativeWriteI32(ComObjectReference;Int;Int)" to 512,
+            "#winRTNativeInvokeNoArgs(ComObjectReference;Int)" to 512,
+            "#winRTNativeReadOwnedString(WinRTObjectBase<*>;Int)" to 576,
+            "#winRTNativeReadOwnedTypeName(WinRTObjectBase<*>;Int)" to 640,
+            "VectorBatchIterator#hasNext()" to 512,
+            "CcwFactoryRegistry#findRegistration(Any)" to 512,
+            "WinRTEvent.findRegistration#internal" to 768,
+            "#acquireScopedNativeHStringFrame()" to 768,
+            "ComWrappersSupport#acquireOwnedCcwForMarshaling(Any;Long;Long)" to 768,
+            "WinRTInspectableComObject.invokeMethod#internal" to 896,
+            "#tryProjectInspectableValue(InspectableReference;String?;Boolean)" to 896,
+            "ComWrappersSupport.projectOwnedDynamicInspectable#internal" to 1024,
+            "ComPtr#tryAcquireScopedQueryInterfaceLease(Guid)" to 768,
+            "#beginProjectedReferenceNative(Any;WinRTTypeHandle)" to 768,
+        )
+        val targets = symbols.filter { it.second.startsWith(prefix) }
+            .groupBy { (_, name) ->
+                name.substringAfter(prefix).removePrefix(".")
+                    .substringBefore('{').replace("$runtime.", "").replace("kotlin.", "")
+            }
+        val memset = Regex("""\b(?:call|jmp)q?\b.*memset""", RegexOption.IGNORE_CASE)
+        for ((signature, limit) in limits) {
+            val matches = targets[signature].orEmpty()
+            check(matches.size == 1) { "Expected one $signature, found ${matches.size}" }
+            val (start, name) = matches.single()
+            val size = symbols.first { it.first > start }.first - start
+            check(size <= limit) { "$signature uses $size bytes (limit $limit)" }
+            val code = runTool(objdump, "-d", "--disassemble=$name")
+            check("<$name>:" in code && "${start.toString(16)}:" in code) { "Missing disassembly for $name" }
+            check(!memset.containsMatchIn(code)) { "Unexpected memset in $signature" }
+            logger.lifecycle("$signature: $size/$limit bytes, no memset")
+        }
+    }
 }
 
 val benchmarkKotlinNative by tasks.registering(Exec::class) {

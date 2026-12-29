@@ -277,6 +277,7 @@ class NamedWinAppsTest {
         Files.write(root.resolve("payload/Logo.png"), Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
         ))
+        prepareNativeCompiler(root)
         val initial = runner(root, "packageWinApp$suffix").build()
         assertEquals(TaskOutcome.SUCCESS, initial.task(":linkAppDebugExecutableDesktop")?.outcome)
         val work = root.resolve("build/kotlin-winrt")
@@ -429,6 +430,7 @@ class NamedWinAppsTest {
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
         ))
 
+        prepareNativeCompiler(root)
         val result = runner(root, "verifyWinAppPackage").build()
         listOf("First", "Second").forEach { name ->
             assertEquals(TaskOutcome.SUCCESS, result.task(":link${name}ReleaseExecutableDesktop")?.outcome)
@@ -454,9 +456,9 @@ class NamedWinAppsTest {
                 if (process.isAlive) process.destroyForcibly()
             }
         }
-        val repeated = runner(root, "verifyWinAppPackage").build()
-        assertEquals(TaskOutcome.UP_TO_DATE, repeated.task(":packageWinAppFirst")?.outcome)
-        assertEquals(TaskOutcome.UP_TO_DATE, repeated.task(":packageWinAppSecond")?.outcome)
+        val repeated = runner(root, "verifyWinAppPackage", "--info").build()
+        assertEquals(repeated.output, TaskOutcome.UP_TO_DATE, repeated.task(":packageWinAppFirst")?.outcome)
+        assertEquals(repeated.output, TaskOutcome.UP_TO_DATE, repeated.task(":packageWinAppSecond")?.outcome)
     }
 
     @Test
@@ -687,9 +689,19 @@ class NamedWinAppsTest {
         """.trimIndent())
     }
 
-    private fun runner(root: Path, vararg tasks: String): GradleRunner = GradleRunner.create()
-        .withProjectDir(root.toFile()).withPluginClasspath()
-        .withArguments(*tasks, "--offline", "--stacktrace")
+    private fun prepareNativeCompiler(root: Path) {
+        // TestKit has its own cache. Resolve the consumer compiler and plugin dependencies
+        // before packaging, since the offline flag is itself a package task input.
+        if (!java.lang.Boolean.getBoolean("winrt.test.offline")) {
+            testKit(root).withArguments("compileKotlinDesktop", "--stacktrace").build()
+        }
+    }
+
+    private fun testKit(root: Path): GradleRunner =
+        GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath()
+
+    private fun runner(root: Path, vararg tasks: String): GradleRunner =
+        testKit(root).withArguments(*tasks, "--offline", "--stacktrace")
 
     private fun writeGradleFile(path: Path, content: String) {
         Files.createDirectories(path.parent)

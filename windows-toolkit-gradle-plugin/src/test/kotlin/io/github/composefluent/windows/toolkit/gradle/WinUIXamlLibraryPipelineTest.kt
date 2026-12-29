@@ -11,6 +11,20 @@ import org.junit.Test
 
 class WinUIXamlLibraryPipelineTest {
     @Test
+    fun markup_rules_follow_the_named_jvm_target() {
+        val root = writeLibrary("winrt-xaml-rules-")
+        write(root.resolve("src/commonMain/kotlin/Theme.xaml"), """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:local="using:sample" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <local:Model x:Key="Model"/>
+            </ResourceDictionary>
+        """)
+        run(root, "libraryDesktopProcessResources", "--configuration-cache")
+        val rules = root.resolve("build/processedResources/libraryDesktop/main/META-INF/proguard/winrt-xaml-keep-xaml-library.pro")
+        assertTrue(Files.readAllLines(rules).contains("-keep class sample.Model { *; }"))
+    }
+
+    @Test
     fun generated_xaml_directories_do_not_invalidate_cleanup_configuration() {
         // CsWinRT cleanup runs as a build target; generated output discovery must not
         // become a configuration input in the corresponding Gradle cleanup task.

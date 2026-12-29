@@ -83,6 +83,60 @@ class NativeEventRegistrationLockTest {
         assertNull(weak.get())
     }
 
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun projected_and_state_locks_return_idle_storage_and_pin_it_for_waiters() {
+        val binding = object : WinRTEventBinding<Any>() {
+            override fun createEventSourceState(pointer: RawAddress, eventIndex: Int) = error("unused")
+            override fun createMarshaler(handler: Any) = error("unused")
+        }
+        for (projected in listOf(false, true)) {
+            var event = WinRTEvent.Projected(Any(), 6, binding, false)
+            fun newState() = object : EventSourceState<Any>(RawAddress(1L), 6) {
+                override fun createEventInvoke() = Any()
+            }
+            var state = newState()
+            val slot = { if (projected) event.projectedLock() else state.stateLock() }
+            val locked: (() -> Unit) -> Unit = { block ->
+                if (projected) withProjectedLock(event, block)
+                else withStateLock(state, state.getWeakReferenceForCache(), block)
+            }
+            locked { assertTrue(slot() is EventLockStorage) }
+            assertNull(slot())
+            locked {
+                val storage = slot()
+                locked { assertTrue((slot() as SharedSourceLock).storage === storage) }
+            }
+            assertTrue(slot() is SharedSourceLock)
+
+            event = WinRTEvent.Projected(Any(), 6, binding, false)
+            state = newState()
+            val worker = Worker.start()
+            val entered = AtomicInt(0)
+            try {
+                val job = worker.execute(TransferMode.SAFE, { locked to entered }) { (lock, flag) ->
+                    while (flag.load() == 0) Sleep(1u)
+                    lock { flag.store(2) }
+                }
+                locked {
+                    val storage = slot()
+                    entered.store(1)
+                    var remaining = 5000
+                    while (slot() !is SharedSourceLock && remaining-- > 0) Sleep(1u)
+                    assertTrue((slot() as SharedSourceLock).storage === storage)
+                    locked { assertEquals(1, entered.load()) }
+                }
+                job.result
+                assertEquals(2, entered.load())
+                assertTrue(slot() is SharedSourceLock)
+            } finally {
+                if (entered.load() == 0) entered.store(1)
+                worker.requestTermination().result
+                waitWorkerTermination(worker)
+            }
+        }
+    }
+
     private class State {
         val lock = EventRegistrationLock()
         val ready = AtomicInt(0)

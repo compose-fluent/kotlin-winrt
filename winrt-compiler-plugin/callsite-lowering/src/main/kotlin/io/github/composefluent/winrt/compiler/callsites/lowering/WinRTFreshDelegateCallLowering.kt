@@ -242,7 +242,8 @@ internal fun lowerFreshDelegateProjectionCalls(
                     this.arguments[0] = builder.irGet(receiverLocal)
                 }, nameHint = "projectedNativeObject", isMutable = false)
                 val slotLocal = irTemporary(builder.irInt(slot), nameHint = "projectedSlot", isMutable = false)
-                +function.inline(target = parent, arguments = listOf(native, slotLocal) + argumentLocals, moveBody = false)
+                // The synthesized function has a single consumer, including for a packed capture.
+                +function.inline(target = parent, arguments = listOf(native, slotLocal) + argumentLocals, moveBody = true)
             }
         }
     })

@@ -6,9 +6,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -17,6 +22,39 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class WinRTAsyncInteropTest {
+    @Test
+    fun borrowed_async_inputs_survive_the_callback_and_preserve_null() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        fun <T : WinRTAsyncInfoReference> verify(source: T, project: (RawAddress) -> T?, read: (T) -> Unit) {
+            assertNull(project(RawAddress.Null))
+            val pointer = source.pointer.asRawAddress()
+            var releases = 0
+            checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+            val retained = checkNotNull(project(pointer))
+            retained.use {
+                assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                source.comPtr.close()
+                assertEquals(0, releases)
+                read(it)
+            }
+            assertEquals(1, releases)
+        }
+        verify(AsyncInfo.completedAction(), WinRTAsyncProjectionInterop::fromBorrowedAction) { it.getResults() }
+        val operation = AsyncInfo.fromResult(7, signature) { value, out -> PlatformAbi.writeInt32(out, value) }
+        verify(operation, { pointer ->
+            WinRTAsyncProjectionInterop.fromBorrowedOperation<Int>(
+                pointer,
+                WinRTAsyncOperationReference.interfaceId(signature),
+                WinRTAsyncOperationReference.completedHandlerInterfaceId(signature),
+            ) { result -> result.comPtr.withCallPointer { instance ->
+                RawAbiResultSupport.int32Result { out ->
+                    ComVtableInvoker.invokeArgs(instance, WinRTAsyncOperationVftblSlots.GetResults, out)
+                }
+            } }
+        }) { assertEquals(7, it.getResults()) }
+    }
+
     // Generated C++/WinRT consume methods adopt the async pointer written by the producer.
     @Test
     fun generated_async_output_factories_consume_one_reference_and_preserve_the_result() {
@@ -122,6 +160,43 @@ class WinRTAsyncInteropTest {
             assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(witness))
         } finally {
             assertEquals(0u, WinRTPlatformApi.releaseRaw(witness))
+        }
+    }
+
+    @Test
+    fun final_async_abi_release_retires_handlers_without_explicit_close() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val action = AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32)
+        val pointer = action.pointer.asRawAddress()
+        val adapter = checkNotNull(WinRTInspectableComObject.findManagedValue(pointer))
+        var completedReleased = 0
+        var progressReleased = 0
+        try {
+            action.whenCompleted { _, _ -> }.use { handler ->
+                handler.addCleanupAction { completedReleased++ }
+            }
+            WinRTDelegateBridge.createUnitDelegate(
+                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature),
+                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32),
+            ) {}.use { handler ->
+                handler.addCleanupAction { progressReleased++ }
+                handler.createReference().use(action::setProgressHandler)
+            }
+            // The consumer releases its ABI owner without ever calling IAsyncInfo.Close.
+            WinRTPlatformApi.addRefRaw(pointer)
+            try {
+                action.comPtr.close()
+                assertEquals(0, completedReleased)
+                assertEquals(0, progressReleased)
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+            assertEquals(1, completedReleased)
+            assertEquals(1, progressReleased)
+        } finally {
+            action.comPtr.close()
+            winRTKeepAlive(adapter)
         }
     }
 
@@ -363,6 +438,55 @@ class WinRTAsyncInteropTest {
     // CsWinRT Windows.Foundation.cs AsTask checks Completed before constructing the bridge.
     // Kotlin retains a cancellable continuation so this path must still honor cancellation.
     @Test
+    fun completed_await_resolves_the_job_once_and_checks_it_on_both_sides_of_get_results() {
+        PlatformAbi.confinedScope().use { scope ->
+            val completed = WinRTAsyncStatus.Completed
+            fun checkAwait(hasJob: Boolean = true, block: suspend (Job) -> Unit): Result<Unit> {
+                val parent = Job()
+                var reads = 0
+                var checks = 0
+                val observed = object : Job by parent {
+                    override val isActive: Boolean get() {
+                        checks++
+                        return parent.isActive
+                    }
+                }
+                val observedContext = object : CoroutineContext by EmptyCoroutineContext {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <E : CoroutineContext.Element> get(key: CoroutineContext.Key<E>): E? {
+                        if (key != Job) return null
+                        reads++
+                        return if (hasJob) observed as E else null
+                    }
+                }
+                var outcome: Result<Unit>? = null
+                block.startCoroutine(parent, object : Continuation<Unit> {
+                    override val context: CoroutineContext = observedContext
+                    override fun resumeWith(result: Result<Unit>) { outcome = result }
+                })
+                parent.cancel()
+                assertEquals(1, reads)
+                assertEquals(if (hasJob) 2 else 0, checks)
+                return checkNotNull(outcome)
+            }
+            checkAwait { FakeAsyncActionReference(scope, completed).await() }.getOrThrow()
+            checkAwait { assertEquals("value", FakeAsyncOperationReference(scope, completed, "value").await()) }.getOrThrow()
+            checkAwait { FakeAsyncActionWithProgressReference(scope, completed).await() }.getOrThrow()
+            checkAwait {
+                assertEquals("progress", FakeAsyncOperationWithProgressReference(scope, completed, "progress").await())
+            }.getOrThrow()
+            checkAwait(hasJob = false) { FakeAsyncActionReference(scope, completed).await() }.getOrThrow()
+            val failure = checkAwait { job ->
+                val operation = FakeAsyncOperationReference(scope, completed, "unused",
+                    resultsFailure = IllegalStateException("GetResults failed"))
+                operation.onResults = { job.cancel() }
+                operation.await()
+            }
+            assertFailsWith<CancellationException> { failure.getOrThrow() }
+        }
+    }
+
+    @Test
     fun already_completed_await_preserves_cancellation_during_get_results() {
         PlatformAbi.confinedScope().use { scope ->
             runBlocking {
@@ -456,26 +580,31 @@ class WinRTAsyncInteropTest {
         }
     }
 
+    private fun assertGetResultsFailure(
+        failure: WinRTIllegalStateException,
+        complete: (WinRTAsyncStatus) -> Unit,
+        awaitResult: suspend () -> Unit,
+    ) = runBlocking {
+        // A cancelled child can still join normally. Observe its actual failure in the parent.
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { awaitResult() }.exceptionOrNull()
+        }
+        complete(WinRTAsyncStatus.Completed)
+        assertEquals(failure, pending.await())
+    }
+
+    private fun assertWinRTCancellation(kind: String, awaitResult: suspend () -> Unit) = runBlocking {
+        val error = assertFailsWith<CancellationException> { awaitResult() }
+        assertEquals("WinRT async $kind was canceled.", error.message)
+    }
+
     @Test
     fun async_action_await_faults_and_closes_completed_handler_when_get_results_fails() {
         PlatformAbi.confinedScope().use { scope ->
             val failure = WinRTIllegalStateException("get results failed", KnownHResults.E_FAIL)
             val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, resultsFailure = failure)
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        action.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                action.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, action::complete) { action.await() }
             assertTrue(action.resultsCalled)
             assertTrue(action.completedHandlerClosed())
         }
@@ -484,22 +613,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_action_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val action = FakeAsyncActionReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    action.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async action was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async action.")
-            }
+            val action = FakeAsyncActionReference(
+                scope, WinRTAsyncStatus.Error, errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("action") { action.await() }
         }
     }
 
@@ -677,18 +794,7 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_info_factory_exposes_reference_ccw_suffix_interfaces() {
         AsyncInfo.completedAction().use { action ->
-            listOf(
-                IID.IStringable,
-                IID.IWeakReferenceSource,
-                IID.IMarshal,
-                IID.IAgileObject,
-                IID.IInspectable,
-                IID.IReferenceTrackerTarget,
-            ).forEach { iid ->
-                action.queryInterface(iid).getOrThrow().use { queried ->
-                    assertTrue(queried.sameIdentity(action))
-                }
-            }
+            action.assertReferenceCcwInterfaces()
         }
     }
 
@@ -815,73 +921,163 @@ class WinRTAsyncInteropTest {
     }
 
     @Test
-    fun async_info_factory_exposes_progress_action_and_reports_progress() {
-        runBlocking {
-            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var capturedProgress: Int? = null
-            val progressSignature = WinRTTypeSignature.int32()
-            val progressHandler = WinRTDelegateBridge.createUnitDelegate(
-                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32),
-            ) { args ->
-                capturedProgress = args[1] as Int
-            }
+    fun async_info_factory_exposes_progress_action_and_reports_progress() =
+        checkActionProgress<UInt>(WinRTTypeSignature.uint32(), WinRTDelegateValueKind.UINT32, 0xf0000007u)
 
-            progressHandler.use { handler ->
-                AsyncInfo.runActionWithProgress<Int>(
-                    scope = this,
-                    progressSignature = progressSignature,
-                    progressValueKind = WinRTDelegateValueKind.INT32,
-                ) { _, progress ->
-                    gate.await()
-                    progress.report(7)
-                }.use { action ->
-                    action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
-                        assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
+    @Test
+    fun retiring_progress_handler_can_close_the_action_while_its_replacement_is_installed() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32)
+        var retired = 0
+        var released = 0
+        AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32).use { action ->
+            // Keep the adapter alive even after Close. Collection must not be
+            // needed to release the new delegate's only remaining COM owner.
+            action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use {
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {}.use { old ->
+                    old.addCleanupAction {
+                        retired++
+                        action.close()
                     }
-                    handler.createReference().use(action::setProgressHandler)
+                    old.createReference().use(action::setProgressHandler)
+                }
+                assertEquals(0, retired)
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {}.use { next ->
+                    next.addCleanupAction { released++ }
+                    next.createReference().use(action::setProgressHandler)
+                }
+                assertEquals(1, retired)
+                assertTrue(action.isDisposed)
+                assertEquals(1, released)
+            }
+        }
+    }
+
+    @Test
+    fun async_info_progress_replaces_the_handler_during_a_callback() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val signature = WinRTTypeSignature.int32()
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32)
+        val reports = mutableListOf<Int>()
+        lateinit var current: WinRTAsyncActionWithProgressReference<Int>
+        lateinit var reporter: WinRTAsyncProgressReporter<Int>
+        WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) { args ->
+            reports += -(args[1] as Int)
+        }.use { second ->
+            WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) { args ->
+                val value = args[1] as Int
+                reports += value
+                if (value == 2) {
+                    second.createReference().use(current::setProgressHandler)
+                    reporter.report(3)
+                }
+            }.use { first ->
+                AsyncInfo.runActionWithProgress<Int>(this, signature, WinRTDelegateValueKind.INT32) { _, progress ->
+                    reporter = progress
+                    gate.await()
+                    progress.report(1)
+                    progress.report(2)
+                    progress.report(4)
+                }.use { action ->
+                    current = action
+                    first.createReference().use(action::setProgressHandler)
                     gate.complete(Unit)
                     action.await()
-                    assertEquals(7, capturedProgress)
-                    assertEquals(WinRTAsyncStatus.Completed, action.status())
+                    reporter.report(5)
+                    assertEquals(listOf(1, 2, -3, -4), reports)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun progress_argument_projection_can_replace_the_selected_handler() = runBlocking {
+        if (!PlatformRuntime.isWindows) return@runBlocking
+        val signature = WinRTTypeSignature.ObjectType
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)
+        val ready = CompletableDeferred<WinRTAsyncProgressReporter<Any?>>()
+        val gate = CompletableDeferred<Unit>()
+        val calls = mutableListOf<String>()
+        AsyncInfo.runActionWithProgress<Any?>(this, signature, WinRTDelegateValueKind.OBJECT) { _, reporter ->
+            ready.complete(reporter)
+            gate.await()
+        }.use { action ->
+            try {
+                val reporter = ready.await()
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {
+                    calls += "first"
+                }.use { first ->
+                    first.addCleanupAction { calls += "retired" }
+                    first.createReference().use(action::setProgressHandler)
+                }
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {
+                    calls += "second"
+                }.use { second ->
+                    val argument = object : IWinRTObject {
+                        override val nativeObject: ComObjectReference
+                            get() {
+                                second.createReference().use(action::setProgressHandler)
+                                return action
+                            }
+                    }
+                    reporter.report(argument)
+                    assertEquals(listOf("first", "retired"), calls)
+                    reporter.report(null)
+                    assertEquals(listOf("first", "retired", "second"), calls)
+                }
+            } finally {
+                gate.complete(Unit)
+                action.await()
             }
         }
     }
 
     // CsWinRT TaskToAsyncActionWithProgressAdapter.OnProgress invokes the ordinary typed delegate.
     @Test
-    fun async_info_progress_uses_delegate_guid_abi() {
-        runBlocking {
-            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var capturedProgress: Guid? = null
-            val expected = Guid("12345678-1234-5678-9abc-123456789abc")
-            val progressSignature = WinRTTypeSignature.guidValue()
-            val progressHandler = WinRTDelegateBridge.createUnitDelegate(
-                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.GUID),
-            ) { args ->
-                capturedProgress = args[1] as Guid
-            }
+    fun async_info_progress_uses_delegate_guid_abi() =
+        checkActionProgress<Guid>(
+            WinRTTypeSignature.guidValue(), WinRTDelegateValueKind.GUID,
+            expected = Guid("12345678-1234-5678-9abc-123456789abc"),
+            nested = Guid("fedcba98-7654-3210-81fe-dcba98765432"),
+        )
 
-            progressHandler.use { handler ->
-                AsyncInfo.runActionWithProgress<Guid>(
-                    scope = this,
-                    progressSignature = progressSignature,
-                    progressValueKind = WinRTDelegateValueKind.GUID,
-                ) { _, progress ->
-                    gate.await()
-                    progress.report(expected)
-                }.use { action ->
-                    action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
-                        assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
-                    }
-                    handler.createReference().use(action::setProgressHandler)
-                    gate.complete(Unit)
-                    action.await()
-                    assertEquals(expected, capturedProgress)
-                    assertEquals(WinRTAsyncStatus.Completed, action.status())
+    private inline fun <reified T : Any> checkActionProgress(
+        signature: WinRTTypeSignature,
+        kind: WinRTDelegateValueKind,
+        expected: T,
+        nested: T? = null,
+    ) = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        lateinit var reporter: WinRTAsyncProgressReporter<T>
+        val captured = mutableListOf<T>()
+        WinRTDelegateBridge.createUnitDelegate(
+            iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature),
+            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, kind),
+        ) { args ->
+            captured += args[1] as T
+            if (nested != null && captured.size == 1) {
+                reporter.report(nested)
+                captured += args[1] as T
+            }
+        }.use { handler ->
+            AsyncInfo.runActionWithProgress<T>(this, signature, kind) { _, progress ->
+                gate.await()
+                reporter = progress
+                progress.report(expected)
+            }.use { action ->
+                action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
+                    assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
                 }
+                handler.createReference().use(action::setProgressHandler)
+                gate.complete(Unit)
+                action.await()
+                val sequence = if (nested == null) listOf(expected) else listOf(expected, nested, expected)
+                assertEquals(sequence, captured)
+                assertEquals(WinRTAsyncStatus.Completed, action.status())
             }
         }
     }
@@ -922,20 +1118,7 @@ class WinRTAsyncInteropTest {
             val failure = WinRTIllegalStateException("get results failed", KnownHResults.E_FAIL)
             val action = FakeAsyncActionWithProgressReference(scope, WinRTAsyncStatus.Started, resultsFailure = failure)
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        action.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                action.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, action::complete) { action.await() }
             assertTrue(action.resultsCalled)
             assertTrue(action.completedHandlerClosed())
         }
@@ -944,22 +1127,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_action_with_progress_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val action = FakeAsyncActionWithProgressReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    action.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async action was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async action.")
-            }
+            val action = FakeAsyncActionWithProgressReference(
+                scope, WinRTAsyncStatus.Error, errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("action") { action.await() }
         }
     }
 
@@ -974,20 +1145,7 @@ class WinRTAsyncInteropTest {
                 resultsFailure = failure,
             )
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        operation.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                operation.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, operation::complete) { operation.await() }
             assertTrue(operation.resultsCalled)
             assertTrue(operation.completedHandlerClosed())
         }
@@ -996,23 +1154,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_operation_with_progress_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val operation = FakeAsyncOperationWithProgressReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    result = "unused",
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    operation.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async operation was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async operation.")
-            }
+            val operation = FakeAsyncOperationWithProgressReference(
+                scope, WinRTAsyncStatus.Error, "unused", errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("operation") { operation.await() }
         }
     }
 
@@ -1055,23 +1200,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_operation_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val operation = FakeAsyncOperationReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    result = "unused",
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    operation.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async operation was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async operation.")
-            }
+            val operation = FakeAsyncOperationReference(
+                scope, WinRTAsyncStatus.Error, "unused", errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("operation") { operation.await() }
         }
     }
 
@@ -1086,22 +1218,70 @@ class WinRTAsyncInteropTest {
                 resultsFailure = failure,
             )
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        operation.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                operation.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, operation::complete) { operation.await() }
             assertTrue(operation.resultsCalled)
             assertTrue(operation.completedHandlerClosed())
+        }
+    }
+
+    @Test
+    fun retained_completed_delegate_releases_the_finished_await() {
+        if (!PlatformRuntime.isWindows) return
+        for (cancel in listOf(false, true)) {
+            val (handler, action, context) = retainedCompletion(cancel)
+            handler.use {
+                repeat(4) { PlatformFinalization.collectForReferenceTracking() }
+                assertNull(action.get())
+                assertNull(context.get())
+                winRTKeepAlive(it)
+            }
+        }
+    }
+
+    private fun retainedCompletion(cancel: Boolean) = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val context = kotlinx.coroutines.CoroutineName("await")
+        AsyncInfo.runAction(this) { gate.await() }.use { action ->
+            val waiter = launch(context, start = CoroutineStart.UNDISPATCHED) { action.await() }
+            // Model a native client that owns the handler independently of the await registration.
+            val handler = checkNotNull(action.getCompletedHandler())
+            if (cancel) waiter.cancel() else gate.complete(Unit)
+            waiter.join()
+            Triple(handler, ManagedWeakTarget.of(action), ManagedWeakTarget.of(context))
+        }
+    }
+
+    @Test
+    fun await_retires_the_handler_after_a_failed_setter_or_status_poll() {
+        PlatformAbi.confinedScope().use { scope ->
+            val failure = WinRTIllegalStateException("setup failed", KnownHResults.E_FAIL)
+            val setter = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, registrationFailure = failure)
+            val poll = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+            poll.afterRegistration = { it.onStatus = { throw failure } }
+            runBlocking {
+                for (action in listOf(setter, poll)) {
+                    assertEquals(failure, assertFailsWith<WinRTIllegalStateException> { action.await() })
+                    assertTrue(action.completedHandlerClosed())
+                    assertFalse(action.resultsCalled)
+                    assertFalse(action.cancelCalled)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun reentrant_completion_wins_over_a_later_registration_poll_failure() {
+        PlatformAbi.confinedScope().use { scope ->
+            val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+            action.afterRegistration = { receiver ->
+                receiver.onStatus = {
+                    receiver.complete(WinRTAsyncStatus.Completed)
+                    error("poll failed after completion")
+                }
+            }
+            runBlocking { action.await() }
+            assertTrue(action.resultsCalled)
+            assertTrue(action.completedHandlerClosed())
         }
     }
 
@@ -1170,9 +1350,13 @@ class WinRTAsyncInteropTest {
         var resultsCalled = false
         var cancelCalled = false
         var afterRegistration: (FakeAsyncActionReference) -> Unit = {}
+        var onStatus: () -> Unit = {}
         private var completedHandle: WinRTDelegateHandle? = null
 
-        override fun status(): WinRTAsyncStatus = statusState
+        override fun status(): WinRTAsyncStatus {
+            onStatus()
+            return statusState
+        }
 
         override fun errorCode(): HResult = errorCode
 

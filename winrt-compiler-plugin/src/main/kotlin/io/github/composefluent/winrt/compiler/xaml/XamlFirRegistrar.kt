@@ -23,7 +23,6 @@ internal val xamlComponentId = ClassId.topLevel(FqName("io.github.composefluent.
 internal val xamlStateName = Name.identifier("_kotlinXamlState")
 internal val xamlConnectionStateId = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinUIXamlConnectionState"))
 internal val xamlConnectionStateName = Name.identifier("_kotlinXamlConnections")
-internal val xamlConstructionStateName = Name.identifier("_kotlinXamlConstructionState")
 internal val xamlConstructionName = Name.identifier("_kotlinXamlCompleteConstruction")
 internal val xamlLoadName = Name.identifier("_kotlinXamlLoad")
 internal val xamlDesignConnectionsName = Name.identifier("_kotlinXamlDesignConnections")
@@ -89,7 +88,7 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
             page.properties.map { Name.identifier(it.name) } +
             page.properties.filterNot { it.isReadOnly }.map { it.eventStorageName() } +
             page.properties.flatMap { it.eventFunctions() } +
-            setOf(xamlStateName, xamlConnectionStateName, xamlConstructionStateName, xamlConstructionName, xamlLoadName, xamlInitializeName, xamlDesignConnectionsName, xamlDesignConnectName, xamlConnectName, xamlBindingName) +
+            setOf(xamlStateName, xamlConnectionStateName, xamlConstructionName, xamlLoadName, xamlInitializeName, xamlDesignConnectionsName, xamlDesignConnectName, xamlConnectName, xamlBindingName) +
             if (page.hasCompiledBindings()) setOf(xamlBindingStateName, xamlUpdateBindingsName, xamlBindingsChangedName,
                 xamlBindingsLoadingName, xamlBindingsUnloadedName, xamlRefreshBindingsName, xamlDesignBindingsName, xamlStopDesignBindingsName, xamlPageBindingConnectName) + page.bindBackNames() +
                 (if (page.hasTemplateScopes()) xamlScopeNames else emptySet()) else emptySet()
@@ -113,7 +112,7 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
             }.symbol)
         }
         val element = page.connections.singleOrNull { it.storageName() == name.asString() }
-        val state = name == xamlStateName || name == xamlConstructionStateName
+        val state = name == xamlStateName
         val type = if (state) xamlStateId else if (name == xamlBindingStateName) xamlBindingStateId
             else if (name == xamlConnectionStateName) xamlConnectionStateId
             else element?.typeName?.let(::xamlProjectionClassId) ?: return emptyList()

@@ -10,6 +10,7 @@ import io.github.composefluent.winrt.runtime.XamlFramework
 object WinUIXamlNamespaces {
     const val PRESENTATION = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     const val XAML = "http://schemas.microsoft.com/winfx/2006/xaml"
+    private val simpleType = Regex("""\w+""")
     private val presentationSuffixes = listOf("", ".Automation", ".Automation.Peers", ".Automation.Provider",
         ".Controls", ".Controls.Primitives", ".Data", ".Documents", ".Input", ".Interop", ".Markup", ".Media",
         ".Media.Animation", ".Media.Imaging", ".Media.Media3D", ".Navigation", ".Resources", ".Shapes", ".Threading")
@@ -45,7 +46,18 @@ object WinUIXamlNamespaces {
                             }
                     }
                     for (i in 0 until xml.attributeCount) {
-                        include(xml.getAttributeNamespace(i), xml.getAttributeLocalName(i))
+                        val local = xml.getAttributeLocalName(i)
+                        // XML default namespaces do not apply to unqualified attributes.
+                        val namespace = xml.getAttributeNamespace(i)
+                        if (namespace != null || '.' in local) include(namespace ?: xml.getNamespaceURI(""), local)
+                        val value = xml.getAttributeValue(i).trim()
+                        when (local) {
+                            "TargetType", "DataType", "TypeName", "Type" ->
+                                if (value.matches(simpleType)) include(xml.getNamespaceURI(""), value)
+                            "Property" -> if ('.' in value && value.substringBefore('.').matches(simpleType)) {
+                                include(xml.getNamespaceURI(""), value)
+                            }
+                        }
                         Regex("""\b([\w]+):([\w]+)""").findAll(xml.getAttributeValue(i)).forEach { match ->
                             include(xml.getNamespaceURI(match.groupValues[1]), match.groupValues[2])
                         }

@@ -11,6 +11,8 @@ import kotlin.test.Test
 import kotlin.test.assertSame
 
 class StaticInterfacePublicationTest {
+    // Inspect the projection module's internal cache without exposing it as public API.
+    @Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
     @Test
     fun concurrent_static_calls_observe_the_same_published_owner() {
         RuntimeScope.initializeMultithreaded().use {
@@ -22,9 +24,9 @@ class StaticInterfacePublicationTest {
                         signal.complete(Unit)
                         start.await()
                         RuntimeScope.initializeMultithreaded().use {
-                            val owner = PowerManager.StaticInterfaces.iPowerManagerStatics()
+                            val owner = PowerManager.Metadata.iPowerManagerStatics()
                             PowerManager.remainingChargePercent
-                            assertSame(owner, PowerManager.StaticInterfaces.iPowerManagerStatics())
+                            assertSame(owner, PowerManager.Metadata.iPowerManagerStatics())
                             owner
                         }
                     }

@@ -3,14 +3,17 @@ package io.github.composefluent.winrt.runtime
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import microsoft.ui.xaml.IXamlServiceProvider
 import microsoft.ui.xaml.data.DataErrorsChangedEventArgs
+import microsoft.ui.xaml.data.DataErrorsChangedEventHandler
 import microsoft.ui.xaml.data.ICustomProperty
 import microsoft.ui.xaml.data.ICustomPropertyProvider
+import microsoft.ui.xaml.data.INotifyDataErrorInfo
 import microsoft.ui.xaml.data.INotifyPropertyChanged
 import microsoft.ui.xaml.data.PropertyChangedEventArgs
 import microsoft.ui.xaml.data.PropertyChangedEventHandler
@@ -18,6 +21,7 @@ import microsoft.ui.xaml.input.CanExecuteChangedEventHandler
 import microsoft.ui.xaml.input.ICommand
 import microsoft.ui.xaml.interop.NotifyCollectionChangedAction
 import microsoft.ui.xaml.interop.NotifyCollectionChangedEventArgs
+import windows.foundation.EventRegistrationToken
 import windows.foundation.IStringable
 
 class XamlSystemProjectionRuntimeTest {
@@ -89,6 +93,59 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun native_publishers_can_query_the_declared_event_handler_interface_and_remove_its_token() {
+        fun exercise(owner: Guid, type: KClass<*>, signature: WinRTTypeSignature, subscribe: (Any) -> Unit) {
+            val expected = ParameterizedInterfaceId.createFromParameterizedInterface(
+                Guid("9DE1C535-6AE1-11E0-84E1-18A905BCC53F"), signature,
+            )
+            var retained = RawAddress.Null
+            var removed: Long? = null
+            val methods = buildList {
+                if (owner == IID.INotifyDataErrorInfo) add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { KnownHResults.E_FAIL.value })
+                add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+                    val queried = WinRTPlatformApi.queryInterfaceRaw(args[0] as RawAddress, expected)
+                    if (queried.isSuccess) retained = queried.pointer
+                    EventRegistrationToken.copyTo(EventRegistrationToken(42L), args[1] as RawAddress)
+                    KnownHResults.S_OK.value
+                })
+                add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { args ->
+                    removed = args[0] as Long
+                    KnownHResults.S_OK.value
+                })
+            }
+            val definition = WinRTInspectableInterfaceDefinition(owner, methods)
+            WinRTInspectableComObject(listOf(definition), defaultInterfaceId = owner).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val projection = ComWrappersSupport.createRcwForComObject(
+                        source.pointer.asRawAddress(), WinRTTypeHandle(TypeNameSupport.getNameForType(type), owner), tryUseCache = false,
+                    )
+                    try {
+                        (projection as IWinRTObject).nativeObject.use { subscribe(projection) }
+                        assertFalse(PlatformAbi.isNull(retained), "$type requires $expected")
+                        assertEquals(42L, removed)
+                    } finally {
+                        disposeComAbi(retained)
+                    }
+                }
+            }
+        }
+        exercise(IID.ICommand, ICommand::class, WinRTTypeSignature.object_()) { command ->
+            val handler: CanExecuteChangedEventHandler = { _, _ -> }
+            (command as ICommand).addCanExecuteChanged(handler)
+            command.removeCanExecuteChanged(handler)
+        }
+        if (!XamlProjectionConfiguration.supportsWinUIOnlyTypes) return
+        val errors = WinRTTypeSignature.runtimeClass(
+            "Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs", WinRTTypeSignature.guid(Guid("D026DD64-5F26-5F15-A86A-0DEC8A431796")),
+        )
+        exercise(IID.INotifyDataErrorInfo, INotifyDataErrorInfo::class, errors) { info ->
+            val handler: DataErrorsChangedEventHandler = { _, _ -> }
+            (info as INotifyDataErrorInfo).addErrorsChanged(handler)
+            info.removeErrorsChanged(handler)
+        }
+    }
+
+    @Test
     fun command_projection_round_trips_methods_and_event_handlers() {
         val command = TestCommand()
 
@@ -115,6 +172,109 @@ class XamlSystemProjectionRuntimeTest {
             projected.removeCanExecuteChanged(handler)
             command.raise(sender = "sender2", args = "args2")
             assertEquals(listOf<Pair<Any?, Any?>>("sender" to "args"), received)
+        }
+    }
+
+    @Test
+    fun failed_ccw_event_accessors_return_their_com_lease_and_preserve_the_primary_error() {
+        var rejected = true
+        var removes = 0
+        val notifier = object : INotifyPropertyChanged {
+            override fun addPropertyChanged(handler: PropertyChangedEventHandler) {
+                if (rejected) throw WinRTIllegalStateException("add", KnownHResults.E_FAIL)
+            }
+
+            override fun removePropertyChanged(handler: PropertyChangedEventHandler) {
+                removes++
+                throw WinRTIllegalStateException("remove", KnownHResults.E_INVALIDARG)
+            }
+        }
+        ComWrappersSupport.createCCWForObject(notifier, IID.MUX_INotifyPropertyChanged).use { publisher ->
+            WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+                listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { }.use { delegate ->
+                delegate.createReference().use { caller ->
+                    val pointer = caller.pointer.asRawAddress()
+                    fun count() = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    val before = count()
+                    assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> {
+                        StandardDelegates.addEventHandler(publisher, 6, pointer)
+                    }.hResult)
+                    assertEquals(before, count())
+                    rejected = false
+                    val token = StandardDelegates.addEventHandler(publisher, 6, pointer)
+                    assertEquals(before + 1u, count())
+                    assertEquals(0, removes)
+                    assertEquals(KnownHResults.E_INVALIDARG, assertFailsWith<WinRTRuntimeException> {
+                        StandardDelegates.removeEventHandler(publisher, 7, token)
+                    }.hResult)
+                    StandardDelegates.removeEventHandler(publisher, 7, token)
+                    assertEquals(1, removes)
+                    assertEquals(before, count())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun publisher_can_remove_a_subscription_after_the_last_com_reference_was_released() {
+        val notifier = TestPropertyChangedNotifier()
+        val id = IID.MUX_INotifyPropertyChanged
+        var calls = 0
+        WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+            listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { calls++ }.use { callback ->
+            callback.createReference().use { caller ->
+                val pointer = caller.pointer.asRawAddress()
+                val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                for (view in listOf(id, IID.WUX_INotifyPropertyChanged)) {
+                    val publisher = ComWrappersSupport.createCCWForObject(notifier, id)
+                    val address = publisher.pointer.asRawAddress()
+                    val token = publisher.use { StandardDelegates.addEventHandler(it, 6, pointer) }
+                    assertNull(WinRTInspectableComObject.tryProbeReferenceCount(address))
+                    assertEquals(initial + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    notifier.raise(null, null)
+                    assertEquals(1, calls)
+                    ComWrappersSupport.createCCWForObject(notifier, view).use { next ->
+                        StandardDelegates.removeEventHandler(next, 7, token)
+                        StandardDelegates.removeEventHandler(next, 7, token)
+                    }
+                    assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    notifier.raise(null, null)
+                    assertEquals(1, calls)
+                    calls = 0
+                }
+            }
+        }
+    }
+
+    @Test
+    fun property_event_tokens_are_local_to_a_publisher_and_shared_across_its_xaml_views() {
+        val first = TestPropertyChangedNotifier()
+        val second = TestPropertyChangedNotifier()
+        val id = IID.MUX_INotifyPropertyChanged
+        var calls = 0
+        ComWrappersSupport.createCCWForObject(first, id).use { source ->
+            ComWrappersSupport.createCCWForObject(second, id).use { other ->
+                val layout = CcwFactoryRegistry.findStaticDefinitions(first).single()
+                kotlin.test.assertSame(layout, CcwFactoryRegistry.findStaticDefinitions(second).single())
+                WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+                    listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { calls++ }.use { callback ->
+                    callback.createReference().use { caller ->
+                        val pointer = caller.pointer.asRawAddress()
+                        val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        val token = StandardDelegates.addEventHandler(source, 6, pointer)
+                        StandardDelegates.removeEventHandler(other, 7, token)
+                        first.raise(null, null)
+                        second.raise(null, null)
+                        assertEquals(1, calls)
+                        source.queryInterface(IID.WUX_INotifyPropertyChanged).getOrThrow().use { alias ->
+                            StandardDelegates.removeEventHandler(alias, 7, token)
+                        }
+                        assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        first.raise(null, null)
+                        assertEquals(1, calls)
+                    }
+                }
+            }
         }
     }
 
@@ -151,6 +311,25 @@ class XamlSystemProjectionRuntimeTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun xaml_projection_borrows_arguments_and_consumes_owned_results_on_managed_hits() {
+        val notifier = TestPropertyChangedNotifier()
+        val expected = INotifyPropertyChanged::class
+        val type = WinRTTypeHandle(TypeNameSupport.getNameForType(expected), IID.MUX_INotifyPropertyChanged)
+        assertNull(WinRTSystemProjectionMarshalers.objectFromOwnedAbi(RawAddress.Null, type, expected))
+        ComWrappersSupport.createCCWForObject(notifier, type.interfaceId).use { owner ->
+            val pointer = owner.pointer.asRawAddress()
+            fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val before = count()
+            assertTrue(WinRTSystemProjectionMarshalers.objectFromAbi(pointer, type, expected) === notifier)
+            assertEquals(before, count())
+            val owned = owner.acquireOwnedPointer().asRawAddress()
+            assertEquals(before + 1u, count())
+            assertTrue(WinRTSystemProjectionMarshalers.objectFromOwnedAbi(owned, type, expected) === notifier)
+            assertEquals(before, count())
         }
     }
 
@@ -215,6 +394,34 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun shared_xaml_argument_getters_use_the_receiver_of_each_abi_call() {
+        val first = NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, newStartingIndex = 17)
+        val second = first.copy(newStartingIndex = 39)
+        fun index(owner: ComObjectReference) = owner.comPtr.withCallPointer { pointer ->
+            RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, 9, out) }
+        }
+        var released = 0
+        fun observe(reference: ComObjectReference) {
+            val binding = checkNotNull(winRTProjectionInboundBinding(reference.pointer.asRawAddress().value))
+            binding.host.addCleanupAction { released++ }
+        }
+        ComWrappersSupport.createCCWForObject(first, IID.MUX_INotifyCollectionChangedEventArgs).use { a ->
+            ComWrappersSupport.createCCWForObject(second, IID.WUX_INotifyCollectionChangedEventArgs).use { b ->
+                observe(a)
+                observe(b)
+                val layout = CcwFactoryRegistry.findStaticDefinitions(first).single()
+                kotlin.test.assertSame(layout, CcwFactoryRegistry.findStaticDefinitions(second).single())
+                assertTrue(layout.supportsWeakManagedValue)
+                assertEquals(listOf(17, 39, 17), listOf(index(a), index(b), index(a)))
+            }
+            assertEquals(1, released)
+        }
+        assertEquals(2, released)
+        winRTKeepAlive(first)
+        winRTKeepAlive(second)
+    }
+
+    @Test
     fun runtime_class_event_args_project_from_runtime_name() {
         val propertyChanged = PropertyChangedEventArgs("Name")
         val collectionChanged =
@@ -244,6 +451,95 @@ class XamlSystemProjectionRuntimeTest {
         ComWrappersSupport.createCCWForObject(dataErrors).use { reference ->
             val projected = ComWrappersSupport.createRcwForComObject(reference.acquireOwnedPointer().asRawAddress()) as DataErrorsChangedEventArgs
             assertEquals("Field", projected.propertyName)
+        }
+    }
+
+    @Test
+    fun collection_change_consumes_each_owned_vector_once_even_if_the_second_getter_fails() {
+        val vectorId = WinRTBindableInterfaceIds.IBindableVector
+        val id = XamlProjectionConfiguration.select(IID.MUX_INotifyCollectionChangedEventArgs, IID.WUX_INotifyCollectionChangedEventArgs)
+        val name = TypeNameSupport.getNameForType(NotifyCollectionChangedEventArgs::class)
+        val zero = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, 0)
+            KnownHResults.S_OK.value
+        }
+        WinRTInspectableComObject(
+            listOf(bindableVectorDefinition()), defaultInterfaceId = vectorId, managedValue = mutableListOf<Any?>(),
+        ).use { items ->
+            var countAtEntry = -1
+            fun getter(status: HResult) = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                countAtEntry = items.currentReferenceCount()
+                PlatformAbi.writePointer(args.single() as RawAddress, checkNotNull(items.tryCreateDetachedReference(vectorId)))
+                status.value
+            }
+            for (status in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+                val baseline = items.currentReferenceCount()
+                // Guard both getters so duplicate releases cannot tear down the fixture.
+                val guard = checkNotNull(items.tryCreateDetachedReference(vectorId))
+                WinRTPlatformApi.addRefRaw(guard)
+                val before = items.currentReferenceCount()
+                val methods = listOf(zero, getter(KnownHResults.S_OK), getter(status), zero, zero)
+                val definition = WinRTInspectableInterfaceDefinition(id, methods)
+                WinRTInspectableComObject(listOf(definition), defaultInterfaceId = id, runtimeClassName = name).use { args ->
+                    args.createPrimaryReference().use { source ->
+                        fun read() = ComWrappersSupport.createRcwForComObject(
+                            source.pointer.asRawAddress(), WinRTTypeHandle(name, id), tryUseCache = false,
+                        ) as NotifyCollectionChangedEventArgs
+                        if (status.isSuccess) {
+                            val value = read()
+                            assertEquals(emptyList(), value.newItems)
+                            assertEquals(emptyList(), value.oldItems)
+                        } else {
+                            assertEquals(status, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                        }
+                    }
+                }
+                val after = items.currentReferenceCount()
+                repeat(after - baseline) { WinRTPlatformApi.releaseRaw(guard) }
+                // A lost first reference and a leaked second reference could cancel in the final count.
+                assertEquals(before, countAtEntry)
+                assertEquals(before, after)
+            }
+        }
+    }
+
+    @Test
+    fun property_getters_distinguish_null_from_failure_and_reclaim_written_references() {
+        if (!XamlProjectionConfiguration.supportsWinUIOnlyTypes) return
+        val id = IID.ICustomPropertyProvider
+        WinRTInspectableComObject.inspectableBox(Any()).use { result ->
+            fun method(signature: ComMethodSignature) = WinRTInspectableMethodDefinition(signature) { args ->
+                if (NativeStringMarshaller.fromAbi(args.first() as RawAddress) == "missing") {
+                    KnownHResults.S_OK.value
+                } else {
+                    PlatformAbi.writePointer(args.last() as RawAddress, checkNotNull(result.tryCreateDetachedReference(IID.IInspectable)))
+                    KnownHResults.E_FAIL.value
+                }
+            }
+            val methods = listOf(
+                method(ComMethodSignatures.HResult_Ptr_Ptr),
+                method(ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer)),
+            )
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(id, methods)), defaultInterfaceId = id).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val type = WinRTTypeHandle(TypeNameSupport.getNameForType(ICustomPropertyProvider::class), id)
+                    val provider = ComWrappersSupport.createRcwForComObject(
+                        source.pointer.asRawAddress(), type, tryUseCache = false,
+                    ) as ICustomPropertyProvider
+                    (provider as IWinRTObject).nativeObject.use {
+                        val baseline = result.currentReferenceCount()
+                        val observed = listOf(false, true).map { indexed ->
+                            fun read(name: String) = if (indexed) provider.getIndexedProperty(name, Int::class)
+                                else provider.getCustomProperty(name)
+                            assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read("failed") }.hResult)
+                            assertNull(read("missing"))
+                            result.currentReferenceCount()
+                        }
+                        repeat(result.currentReferenceCount() - baseline) { result.releaseManagedReference() }
+                        assertEquals(listOf(baseline, baseline), observed)
+                    }
+                }
+            }
         }
     }
 

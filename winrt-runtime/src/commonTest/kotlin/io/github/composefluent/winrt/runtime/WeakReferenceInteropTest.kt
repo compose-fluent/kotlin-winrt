@@ -51,6 +51,24 @@ class WeakReferenceInteropTest {
     }
 
     @Test
+    fun last_event_removed_during_resolve_releases_the_agile_weak_reference_on_return() {
+        FakeWeakReferenceHost.create().use { host ->
+            host.agileWeakReference = true
+            withPublishedEvent(host) { owner ->
+                val state = assertNotNull(EventSourceCache.getState(owner, 41)?.get())
+                var duringResolve = -1
+                host.beforeResolve = {
+                    state.close()
+                    duringResolve = host.weakReferenceOwnedBalance
+                }
+                assertNull(EventSourceCache.getState(owner, 42))
+                assertEquals(1, duringResolve)
+                assertEquals(0, host.weakReferenceOwnedBalance)
+            }
+        }
+    }
+
+    @Test
     fun get_weak_reference_checks_output_and_clears_it_for_a_missing_target() {
         if (!PlatformRuntime.isWindows) return
         val target = ManagedWeakReferenceTarget("weak source ABI")
@@ -227,6 +245,45 @@ class WeakReferenceInteropTest {
     }
 
     @Test
+    fun embedded_weak_reference_reuse_respects_cache_retirement() {
+        FakeWeakReferenceHost.create().use { host ->
+            val target = host.createEmbeddedTarget()
+            try {
+                val first = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                assertSame(first, WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                ComWrappersSupport.clearRuntimeCache()
+                val second = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                assertTrue(first !== second)
+                assertSame(second, WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                first.nativeObject.close()
+                second.nativeObject.close()
+            } finally {
+                target.closeFusedEmbeddedIfUnpublished()
+            }
+        }
+    }
+
+    @Test
+    fun repeated_constructors_share_the_weak_rcw_but_retarget_independently() {
+        FakeWeakReferenceHost.create().use { host ->
+            val target = host.createProjectedTarget()
+            try {
+                val first = WeakReference(target)
+                val second = WeakReference(target)
+                first.setTarget(null)
+                assertNull(first.tryGetTarget())
+                assertSame(target, second.tryGetTarget())
+                assertTrue(second.matchesTarget(target))
+                assertEquals(1, host.weakReferenceOwnedBalance)
+                assertEquals(1, host.weakReferenceQueryInterfaceCalls)
+                second.setTarget(null)
+            } finally {
+                target.nativeObject.close()
+            }
+        }
+    }
+
+    @Test
     fun set_target_preserves_shared_native_weak_reference_ownership() {
         // CsWinRT WeakReference.SetTarget replaces its shared IWeakReference RCW field.
         // It must not dispose the RCW while another managed owner still holds it.
@@ -322,8 +379,10 @@ class WeakReferenceInteropTest {
         // CsWinRT IWeakReferenceSourceMethods.GetWeakReference finally DisposeAbi
         // covers a non-null ABI out even when the source returns a failed HRESULT.
         FakeWeakReferenceHost.create(getWeakReferenceResult = KnownHResults.E_FAIL).use { host ->
+            host.agileTarget = true
             val target = host.createProjectedTarget()
             try {
+                assertTrue(target.nativeObject.comPtr.canUseScopedQueryInterfaceLease)
                 val original = Any()
                 val weak = WeakReference(original)
                 val projectedFailure = assertFailsWith<WinRTRuntimeException> { weak.setTarget(target) }
@@ -333,9 +392,8 @@ class WeakReferenceInteropTest {
                 assertEquals(1, host.weakReferenceReleaseCalls)
                 assertEquals(0, host.weakReferenceQueryInterfaceCalls)
 
-                // EventSourceCache's exclusive entry shares the same ABI failure owner.
                 val exclusiveFailure = assertFailsWith<WinRTRuntimeException> {
-                    target.nativeObject.tryGetWeakReference()
+                    withPublishedEvent(host) { error("A failed getter cannot publish an event") }
                 }
                 assertEquals(KnownHResults.E_FAIL, exclusiveFailure.hResult)
                 assertEquals(0, host.weakReferenceOwnedBalance)
@@ -610,6 +668,8 @@ class WeakReferenceInteropTest {
         private val weakReferenceQueries = AtomicInt(0)
         var targetAlive = true
         var supportsInspectable = true
+        var agileWeakReference = false
+        var agileTarget = false
         var beforeResolve: (() -> Unit)? = null
         var beforeGetWeakReference: (() -> Unit)? = null
 
@@ -624,6 +684,15 @@ class WeakReferenceInteropTest {
 
         val weakReferenceOwnedBalance: Int
             get() = weakReferenceReferenceCount.load() - 1
+
+        fun createEmbeddedTarget(): WinRTObjectBase<ComObjectReference> {
+            agileTarget = true
+            agileWeakReference = true
+            addRef(listOf(targetPointer))
+            return object : WinRTObjectBase<ComObjectReference>(null, null) {
+                init { initializeFusedOwner(targetPointer.value, canonical = true) }
+            }
+        }
 
         fun createProjectedTarget(): ProjectedWeakReferenceTarget {
             addRef(listOf(targetPointer))
@@ -656,13 +725,15 @@ class WeakReferenceInteropTest {
             val resolved =
                 when {
                     PlatformAbi.samePointer(thisPointer, targetPointer) &&
-                        (interfaceId == IID.IUnknown || supportsInspectable && interfaceId == IID.IInspectable) -> targetPointer
+                        (interfaceId == IID.IUnknown || supportsInspectable && interfaceId == IID.IInspectable ||
+                            agileTarget && interfaceId == IID.IAgileObject) -> targetPointer
                     PlatformAbi.samePointer(thisPointer, targetPointer) && interfaceId == IID.IWeakReferenceSource ->
                         weakReferenceSourcePointer
                     PlatformAbi.samePointer(thisPointer, weakReferenceSourcePointer) &&
                         (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReferenceSource) -> weakReferenceSourcePointer
                     PlatformAbi.samePointer(thisPointer, weakReferencePointer) &&
-                        (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReference) -> weakReferencePointer
+                        (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReference ||
+                            agileWeakReference && interfaceId == IID.IAgileObject) -> weakReferencePointer
                     else -> PlatformAbi.nullPointer
                 }
             if (!PlatformAbi.isNull(resolved)) {

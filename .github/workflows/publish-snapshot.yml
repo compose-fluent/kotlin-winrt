@@ -77,6 +77,7 @@ jobs:
             :winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble \
             :winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble \
             :winrt-projections:assemble \
+            :winrt-projections:verifyLocalProjectionAbi \
             :winrt-samples:restoreWinAppDependencies \
             --no-configuration-cache
 

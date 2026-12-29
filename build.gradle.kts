@@ -50,11 +50,15 @@ allprojects {
     group = "io.github.compose-fluent"
     version = winrtVersion
 
+    val parallelTests = path in setOf(
+        ":winrt-metadata", ":winrt-generator", ":winrt-compiler-plugin",
+        ":winrt-compiler-plugin:callsite-contract", ":winrt-compiler-plugin:callsite-lowering",
+    )
     tasks.withType<Test>().configureEach {
-        maxParallelForks = 1
+        maxParallelForks = if (parallelTests) (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4) else 1
         minHeapSize = "64m"
-        maxHeapSize = "128m"
-        jvmArgs("-XX:+UseSerialGC")
+        maxHeapSize = if (parallelTests) "512m" else "128m"
+        jvmArgs(if (parallelTests) "-XX:+UseParallelGC" else "-XX:+UseSerialGC")
         systemProperty(
             "io.github.composefluent.winrt.enableProbe",
             providers.gradleProperty("io.github.composefluent.winrt.enableProbe").orNull ?: "false",
@@ -94,6 +98,13 @@ val validateWinRTPluginGraph by tasks.registering {
 val splitProjectionModules = listOf(
     ":winrt-projections:windows-webview2",
     ":winrt-projections:windows-ui-xaml",
+    ":winrt-projections:windows-app-sdk-interactive-experiences",
+    ":winrt-projections:windows-app-sdk-foundation",
+    ":winrt-projections:windows-app-sdk-winui",
+    ":winrt-projections:windows-app-sdk-widgets",
+    ":winrt-projections:windows-app-sdk-ai",
+    ":winrt-projections:windows-app-sdk-ml",
+    ":winrt-projections:windows-app-sdk-search",
     ":winrt-projections:windows-app-sdk",
 )
 val prebuiltProjectionModules = listOf(
@@ -195,7 +206,6 @@ fun registerPublishedProjectionConsumer(
     description = "Compiles an isolated JVM/mingwX64 consumer from the published $coordinate coordinate."
     workingDir = file(fixtureDirectory)
     val gradleExecutable = requireNotNull(gradle.gradleHomeDir).resolve("bin/gradle.bat")
-    val nugetRootInitScript = rootProject.file("gradle/nuget-root.init.gradle")
     val nugetPackagesRoot = providers.environmentVariable("NUGET_PACKAGES")
         .orElse(rootProject.layout.projectDirectory.dir(".gradle/nuget-packages").asFile.absolutePath)
     val buildJavaHome = providers.systemProperty("java.home")
@@ -208,8 +218,6 @@ fun registerPublishedProjectionConsumer(
         "--no-daemon",
         "--max-workers=1",
         "--console=plain",
-        "-I",
-        nugetRootInitScript.absolutePath,
         "-Pkotlin.compiler.execution.strategy=in-process",
         "-PkotlinWinRT.test.repository=${projectReviewRemediationRepository.get().asFile.absolutePath}",
         "-PkotlinWinRT.test.coordinate=${coordinate.get()}",
@@ -277,7 +285,6 @@ val validateIncompatibleXamlProjectionFamilies by tasks.registering(ValidateExpe
     description = "Verifies that legacy Windows.UI.Xaml and Windows App SDK projections cannot share a consumer."
     workingDirectory.set(layout.projectDirectory.dir("winrt-projections/windows-xaml-family-conflict-fixture"))
     val gradleExecutable = requireNotNull(gradle.gradleHomeDir).resolve("bin/gradle.bat")
-    val nugetRootInitScript = rootProject.file("gradle/nuget-root.init.gradle")
     val nugetPackagesRoot = providers.environmentVariable("NUGET_PACKAGES")
         .orElse(rootProject.layout.projectDirectory.dir(".gradle/nuget-packages").asFile.absolutePath)
     commandLine.set(listOf(
@@ -288,8 +295,6 @@ val validateIncompatibleXamlProjectionFamilies by tasks.registering(ValidateExpe
         "--no-daemon",
         "--max-workers=1",
         "--console=plain",
-        "-I",
-        nugetRootInitScript.absolutePath,
         "-Pkotlin.compiler.execution.strategy=in-process",
         "-PkotlinWinRT.test.repository=${projectReviewRemediationRepository.get().asFile.absolutePath}",
         "-PkotlinWinRT.test.windowsSdkCoordinate=io.github.compose-fluent:winrt-projections-windows-sdk:${windowsSdkProjectionVersion.get()}",
@@ -390,7 +395,6 @@ val validateWinRTNoWinUISampleMode by tasks.registering(Exec::class) {
     description = "Configures and compiles the real JVM/mingw sample with WinUI explicitly disabled."
     workingDir = rootDir
     val gradleExecutable = requireNotNull(gradle.gradleHomeDir).resolve("bin/gradle.bat")
-    val nugetRootInitScript = rootProject.file("gradle/nuget-root.init.gradle")
     val nugetPackagesRoot = providers.environmentVariable("NUGET_PACKAGES")
         .orElse(rootProject.layout.projectDirectory.dir(".gradle/nuget-packages").asFile.absolutePath)
     val nestedGradleJvmArgs = listOf(
@@ -411,8 +415,6 @@ val validateWinRTNoWinUISampleMode by tasks.registering(Exec::class) {
         "--max-workers=1",
         "--console=plain",
         "-Dorg.gradle.jvmargs=$nestedGradleJvmArgs",
-        "-I",
-        nugetRootInitScript.absolutePath,
         "-Pkotlin.compiler.execution.strategy=in-process",
         "-PkotlinWinRT.samples.enableWinUI=false",
     )

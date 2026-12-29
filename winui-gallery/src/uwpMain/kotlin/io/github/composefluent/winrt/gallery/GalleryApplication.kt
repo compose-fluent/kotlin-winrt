@@ -69,6 +69,7 @@ class GalleryApplication : Application() {
     }
 
     private fun showShell(route: String) {
+        val launchRoute = GalleryXamlValidation.routeArgument(if (route == "--validate-controls") "Home" else route)
         val window = checkNotNull(Window.current)
         val shell = currentShell ?: MainWindow().also {
             currentShell = it
@@ -89,7 +90,7 @@ class GalleryApplication : Application() {
             }
         }
         window.activate()
-        GalleryNavigationHost.navigate(GalleryXamlValidation.routeArgument(if (route == "--validate-controls") "Home" else route))
+        GalleryNavigationHost.navigate(launchRoute)
         galleryLog("Activated; ${GalleryCatalog.pages.size} shared sample pages")
     }
 

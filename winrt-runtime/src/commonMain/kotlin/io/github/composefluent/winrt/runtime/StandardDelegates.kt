@@ -22,17 +22,27 @@ internal object StandardDelegates {
         objectReference: ComObjectReference,
         addHandlerSlot: Int,
         handler: RawAddress,
-    ): EventRegistrationToken = try {
+    ): EventRegistrationToken =
+        EventRegistrationToken.fromAbiValue(addEventHandlerAbi(objectReference, addHandlerSlot, handler))
+
+    fun addEventHandlerAbi(
+        objectReference: Any,
+        addHandlerSlot: Int,
+        handler: RawAddress,
+    ): Long = try {
         acquireNativeScalarScratchFrame().use { tokenOut ->
-            HResult(
-                objectReference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                    instance = leasedPointer,
-                    slot = addHandlerSlot,
-                    arg0 = handler,
-                    arg1 = tokenOut.pointer,
-                ) },
-            ).requireSuccess("WinRT event add handler")
-            EventRegistrationToken.fromAbiValue(tokenOut.readInt64())
+            // A reentrant close may publish its own error info on the final Release.
+            EventPublisher(objectReference).withPointer { leasedPointer ->
+                HResult(
+                    ComVtableInvoker.invokeArgs(
+                        instance = leasedPointer,
+                        slot = addHandlerSlot,
+                        arg0 = handler,
+                        arg1 = tokenOut.pointer,
+                    ),
+                ).requireSuccess("WinRT event add handler")
+            }
+            tokenOut.readInt64()
         }
     } finally {
         winRTKeepAlive(objectReference)
@@ -42,13 +52,20 @@ internal object StandardDelegates {
         objectReference: ComObjectReference,
         removeHandlerSlot: Int,
         token: EventRegistrationToken,
+    ) = removeEventHandlerAbi(objectReference, removeHandlerSlot, token.value)
+
+    fun removeEventHandlerAbi(
+        objectReference: Any,
+        removeHandlerSlot: Int,
+        token: Long,
     ) {
-        HResult(
-            objectReference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                instance = leasedPointer,
-                slot = removeHandlerSlot,
-                arg0 = token.value,
-            ) },
-        ).requireSuccess("WinRT event remove handler")
+        EventPublisher(objectReference).withPointer { pointer ->
+            removeEventHandlerAbi(pointer, removeHandlerSlot, token)
+        }
+    }
+
+    fun removeEventHandlerAbi(pointer: RawComPtr, removeHandlerSlot: Int, token: Long) {
+        HResult(ComVtableInvoker.invokeArgs(pointer, removeHandlerSlot, token))
+            .requireSuccess("WinRT event remove handler")
     }
 }

@@ -30,6 +30,9 @@ class AuthoredEventInitializationLoweringTest {
                 private class Empty : Events {
                     private val table = EventRegistrationTokenTable.create<String>()
                     override val event = WinRTEvent<String>(table::addEventHandler, { table.removeEventHandler(it) })
+                    fun addDirect(value: String) = event.add(value)
+                    fun removeDirect(token: windows.foundation.EventRegistrationToken) = event.remove(token)
+                    fun roundTrip() = event.remove(event.add("temporary"))
                     fun values(): String { var text = ""; table.forEachHandler { text += it }; return text }
                     fun effectfulEmpty() = table.forEachHandler(action())
                 }
@@ -76,6 +79,18 @@ class AuthoredEventInitializationLoweringTest {
                     check(tableField.get(untouched) == null)
                     check(untouched.values().isEmpty())
                     check(tableField.get(untouched) == null)
+                    val direct = Empty()
+                    val facade = direct.javaClass.getDeclaredField("event").apply { isAccessible = true }
+                    direct.removeDirect(windows.foundation.EventRegistrationToken())
+                    check(tableField.get(direct) == null && facade.get(direct) == null)
+                    direct.roundTrip()
+                    check(direct.values().isEmpty())
+                    val token = direct.addDirect("a")
+                    direct.addDirect("b")
+                    check(facade.get(direct) == null && direct.values() == "ab")
+                    direct.event -= "b"
+                    direct.event.remove(token)
+                    check(direct.values().isEmpty())
                     untouched.effectfulEmpty(); check(effects == 1); effects = 0
                     val owner = Empty()
                     check(owner.values().isEmpty())
@@ -91,9 +106,15 @@ class AuthoredEventInitializationLoweringTest {
                     val concurrent = Empty()
                     val barrier = java.util.concurrent.CountDownLatch(1)
                     val events = arrayOfNulls<Any>(8)
-                    val threads = List(8) { index -> Thread { barrier.await(); events[index] = concurrent.event } }
+                    val threads = List(8) { index -> Thread {
+                        barrier.await()
+                        val published = concurrent.event
+                        events[index] = published
+                        published.add(index.toString())
+                    } }
                     threads.forEach { it.start() }; barrier.countDown(); threads.forEach { it.join() }
                     check(events.all { it === concurrent.event })
+                    check(concurrent.values().toList().sorted().joinToString("") == "01234567")
                     Effect(); check(effects == 1)
                     return true
                 }
@@ -103,25 +124,10 @@ class AuthoredEventInitializationLoweringTest {
                 File(it.protectionDomain.codeSource.location.toURI()).absolutePath
             }.distinct().joinToString(File.pathSeparator)
             val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator)
-            // Model the Native-only runtime capability for JVM IR/behavior tests.
-            // The production JVM runtime deliberately does not export this helper.
-            val helperSource = File(root, "NativeEventCapability.kt").apply { writeText("""
-                package io.github.composefluent.winrt.runtime
-                @PublishedApi internal inline fun <T> withWinRTAuthoredEventInitialization(
-                    owner: Any, action: () -> T,
-                ): T = synchronized(owner, action)
-            """.trimIndent()) }
-            val helperOutput = File(root, "native-capability")
-            val helperMessages = ByteArrayOutputStream()
-            val helperExit = PrintStream(helperMessages).use {
-                K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath, "-d", helperOutput.absolutePath, helperSource.absolutePath)
-            }
-            assertEquals(helperMessages.toString(), ExitCode.OK, helperExit)
             val messages = ByteArrayOutputStream()
             val exit = PrintStream(messages).use {
                 K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath + File.pathSeparator + helperOutput.absolutePath,
+                    "-classpath", classpath,
                     "-Xplugin=${plugins.joinToString(",")}",
                     "-d", output.absolutePath, source.absolutePath)
             }
@@ -137,28 +143,19 @@ class AuthoredEventInitializationLoweringTest {
                     assertTrue(calls.none { it.owner.contains("EventRegistrationTokenTable") && it.name == "create" })
                     assertTrue(node.methods.single { it.name == "values" }.instructions.toArray()
                         .filterIsInstance<MethodInsnNode>().none { it.name == "getTable" })
+                    for ((method, target) in listOf("addDirect" to "addEventHandler", "removeDirect" to "removeEventHandler")) {
+                        val invoked = node.methods.single { it.name == method }.instructions.toArray()
+                            .filterIsInstance<MethodInsnNode>()
+                        assertTrue(invoked.any { it.name == target })
+                        assertFalse(invoked.any { it.name == "getEvent" || method == "removeDirect" && it.name == "getTable" })
+                    }
                     assertTrue(node.fields.filter { it.name == "table" || it.name == "event" }
                         .all { it.access and Opcodes.ACC_VOLATILE != 0 })
                 }
             }
-            URLClassLoader(arrayOf(output.toURI().toURL(), helperOutput.toURI().toURL()), javaClass.classLoader).use {
+            URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use {
                 assertEquals(true, it.loadClass("events.EventsKt").getMethod("exercise").invoke(null))
             }
-            val jvmOutput = File(root, "jvm-unchanged")
-            val jvmMessages = ByteArrayOutputStream()
-            val jvmExit = PrintStream(jvmMessages).use {
-                K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
-                    "-d", jvmOutput.absolutePath, source.absolutePath)
-            }
-            assertEquals(jvmMessages.toString(), ExitCode.OK, jvmExit)
-            val jvmNode = ClassNode().apply {
-                ClassReader(File(jvmOutput, "events/Empty.class").readBytes()).accept(this, 0)
-            }
-            assertEquals(1, jvmNode.methods.single { it.name == "<init>" }.instructions.toArray()
-                .filterIsInstance<MethodInsnNode>().count { it.owner.endsWith("/WinRTEvent") && it.name == "<init>" })
-            assertTrue(jvmNode.fields.filter { it.name == "table" || it.name == "event" }
-                .all { it.access and Opcodes.ACC_VOLATILE == 0 })
         } finally {
             root.deleteRecursively()
         }

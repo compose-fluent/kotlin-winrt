@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
+import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations.CompilerOutput
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.runtime.XamlFramework
 import kotlinx.serialization.json.*
@@ -31,7 +32,8 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     abstract val sourceRoots: ConfigurableFileCollection
     // A final pass consumes markup only. Snapshot actual files, not the entire
     // Kotlin roots (which include other targets' generated KSP directories).
-    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    // Each file is a separate root here. Its directory determines MSBuild_Link and the XBF path.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
     val inputXamlFiles get() = objects.fileCollection().from(sourceRoots.elements.map { roots ->
         roots.flatMap { root -> root.asFile.takeIf(File::isDirectory)?.walkTopDown()
             ?.filter { it.isFile && it.extension.equals("xaml", true) }?.toList().orEmpty() }
@@ -52,12 +54,9 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     abstract val compilerDirectory: DirectoryProperty
     @get:Internal
     abstract val genXbfDirectory: DirectoryProperty
-    // Do not store a mapped file collection in task state. Configuration-cache
-    // serialization can realize it before the metadata producer updates its manifest.
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
-    val inputReferenceFiles get() = objects.fileCollection().from(
-        preparedMetadataManifest.map { readPreparedMetadataCache(it.asFile.toPath()).files }, referenceFiles,
-        referenceManifests.elements.map { files -> files.flatMap { it.asFile.readLines().filter(String::isNotBlank).map(::File) } })
+    // references.txt records absolute paths, including manually supplied references.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    val inputReferenceFiles get() = objects.xamlReferenceFiles(preparedMetadataManifest, referenceFiles, referenceManifests)
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     val inputWindowsSdkFacadeFiles get() = objects.fileCollection().from(
         inputReferenceFiles.elements.map { windowsSdkUnionMetadataFiles(it.map { reference -> reference.asFile }) }, windowsSdkFacadeFiles)
@@ -126,10 +125,13 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         semanticDeclarationsFile.get().asFile.delete()
         implementationFile.get().asFile.delete()
         File(output, "state.xml").delete()
-        val compilerManifest = validateXamlCompilerPackage(compilerDirectory.get().asFile.toPath())
+        val compiler = compilerDirectory.get().asFile
+        val compilerManifest = validateXamlCompilerPackage(compiler.toPath())
         validateXamlCompilerHost(compilerManifest)
-        validateXamlCompilerFramework(compilerManifest, xamlFramework.get(), inputReferenceFiles.files,
-            inputGenXbfDirectory.get(), windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion())
+        val references = inputReferenceFiles.files
+        val genXbf = inputGenXbfDirectory.get()
+        validateXamlCompilerFramework(compilerManifest, xamlFramework.get(), references,
+            genXbf, windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion())
         val roots = sourceRoots.files.filter { it.isDirectory }.sortedBy { it.absolutePath }
         val sources = linkedMapOf<String, File>()
         roots.forEach { root -> root.walkTopDown().filter { it.isFile && it.extension.equals("xaml", true) }.forEach { file ->
@@ -139,9 +141,10 @@ abstract class CompileWinUIXamlTask @Inject constructor(
             sources[relative] = file
         } }
         val sourceHashes = sources.mapValues { WinUIXamlDeclarations.sourceFingerprint(it.value.readText()) }
-        val refs = inputReferenceFiles.files.sortedBy { it.absolutePath }
+        val refs = references.sortedBy { it.absolutePath }
+        val facades = inputWindowsSdkFacadeFiles.files
         GradleFileOperations.writeStringIfChanged(File(output, "references.txt").toPath(),
-            refs.map { it.absolutePath }.sorted().joinToString("\n"))
+            refs.joinToString("\n") { it.absolutePath })
         val sourceItems = xamlCompilerSourceItems(sources,
             applicationItemsFile.orNull?.asFile?.readLines()?.filter(String::isNotBlank)?.map(::File).orEmpty())
         val finalPass = semanticSymbols.isPresent
@@ -156,12 +159,12 @@ abstract class CompileWinUIXamlTask @Inject constructor(
             put("XamlFramework", xamlFramework.get().name.lowercase())
             put("IsPass1", !finalPass); put("OutputPath", File(output, "compiled").absolutePath)
             put("TargetPlatformMinVersion", minimumWindowsVersion.get())
-            put("GenXbfPath", inputGenXbfDirectory.get().absolutePath)
+            put("GenXbfPath", genXbf.absolutePath)
             put("SavedStateFile", File(output, "state.xml").absolutePath)
             // Supply all split SDK contracts in both passes. Marking them as MSBuild
             // system references hides Foundation's IReference<T> from the pass 1 schema.
             put("ReferenceAssemblies", JsonArray(refs.map { xamlCompilerItem(it) }))
-            put("ReferenceAssemblyPaths", JsonArray((refs.map { it.parentFile } + inputWindowsSdkFacadeFiles.files.map { it.parentFile } +
+            put("ReferenceAssemblyPaths", JsonArray((refs.map { it.parentFile } + facades.map { it.parentFile } +
                 File(System.getenv("WINDIR"), "Microsoft.NET/Framework64/v4.0.30319")).distinct().map { xamlCompilerItem(it) }))
             sourceItems.forEach { (name, items) -> put(name, items) }
             if (finalPass) {
@@ -175,59 +178,55 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         File(output, "input.json").writeText(input.toString())
         val compiled = File(output, "compiled").toPath().toAbsolutePath().normalize()
         val cache = WinUIXamlPageCache(pageCacheDirectory.get().asFile.toPath())
-        val compilerFiles = (compilerDirectory.get().asFile.walkTopDown() + inputGenXbfDirectory.get().walkTopDown())
-            .filter { it.isFile && it.extension.lowercase() in setOf("dll", "exe", "config", "json") }.toList()
-        val context = WinUIXamlPageCache.context(input, refs + inputWindowsSdkFacadeFiles.files + compilerFiles +
-            listOfNotNull(semanticWinmd.orNull?.asFile, applicationHeaderWinmd.orNull?.asFile))
-        val keys = sources.mapValues { (path, file) -> cache.key(context, path, file, sourceHashes.getValue(path)) }
-        // Application resources affect every page. This must be decided before invoking
-        // XAMLC, including when an application is first added to a previously isolated batch.
-        val cached = if (sourceItems.getValue("XamlApplications").jsonArray.isNotEmpty()) emptyMap()
-            else keys.mapNotNull { (path, key) -> cache.read(key, path)?.let { path to it } }.toMap()
+        val keys = cache.keys(input, sources, sourceHashes) {
+            val extensions = setOf("dll", "exe", "config", "json")
+            val compilerFiles = (compiler.walkTopDown() + genXbf.walkTopDown())
+                .filter { it.isFile && it.extension.lowercase() in extensions }
+            refs + facades + compilerFiles + listOfNotNull(semanticWinmd.orNull?.asFile, applicationHeaderWinmd.orNull?.asFile)
+        }
+        val cached = keys.mapNotNull { (path, key) -> cache.read(key, path)?.let { path to it } }.toMap()
         val symbols = input["KotlinSymbols"]?.jsonObject
-        fun invoke(resources: Set<String>): JsonObject {
+        val symbolIndex = symbols?.let { WinUIXamlDeclarations.parse(it.getValue("Declarations")) }
+        fun invoke(resources: Set<String>): CompilerOutput {
             val selected = JsonObject(input + buildMap {
                 sourceItems.forEach { (name, items) ->
                     put(name, JsonArray(items.jsonArray.filter {
                         it.jsonObject.getValue("MSBuild_Link").jsonPrimitive.content in resources
                     }))
                 }
-                if (symbols != null) put("KotlinSymbols", WinUIXamlPageCache.symbolsForResources(symbols, resources))
+                if (symbols != null) put("KotlinSymbols", WinUIXamlPageCache.symbolsForResources(symbols, requireNotNull(symbolIndex), resources))
             })
             val invocationFile = File(output, "incremental-input.json").apply { writeText(selected.toString()) }
             implementationFile.get().asFile.delete()
             val result = exec.exec { spec ->
                 spec.workingDir(output)
-                spec.commandLine(File(compilerDirectory.get().asFile, "XamlCompiler.exe").absolutePath,
+                spec.commandLine(File(compiler, "XamlCompiler.exe").absolutePath,
                     invocationFile.absolutePath, implementationFile.get().asFile.absolutePath)
                 spec.isIgnoreExitValue = true
             }
-            val nativePlan = runCatching { WinUIXamlDeclarations.readCompilerOutput(implementationFile.get().asFile.toPath()) }
+            val native = runCatching { WinUIXamlDeclarations.readCompilerResult(implementationFile.get().asFile.toPath()) }
                 .getOrElse { error("XamlCompiler failed (exit ${result.exitValue}): ${it.message}") }
             check(result.exitValue == 0) { "XamlCompiler failed with exit ${result.exitValue}." }
-            val nativeOutput = Json.parseToJsonElement(implementationFile.get().asFile.readText()).jsonObject
-            if (finalPass) require(nativeOutput.getValue("KotlinImplementation").jsonObject
-                .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(nativePlan)) {
+            if (finalPass) require(native.document.getValue("KotlinImplementation").jsonObject
+                .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(native.index)) {
                 "XAML source or declarations changed between semantic and final compilation. Rebuild the XAML semantic symbols."
             }
-            return nativeOutput
+            return native
         }
         val changed = sources.keys - cached.keys
         var fresh = if (changed.isNotEmpty() || sources.isEmpty()) invoke(changed) else null
         var reused = cached
         // A newly introduced shared resource must also invalidate otherwise reusable pages.
-        if (fresh != null && cached.isNotEmpty() && (!WinUIXamlPageCache.canIsolate(
-                WinUIXamlDeclarations.parse(fresh.getValue("KotlinDeclarations").toString())) ||
-                (fresh["GeneratedCodeFiles"] as? JsonArray).orEmpty().isNotEmpty())) {
+        if (fresh != null && cached.isNotEmpty() && (!WinUIXamlPageCache.canIsolate(fresh.index) ||
+                (fresh.document["GeneratedCodeFiles"] as? JsonArray).orEmpty().isNotEmpty())) {
             reused = emptyMap()
             fresh = invoke(sources.keys)
         }
-        val compilerOutput = WinUIXamlPageCache.merge(reused.values.map { cache.materialize(it, compiled) } + listOfNotNull(fresh), symbols)
-        val plan = WinUIXamlDeclarations.parse(compilerOutput.getValue("KotlinDeclarations").toString())
+        val (compilerOutput, plan) = WinUIXamlPageCache.merge(reused.values.map { cache.materialize(it, compiled) } + listOfNotNull(fresh), symbols)
         require(plan.framework == xamlFramework.get()) { "XamlCompiler returned ${plan.framework} declarations for a ${xamlFramework.get()} compilation." }
-        if (symbols != null) {
-            require(WinUIXamlDeclarations.canonicalText(plan) == WinUIXamlDeclarations.canonicalText(
-                WinUIXamlDeclarations.parse(symbols.getValue("Declarations").toString()))) {
+        val semanticText = WinUIXamlDeclarations.canonicalText(plan)
+        if (symbolIndex != null) {
+            require(semanticText == WinUIXamlDeclarations.canonicalText(symbolIndex)) {
                 "XamlCompiler changed the declarations used to compile Kotlin; refusing to publish inconsistent XAML resources."
             }
         }
@@ -254,7 +253,7 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val fingerprinted = plan.copy(pages = plan.pages.map { it.copy(sourceHash = sourceHashes.getValue(it.resourcePath)) })
         val declarations = WinUIXamlDeclarations.canonicalText(fingerprinted)
         if (finalPass) require(compilerOutput.getValue("KotlinImplementation").jsonObject
-            .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(plan)) {
+            .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.canonicalFingerprint(semanticText)) {
             "XAML source or declarations changed between semantic and final compilation. Rebuild the XAML semantic symbols."
         }
         // XAMLC preserves the Kotlin semantic fingerprint but does not own source hashing.
@@ -262,11 +261,11 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val enriched = JsonObject(compilerOutput + buildMap {
             put("KotlinDeclarations", Json.parseToJsonElement(declarations))
             if (finalPass) put("KotlinImplementation", JsonObject(compilerOutput.getValue("KotlinImplementation").jsonObject +
-                ("DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.fingerprint(fingerprinted)))))
+                ("DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.canonicalFingerprint(declarations)))))
         })
         GradleFileOperations.writeStringIfChanged(implementationFile.get().asFile.toPath(), enriched.toString())
         GradleFileOperations.writeStringIfChanged(declarationsFile.get().asFile.toPath(), declarations)
-        GradleFileOperations.writeStringIfChanged(semanticDeclarationsFile.get().asFile.toPath(), WinUIXamlDeclarations.canonicalText(plan))
+        GradleFileOperations.writeStringIfChanged(semanticDeclarationsFile.get().asFile.toPath(), semanticText)
         // Prune stale artifacts only after the complete native contract has passed validation.
         val generated = listOf("GeneratedXamlFiles", "GeneratedXbfFiles", "GeneratedCodeFiles").flatMap {
             (compilerOutput[it] as? JsonArray).orEmpty().map { path -> File(path.jsonPrimitive.content).toPath().toAbsolutePath().normalize() }
@@ -275,11 +274,11 @@ abstract class CompileWinUIXamlTask @Inject constructor(
             val obsolete = paths.filter(Files::isRegularFile).filter { it !in generated }.toList()
             fileSystem.delete { it.delete(obsolete) }
         }
-        if (WinUIXamlPageCache.canIsolate(plan)) fresh?.let { nativeOutput ->
-            val freshPlan = WinUIXamlDeclarations.parse(nativeOutput.getValue("KotlinDeclarations").toString())
-            freshPlan.pages.forEach { page -> cache.write(keys.getValue(page.resourcePath), page.resourcePath, nativeOutput, compiled) }
+        val isolated = keys.isNotEmpty() && WinUIXamlPageCache.canIsolate(plan)
+        if (isolated) fresh?.let { nativeOutput ->
+            nativeOutput.index.pages.forEach { page -> cache.write(keys.getValue(page.resourcePath), page, nativeOutput, compiled) }
         }
-        cache.retain(if (WinUIXamlPageCache.canIsolate(plan)) keys.values.toSet() else emptySet())
+        cache.retain(if (isolated) keys.values.toSet() else emptySet())
         if (finalPass && plan.framework == XamlFramework.UWP) {
             val resourceRoot = packageResourcesDirectory.get().asFile
             fileSystem.delete { it.delete(resourceRoot) }

@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
 import java.nio.file.Files
@@ -182,8 +184,8 @@ internal object WinAppManifestGenerator {
                 .filter { path -> path.isRegularFile() && path.name.endsWith(".runtimeconfig.json", ignoreCase = true) }
                 .sorted()
                 .forEach { runtimeConfig ->
-                    val content = runCatching { Files.readString(runtimeConfig) }.getOrDefault("")
-                    val classes = readManifestJsonStringMap(content, "activatableClasses")
+                    val config = runCatching { runtimeConfig.toFile().readManifestJson() }.getOrNull() ?: return@forEach
+                    val classes = config.identityStringMap("activatableClasses")
                         .filterValues { target -> target.endsWith(".jar", ignoreCase = true) }
                         .keys
                         .filter { className -> className.isNotBlank() }
@@ -200,15 +202,10 @@ internal object WinAppManifestGenerator {
         manifest: Path,
         jvmAuthoredClasses: Set<String>,
     ): List<LiftedRegistrationEntry> {
-        val content = runCatching { Files.readString(manifest) }.getOrDefault("")
-        val assemblyName = readManifestJsonString(content, "assemblyName").orEmpty()
-        val targetArtifact = readManifestJsonString(content, "targetArtifact").orEmpty()
-        val defaultTargetClasses = readManifestJsonStringArrayField(content, "activatableClasses")
-            .mapNotNull { className -> authoredHostDllForTarget(assemblyName, targetArtifact)?.let { dll -> dll to className } }
-        val explicitTargetClasses = readManifestJsonStringMap(content, "activatableClassTargets")
+        val host = runCatching { manifest.toFile().readManifestJson().hostManifest() }.getOrNull() ?: return emptyList()
+        val assemblyName = host.assemblyName
+        return host.declaredTargets()
             .mapNotNull { (className, target) -> authoredHostDllForTarget(assemblyName, target)?.let { dll -> dll to className } }
-        return (defaultTargetClasses + explicitTargetClasses)
-            .filter { (_, className) -> className.isNotBlank() }
             .filterNot { (dll, className) -> className in jvmAuthoredClasses && !dll.equals("$assemblyName.dll", ignoreCase = true) }
             .groupBy({ it.first }, { it.second })
             .map { (dll, classes) -> LiftedRegistrationEntry(dll, classes.distinct().sorted()) }
@@ -236,33 +233,6 @@ private fun authoredHostDllForTarget(assemblyName: String, targetArtifact: Strin
         targetArtifact.endsWith(".jar", ignoreCase = true) && assemblyName.isNotBlank() -> "$assemblyName.dll"
         else -> null
     }
-
-private fun readManifestJsonString(content: String, name: String): String? =
-    Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .find(content)
-        ?.groupValues
-        ?.get(1)
-        ?.decodeManifestJsonString()
-
-private fun readManifestJsonStringMap(content: String, name: String): Map<String, String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyMap()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .associate { it.groupValues[1].decodeManifestJsonString() to it.groupValues[2].decodeManifestJsonString() }
-}
-
-private fun readManifestJsonStringArrayField(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeManifestJsonString() }
-        .toList()
-}
-
-private fun String.decodeManifestJsonString(): String =
-    replace("\\\"", "\"").replace("\\\\", "\\")
 
 private fun String.decodeXmlText(): String =
     replace("&apos;", "'")

@@ -6,5 +6,6 @@ import kotlinx.cinterop.rawValue
 
 @PublishedApi
 @OptIn(ExperimentalForeignApi::class)
+@InternalWinRTApi
 internal fun winRTNativeProjectionInboundEntryPoint(pointer: COpaquePointer): RawAddress =
     RawAddress(pointer.rawValue.toLong())

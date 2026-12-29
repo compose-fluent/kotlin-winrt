@@ -121,6 +121,152 @@ class XamlSemanticExportTest {
     }
 
     @Test
+    fun final_page_verifies_bound_handlers_and_unbound_event_removal_without_xamlc() {
+        val root = Files.createTempDirectory("xaml-final-callbacks").toFile()
+        try {
+            val location = WinUIXamlSourceLocation(1, 1)
+            val control = "Microsoft.UI.Xaml.Controls.Page"
+            val event = WinUIXamlEventDeclaration("Changed", "onChanged", control, "Microsoft.UI.Xaml.Handler", location)
+            val binding = WinUIXamlBindingDeclaration("Text", control, "String", "OneTime",
+                WinUIXamlBindingExpression("member", "title", receiver = WinUIXamlBindingExpression("root")), location)
+            val boundEvent = WinUIXamlBindingDeclaration("Activated", control, "Microsoft.UI.Xaml.Handler", "OneTime",
+                WinUIXamlBindingExpression("member", "onActivated", receiver = WinUIXamlBindingExpression("root")),
+                location, isEvent = true)
+            val page = WinUIXamlPageDeclaration("probe.MainPage", "MainPage.xaml", control, false,
+                listOf("events", "named-elements", "compiled-bindings"), listOf(
+                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child",
+                        scopeId = 1, bindings = listOf(binding, boundEvent))))
+            val schema = WinUIXamlDeclarations.SCHEMA_VERSION
+            val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema, listOf(page), emptyList()))
+            val input = File(root, "declarations.json").apply { writeText(declarations) }
+            val plan = File(root, "final.json").apply {
+                writeText(buildJsonObject {
+                    put("KotlinDeclarations", Json.parseToJsonElement(declarations))
+                    putJsonObject("KotlinImplementation") {
+                        put("SchemaVersion", schema)
+                        put("DeclarationFingerprint", WinUIXamlDeclarations.canonicalFingerprint(declarations))
+                    }
+                }.toString())
+            }
+            File(root, "Uri.kt").writeText("package windows.foundation; class Uri(val value: String)")
+            File(root, "Definitions.kt").writeText("""
+                package io.github.composefluent.winrt.generated.xaml
+                object KotlinXamlApplicationDefinitionsProbe { fun registerAll() {} }
+            """.trimIndent())
+            File(root, "Connector.kt").writeText("""
+                package microsoft.ui.xaml.markup
+                interface IComponentConnector {
+                    fun connect(connectionId: Int, target: Any?)
+                    fun getBindingConnector(connectionId: Int, target: Any?): IComponentConnector?
+                }
+            """.trimIndent())
+            File(root, "App.kt").writeText("""
+                package microsoft.ui.xaml
+                fun interface Handler { fun invoke(sender: Any?, args: Any?) }
+                class Window
+                open class FrameworkElement {
+                    fun addLoading(handler: Handler) = 1L
+                    fun removeLoading(token: Long) {}
+                    fun addUnloaded(handler: Handler) = 2L
+                    fun removeUnloaded(token: Long) {}
+                }
+                class Application { companion object Metadata {
+                    fun loadComponent(page: Any, uri: windows.foundation.Uri) {
+                        (page as microsoft.ui.xaml.markup.IComponentConnector).connect(1, microsoft.ui.xaml.controls.Page())
+                    }
+                } }
+            """.trimIndent())
+            File(root, "Page.kt").writeText("""
+                package microsoft.ui.xaml.controls
+                import microsoft.ui.xaml.Handler
+                open class Page : microsoft.ui.xaml.FrameworkElement() {
+                    var text = ""
+                    var callback: Handler? = null
+                    fun addChanged(value: Handler): Long { check(callback == null); callback = value; return 42L }
+                    fun removeChanged(token: Long) { check(token == 42L && callback != null); callback = null }
+                    var activated: Handler? = null
+                    fun addActivated(value: Handler) { check(activated == null); activated = value }
+                    fun removeActivated(value: Handler) { check(activated === value); activated = null }
+                }
+            """.trimIndent())
+            File(root, "MainPage.kt").writeText("""
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+                package probe
+                import microsoft.ui.xaml.controls.Page
+                class MainPage : Page() {
+                    var title = "normal"
+                    var starts = 0
+                    var calls = 0
+                    var activations = 0
+                    override fun initializeComponent() { starts++; super.initializeComponent(); super.initializeComponent() }
+                    private fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
+                    private fun onActivated() { activations++ }
+                }
+                fun exercise() {
+                    val lifetime = io.github.composefluent.winrt.runtime.WinRTLifetime()
+                    val page = lifetime.capture { MainPage() }
+                    page._kotlinXamlCompleteConstruction()
+                    check(page.starts == 1)
+                    val original = page.child
+                    val bindings = page as io.github.composefluent.winrt.runtime.WinUIXamlPageBindingOwner
+                    bindings._kotlinXamlConnectBindings(1, original)
+                    val staleBinding = original.activated!!
+                    staleBinding.invoke(original, null)
+                    check(page.activations == 1)
+                    page.updateBindings()
+                    check(original.text == "normal")
+                    val stale = original.callback!!
+                    stale.invoke(original, null)
+                    page.connect(1, Page())
+                    bindings._kotlinXamlConnectBindings(1, page.child)
+                    check(original.activated == null)
+                    staleBinding.invoke(original, null)
+                    check(page.activations == 1)
+                    check(original.callback == null)
+                    stale.invoke(original, null)
+                    page.child.callback!!.invoke(page.child, null)
+                    check(page.calls == 2)
+                    val dev = io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()
+                    check(page._kotlinXamlDesignConnections().isNotEmpty() == dev)
+                    val preview = Page()
+                    val current = page.child
+                    page._kotlinXamlConnectDesign(1, preview)
+                    check(page.child === if (dev) preview else current)
+                    check((preview.callback != null) == dev)
+                    page.title = "changed"
+                    page.updateDesignBindings("1:Text")
+                    page.updateBindings()
+                    check(page.child.text == if (dev) "" else "changed")
+                    page.stopDesignBindings()
+                    bindings._kotlinXamlConnectBindings(1, page.child)
+                    val lateBinding = page.child.activated!!
+                    lateBinding.invoke(page.child, null)
+                    check(page.activations == 2)
+                    val late = page.child.callback!!
+                    lifetime.close()
+                    check(page.child.callback == null && page.child.activated == null)
+                    late.invoke(page.child, null)
+                    lateBinding.invoke(page.child, null)
+                    check(page.calls == 2 && page.activations == 2)
+                }
+            """.trimIndent())
+            val output = File(root, "classes")
+            val args = listOf("-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", compilerRuntimeClasspath(),
+                "-Xplugin=${System.getProperty("winrt.test.fullPluginJar")}", "-d", output.absolutePath,
+                "-P", "plugin:io.github.composefluent.winrt.compiler:xamlDeclarations=$input",
+                "-P", "plugin:io.github.composefluent.winrt.compiler:xamlImplementation=$plan", root.absolutePath)
+            val diagnostics = ByteArrayOutputStream()
+            val result = PrintStream(diagnostics).use { K2JVMCompiler().exec(it, *args.toTypedArray()) }
+            assertEquals(diagnostics.toString(), ExitCode.OK, result)
+            URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
+                loader.loadClass("probe.MainPageKt").getMethod("exercise").invoke(null)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun semantic_pass_reports_nullable_delegate_mismatch_as_a_source_error() {
         val root = Files.createTempDirectory("xaml-handler-nullability").toFile()
         try {
@@ -209,6 +355,7 @@ class XamlSemanticExportTest {
                 val source = root.walkTopDown().single { it.extension == "kt" }.readText()
                 val member = source.substringAfter("name = \"RowDefinitions\"").substringBefore("    ),")
                 assertTrue(source, member.contains("isCollection = true"))
+                assertFalse(source.contains("captureLocalValue"))
             } finally { root.deleteRecursively() }
         }
     }
@@ -220,10 +367,13 @@ class XamlSemanticExportTest {
         val ns = "Microsoft.UI.Xaml.Controls"
         val target = WinRTParameterDefinition("target", "Microsoft.UI.Xaml.DependencyObject")
         val type = WinRTTypeDefinition(ns, "Layout", WinRTTypeKind.RuntimeClass, baseTypeName = "System.Object",
-            properties = listOf(WinRTPropertyDefinition("RowProperty", "Microsoft.UI.Xaml.DependencyProperty", isStatic = true)),
-            methods = listOf(
-                WinRTMethodDefinition("GetRow", "Int32", listOf(target), isStatic = true),
-                WinRTMethodDefinition("SetRow", "Void", listOf(target, WinRTParameterDefinition("value", "Int32")), isStatic = true)))
+            properties = listOf("Row", "Column").map {
+                WinRTPropertyDefinition("${it}Property", "Microsoft.UI.Xaml.DependencyProperty", isStatic = true)
+            },
+            methods = listOf("Row", "Column").flatMap {
+                listOf(WinRTMethodDefinition("Get$it", "Int32", listOf(target), isStatic = true),
+                    WinRTMethodDefinition("Set$it", "Void", listOf(target, WinRTParameterDefinition("value", "Int32")), isStatic = true))
+            })
         val model = WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(type))))
         val root = Files.createTempDirectory("xaml-attached-accessors").toFile()
         try {
@@ -233,9 +383,11 @@ class XamlSemanticExportTest {
             assertTrue(source, source.contains("`getRow`"))
             assertTrue(source, source.contains("`setRow`"))
             assertTrue(source, source.contains("isAttachable = true"))
-            assertTrue(source, source.contains("target.readLocalValue(property)"))
+            assertEquals(1, source.lineSequence().count { "target.readLocalValue(property)" in it })
+            assertEquals(2, source.lineSequence().count { "localValue = { captureLocalValue(" in it })
             assertTrue(source, source.contains("target.clearValue(property)"))
             assertTrue(source, source.contains("Layout.`rowProperty`"))
+            assertTrue(source, source.contains("Layout.`columnProperty`"))
         } finally { root.deleteRecursively() }
     }
 
@@ -498,7 +650,7 @@ class XamlSemanticExportTest {
         val references = System.getenv("WINRT_TEST_XAMLC_REFERENCES")
         val compiler = System.getenv("WINRT_TEST_XAMLC")
         val genXbf = System.getenv("WINRT_TEST_GENXBF")
-        assumeTrue("Windows XamlCompiler, GenXbf and SDK references are required",
+        assumeTrue("Kotlin-enabled XamlCompiler, GenXbf and SDK references are required",
             !references.isNullOrBlank() && !compiler.isNullOrBlank() && !genXbf.isNullOrBlank())
         val root = File("build/xaml-semantic-integration").absoluteFile.apply { mkdirs() }
         val xaml = File(root, "MainPage.xaml").apply { writeText("""
@@ -548,11 +700,15 @@ class XamlSemanticExportTest {
         fun invokeXaml(name: String, input: JsonObject): JsonObject {
             val inputFile = File(root, "$name.input.json").apply { writeText(input.toString()) }
             val outputFile = File(root, "$name.output.json")
+            Files.deleteIfExists(outputFile.toPath())
             val console = File(root, "$name.console.txt")
             val process = ProcessBuilder(compiler!!, inputFile.absolutePath, outputFile.absolutePath)
                 .redirectErrorStream(true).redirectOutput(console).start()
             if (!process.waitFor(45, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("XamlCompiler timed out") }
-            assertEquals(outputFile.takeIf { it.exists() }?.readText() ?: console.readText(), 0, process.exitValue())
+            if (process.exitValue() != 0) {
+                val details = outputFile.takeIf(File::isFile)?.readText().orEmpty()
+                fail("XamlCompiler $name failed (${process.exitValue()})\n${console.readText()}\n$details")
+            }
             return Json.parseToJsonElement(outputFile.readText()).jsonObject
         }
         invokeXaml("declaration", compilerInput)

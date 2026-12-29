@@ -12,6 +12,219 @@ import kotlin.test.assertTrue
  * delegate/token ownership remains in CsWinRT's EventSource and the runtime event bridge.
  */
 class WinUIXamlBindingLifecycleTest {
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun delayed_updates_and_deferred_assignments_belong_to_the_original_mount() {
+        val mounted = WinRTLifetime()
+        val other = WinRTLifetime()
+        val bindings = WinUIXamlBindingState()
+        val releases = mutableListOf<String>()
+        mounted.capture { registerWinUIXamlComponent(WinUIXamlConnectionState(), bindings) }
+        other.capture {
+            bindings.initialize {
+                assertSame(mounted, WinRTLifetime.current)
+                checkNotNull(WinRTLifetime.current).onClose { releases += "update" }
+                bindings.defer(1, "Text") {
+                    assertSame(mounted, WinRTLifetime.current)
+                    checkNotNull(WinRTLifetime.current).onClose { releases += "assignment" }
+                }
+            }
+            assertSame(other, WinRTLifetime.current)
+            assertTrue(bindings.connected(1))
+            assertSame(other, WinRTLifetime.current)
+        }
+        other.close()
+        bindings.stopTracking()
+        assertTrue(releases.isEmpty())
+        mounted.close()
+        bindings.updateAll { error("A retired binding must not be activated") }
+        assertEquals(listOf("assignment", "update"), releases)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun copied_listeners_cannot_write_to_a_new_binding_activation() {
+        val state = WinUIXamlBindingState()
+        val data = mutableListOf<Int>()
+        fun listener(): (Int, Any?) -> Unit = weakTrackedXamlBindingCallback(state, data) { target, value, _ ->
+            target.add(value)
+        }
+        state.initialize {}
+        val first = listener()
+        first(1, null)
+        state.trackEvent(Unit, first) { _, copied -> copied(2, null) }
+        state.stopTracking()
+        state.initialize {}
+        val second = listener()
+        first(3, null)
+        second(4, null)
+        state.close()
+        second(5, null)
+        assertEquals(listOf(1, 4), data)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun refresh_revokes_the_selected_phase_before_removing_its_first_listener() {
+        val state = WinUIXamlBindingState()
+        val writes = mutableListOf<Int>()
+        fun listen(phase: Int): (Int, Any?) -> Unit {
+            state.trackPhase(phase)
+            return weakTrackedXamlBindingCallback(state, writes) { target, value, _ ->
+                target.add(value)
+            }
+        }
+        state.initialize {}
+        val early = listen(0)
+        val late = listen(2)
+        state.trackEvent(Unit, late) { _, _ -> late(1, null) }
+        state.trackProperty(Unit, Unit, 42L) { _, _, _ ->
+            late(2, null)
+            early(3, null)
+        }
+        lateinit var renewed: (Int, Any?) -> Unit
+        state.updatePhase(2) { renewed = listen(2) }
+        late(4, null)
+        early(5, null)
+        renewed(6, null)
+        state.update { }
+        early(7, null)
+        renewed(8, null)
+        listen(0)(9, null)
+        state.close()
+        assertEquals(listOf(3, 5, 6, 9), writes)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun failed_listener_removal_cannot_reactivate_a_previous_write_back() {
+        val state = WinUIXamlBindingState()
+        val writes = mutableListOf<Int>()
+        state.initialize {}
+        val old: (Int, Unit) -> Unit = weakTrackedXamlBindingCallback(state, writes) { target, value, _ ->
+            target.add(value)
+        }
+        val failure = IllegalStateException("listener removal")
+        state.trackEvent(Unit, old) { _, copied ->
+            copied(1, Unit)
+            throw failure
+        }
+        assertSame(failure, assertFailsWith<IllegalStateException> { state.updateAll {} })
+        state.initialize {}
+        old(2, Unit)
+        assertTrue(writes.isEmpty())
+        state.close()
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun template_instances_isolate_late_work_and_reject_write_back_after_recycling() {
+        val writes = mutableListOf<Any?>()
+        val releases = mutableListOf<Int>()
+        val page = WinRTLifetime()
+        val parent = WinUIXamlConnectionState()
+        page.capture { registerWinUIXamlComponent(parent, null) }
+        val receiver = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {
+                val current = checkNotNull(WinRTLifetime.current)
+                assertTrue(page !== current)
+                current.onClose { releases += connectionId }
+            }
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {
+                writes += scope.dataRoot
+            }
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        fun realize(id: Int) = WinUIXamlBindingScope(receiver, 1).also {
+            assertTrue(it.attachTemplate(parent, Any()))
+            it.connect(id, Any())
+            it.initialize("first")
+        }
+        val a = realize(1)
+        val b = realize(2)
+        val stale = weakXamlBindingScopeWriteBack(a, 1)
+        stale(null, null)
+        // The write-back refreshed the same item and removed the old listener.
+        stale(null, null)
+        a.recycle()
+        a.initialize("second")
+        stale(null, null)
+        weakXamlBindingScopeWriteBack(a, 1)(null, null)
+        assertEquals(listOf<Any?>("first", "second"), writes)
+        assertTrue(releases.isEmpty())
+        a.close()
+        assertEquals(listOf(1), releases)
+        assertEquals("first", b.dataRoot)
+        page.close()
+        assertEquals(listOf(1, 2), releases)
+        winRTKeepAlive(receiver)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun template_realized_after_load_keeps_the_root_until_permanent_exit_only() {
+        val parent = WinUIXamlConnectionState()
+        val lifetime = WinRTLifetime()
+        lifetime.capture { registerWinUIXamlComponent(parent, null) }
+        val owner = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {}
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {}
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        val root = Any()
+        val child = WinUIXamlBindingScope(owner, 1)
+        assertTrue(child.attachTemplate(parent, root))
+        var listeners = 0
+        child.trackDataContext({
+            // ProcessBindings can take over while add is still producing the token.
+            child.disconnectDataContext()
+            listeners++
+        }, { listeners-- })
+        assertEquals(0, listeners)
+        child.trackDataContext({ listeners++ }, { listeners-- })
+        child.connect(2, Any())
+        child.initialize(Any())
+        child.recycle()
+        assertSame(root, child.templateRoot)
+        assertNull(child.dataRoot)
+        child.initialize(Any())
+        lifetime.close()
+        assertEquals(0, listeners)
+        assertNull(child.templateRoot)
+        assertNull(child.dataRoot)
+        assertNull(child.targetOrNull(2))
+        assertEquals(-1, child.processBindings(Any(), 0))
+        child.connect(2, Any())
+        assertNull(child.targetOrNull(2))
+        val late = WinUIXamlBindingScope(owner, 1)
+        assertFalse(late.attachTemplate(parent, root))
+        assertNull(late.templateRoot)
+    }
+
+    @Test
+    fun reconnect_cannot_publish_a_target_after_its_previous_listener_closes_the_template() {
+        var connections = 0
+        val owner = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {
+                connections++
+                scope.state.eventConnections.trackEvent(connectionId, requireNotNull(target), 1) { _, _ -> scope.close() }
+            }
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {}
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        val scope = WinUIXamlBindingScope(owner, 1)
+        scope.connect(2, Any())
+        scope.connect(2, Any())
+        scope.registerPhase(2, 3)
+        assertEquals(1, connections)
+        assertNull(scope.targetOrNull(2))
+        assertEquals(0, scope.phaseOf(2))
+        assertEquals(-1, scope.processBindings(Any(), 0))
+    }
+
     @Test
     fun compiled_event_slots_are_isolated_per_template_and_survive_recycling() {
         // CSharpPagePass2 separates StopTracking from DisconnectUnloadedObject.

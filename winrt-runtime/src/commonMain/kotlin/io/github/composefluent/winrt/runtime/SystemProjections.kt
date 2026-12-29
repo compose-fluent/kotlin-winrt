@@ -5,7 +5,6 @@ import kotlin.time.Duration
 import kotlin.time.DurationUnit
 import kotlin.time.Instant
 import kotlin.time.toDuration
-import windows.foundation.EventRegistrationToken
 
 @WindowsRuntimeType("struct(Windows.Foundation.TimeSpan;i8)")
 internal object TimeSpanProjection {
@@ -80,6 +79,7 @@ internal object ExceptionProjection {
  * Public generator-facing facade for the built-in custom ABI mappings mirrored from
  * `.cswinrt/src/WinRT.Runtime/Projections.cs`.
  */
+@InternalWinRTApi
 object WinRTSystemProjectionMarshalers {
     fun dateTimeFromAbi(source: RawAddress): Instant =
         DateTimeProjection.fromAbi(PlatformAbi.readInt64(source))
@@ -159,6 +159,18 @@ object WinRTSystemProjectionMarshalers {
         TypeProjection.disposeAbi(source)
     }
 
+    /** Consumes a transferred reference, including managed identity hits and failed casts. */
+    fun <T : Any> objectFromOwnedAbi(
+        pointer: RawAddress,
+        typeHandle: WinRTTypeHandle,
+        expectedType: KClass<T>,
+    ): T? = try {
+        objectFromAbi(pointer, typeHandle, expectedType)
+    } finally {
+        disposeComAbi(pointer)
+    }
+
+    /** Borrows a COM argument. A native projection acquires any reference it needs to retain. */
     fun <T : Any> objectFromAbi(
         pointer: RawAddress,
         typeHandle: WinRTTypeHandle,
@@ -198,130 +210,34 @@ object WinRTSystemProjectionMarshalers {
 
 internal object CommonWinRTBuiltInProjectionMappings {
     fun register() {
-        Projections.registerCustomAbiTypeMapping(
-            publicType = Instant::class,
-            helperType = DateTimeProjection::class,
-            abiTypeName = "Windows.Foundation.DateTime",
-        )
-        registerMetadata(
+        Projections.registerAbiMapping(
             type = Instant::class,
             projectedTypeName = "Windows.Foundation.DateTime",
             helperType = DateTimeProjection::class,
             signature = "struct(Windows.Foundation.DateTime;i8)",
-            isWindowsRuntimeType = true,
         )
 
-        Projections.registerCustomAbiTypeMapping(
-            publicType = Duration::class,
-            helperType = TimeSpanProjection::class,
-            abiTypeName = "Windows.Foundation.TimeSpan",
-        )
-        registerMetadata(
+        Projections.registerAbiMapping(
             type = Duration::class,
             projectedTypeName = "Windows.Foundation.TimeSpan",
             helperType = TimeSpanProjection::class,
             signature = "struct(Windows.Foundation.TimeSpan;i8)",
-            isWindowsRuntimeType = true,
         )
 
-        Projections.registerCustomAbiTypeMapping(
-            publicType = Exception::class,
-            helperType = ExceptionProjection::class,
-            abiTypeName = "Windows.Foundation.HResult",
-        )
-        registerMetadata(
+        Projections.registerAbiMapping(
             type = Exception::class,
             projectedTypeName = "Windows.Foundation.HResult",
             helperType = ExceptionProjection::class,
             signature = "struct(Windows.Foundation.HResult;i4)",
-            isWindowsRuntimeType = true,
         )
 
-        registerReferenceArrayType(String::class, emptyArray<String>()::class)
-        registerReferenceArrayType(Guid::class, emptyArray<Guid>()::class)
-        registerReferenceArrayType(Instant::class, emptyArray<Instant>()::class)
-        registerReferenceArrayType(Duration::class, emptyArray<Duration>()::class)
-        registerReferenceArrayType(Exception::class, emptyArray<Exception>()::class)
-        registerReferenceArrayType(Any::class, emptyArray<Any?>()::class)
+        TypeNameSupport.registerReferenceArrayType(String::class, emptyArray<String>()::class)
+        TypeNameSupport.registerReferenceArrayType(Guid::class, emptyArray<Guid>()::class)
+        TypeNameSupport.registerReferenceArrayType(Instant::class, emptyArray<Instant>()::class)
+        TypeNameSupport.registerReferenceArrayType(Duration::class, emptyArray<Duration>()::class)
+        TypeNameSupport.registerReferenceArrayType(Exception::class, emptyArray<Exception>()::class)
+        TypeNameSupport.registerReferenceArrayType(Any::class, emptyArray<Any?>()::class)
     }
-
-    internal fun <T : Any> registerMetadata(
-        type: KClass<T>,
-        projectedTypeName: String,
-        helperType: KClass<*>? = null,
-        guid: Guid? = null,
-        iid: Guid? = null,
-        signature: String? = null,
-        boxedName: String? = null,
-        runtimeClassName: String? = null,
-        defaultInterface: KClass<*>? = null,
-        isRuntimeClass: Boolean = false,
-        isWindowsRuntimeType: Boolean = false,
-    ) {
-        WinRTTypeRegistry.update(type) { existing ->
-            WinRTTypeId(
-                kClass = type,
-                projectedTypeName = projectedTypeName,
-                guid = guid ?: existing?.guid,
-                iid = iid ?: existing?.iid,
-                signature = signature ?: existing?.signature,
-                enumAbiValue = existing?.enumAbiValue,
-                helperType = helperType ?: existing?.helperType,
-                defaultInterface = defaultInterface ?: existing?.defaultInterface,
-                boxedName = boxedName ?: existing?.boxedName,
-                runtimeClassName = runtimeClassName ?: existing?.runtimeClassName,
-                vftblType = existing?.vftblType,
-                isDelegate = existing?.isDelegate == true,
-                isRuntimeClass = isRuntimeClass || existing?.isRuntimeClass == true,
-                isWindowsRuntimeType = isWindowsRuntimeType || existing?.isWindowsRuntimeType == true,
-                aliases = existing?.aliases.orEmpty(),
-            )
-        }
-    }
-
-    internal fun registerStruct(publicType: KClass<*>) {
-        val registeredType =
-            publicType.registeredWinRTType()
-                ?: publicType.windowsRuntimeStructType()
-                ?: error("Struct type '${publicType.typeDisplayName()}' is missing WindowsRuntimeType metadata.")
-        val signature =
-            registeredType.signature
-                ?: error("Struct type '${publicType.typeDisplayName()}' is missing a WinRT signature.")
-        Projections.registerCustomAbiTypeMapping(
-            publicType = publicType,
-            helperType = publicType,
-            abiTypeName = registeredType.projectedTypeName,
-        )
-        registerMetadata(
-            type = publicType,
-            projectedTypeName = registeredType.projectedTypeName,
-            helperType = publicType,
-            signature = signature,
-            isWindowsRuntimeType = true,
-        )
-    }
-
-    internal fun registerReferenceArrayType(
-        elementType: KClass<*>,
-        arrayType: KClass<*>,
-    ) {
-        TypeNameSupport.registerReferenceArrayType(elementType, arrayType)
-    }
-
-    private fun KClass<*>.windowsRuntimeStructType(): WinRTTypeId<*>? {
-        val signature = builtInStructSignatures[this] ?: return null
-        val projectedName = signature.removePrefix("struct(").substringBefore(';')
-        return WinRTTypeId(
-            kClass = this,
-            projectedTypeName = projectedName,
-            signature = signature,
-            isWindowsRuntimeType = true,
-        ).also(WinRTTypeRegistry::register)
-    }
-
-    private val builtInStructSignatures: Map<KClass<*>, String> = mapOf(
-        EventRegistrationToken::class to "struct(Windows.Foundation.EventRegistrationToken;i8)",
-    )
 }
 
 private fun exactAdd(left: Long, right: Long): Long {

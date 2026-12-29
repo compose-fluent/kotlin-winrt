@@ -40,7 +40,7 @@ class EventShutdownRegistrationNativeTest {
                                     var index = job.firstIndex
                                     while (index < job.states.size) {
                                         EventSourceShutdownRegistry.registerCallback(
-                                            job.owner, job.states[index].getWeakReferenceForCache(),
+                                            job.owner, job.states[index],
                                             EventRegistrationToken(index.toLong()), job.remove,
                                         )
                                         index += 2

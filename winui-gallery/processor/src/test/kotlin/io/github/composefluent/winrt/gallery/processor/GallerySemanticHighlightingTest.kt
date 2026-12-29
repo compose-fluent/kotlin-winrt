@@ -98,6 +98,7 @@ class GallerySemanticHighlightingTest {
         assertEquals(KotlinCodeKind.NamedArgument, kindAt("item = input"))
         assertEquals(KotlinCodeKind.Constructor, kindAt("Box(item"))
         assertEquals(KotlinCodeKind.Property, kindAt("box.item", 4))
+        assertEquals(KotlinCodeKind.Type, kindAt("State.Ready"))
         assertEquals(KotlinCodeKind.StaticProperty, kindAt("State.Ready", 6))
         assertEquals(KotlinCodeKind.StaticFunctionCall, kindAt("items(box"))
         assertEquals(KotlinCodeKind.StaticFunctionCall, kindAt("identity(input)"))

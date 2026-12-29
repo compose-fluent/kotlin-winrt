@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 object BooleanMarshaller {
     fun toAbi(value: Boolean): Byte = if (value) 1 else 0
 
@@ -12,6 +13,7 @@ object BooleanMarshaller {
     fun readFrom(source: RawAddress): Boolean = fromAbi(PlatformAbi.readInt8(source))
 }
 
+@InternalWinRTApi
 object CharMarshaller {
     fun toAbi(value: Char): Short = value.code.toShort()
 
@@ -24,6 +26,7 @@ object CharMarshaller {
     fun readFrom(source: RawAddress): Char = PlatformAbi.readChar16(source)
 }
 
+@InternalWinRTApi
 object GuidMarshaller {
     fun copyTo(value: Guid, destination: RawAddress) {
         value.writeTo(destination)

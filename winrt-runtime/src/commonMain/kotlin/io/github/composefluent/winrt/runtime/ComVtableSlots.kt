@@ -18,6 +18,7 @@ internal object IActivationFactoryVftblSlots {
     const val ActivateInstance = IInspectableVftblSlots.FirstCustom
 }
 
+@InternalWinRTApi
 object ReferenceTrackerVftblSlots {
     const val ConnectFromTrackerSource = 3
     const val DisconnectFromTrackerSource = 4

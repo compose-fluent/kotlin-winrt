@@ -11,6 +11,26 @@ private fun callWithStrings(receiver: ComObjectReference, slot: Int, first: Stri
 
 class EmptyHStringCallSiteTest {
     @Test
+    fun string_frames_preserve_utf16_and_terminators_after_growth_and_reuse() {
+        val suffix = "\u0000\ud800\u6c49"
+        for (length in listOf(15, 16, 17, 4096, 16, 15, 3, 0)) {
+            val value = if (length == 0) "" else "x".repeat(length - suffix.length) + suffix
+            acquireInitializedNativeHStringReferenceFrame(value).use { frame ->
+                acquireInitializedNativeHStringReferenceFrame("nested").use { nested ->
+                    assertEquals("nested", NativeStringMarshaller.fromAbi(nested.handle))
+                    assertEquals(value, NativeStringMarshaller.fromAbi(frame.handle))
+                    val terminator = PlatformAbi.slice(
+                        frame.utf16Chars,
+                        length.toLong() * Char.SIZE_BYTES,
+                        Char.SIZE_BYTES.toLong(),
+                    )
+                    assertEquals('\u0000', PlatformAbi.readChar16(terminator))
+                }
+            }
+        }
+    }
+
+    @Test
     fun empty_inputs_leave_the_next_hstring_frame_available_during_the_call() {
         // CsWinRT Marshalers.cs MarshalString.CreateMarshaler returns null for null/empty.
         // Probe the next available frame before and inside the ABI callback, without counters

@@ -1,6 +1,19 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 object WinRTDelegateBridge {
+    /**
+     * Borrows a projected callback argument for immediate ABI decoding.
+     * The caller keeps the reference alive. Never store or release this address.
+     */
+    fun borrowedInterfaceAbi(value: Any?): RawAddress = when (value) {
+        null -> RawAddress.Null
+        is RawAddress -> value
+        is RawComPtr -> value.asRawAddress()
+        is ComObjectReference -> value.pointer.asRawAddress()
+        else -> error("Expected a projected delegate parameter pointer.")
+    }
+
     /** Prepares the fixed interface entries once for a generated closed delegate type. */
     fun prepareDelegateStatic(
         descriptor: WinRTDelegateDescriptor,
@@ -239,6 +252,7 @@ object WinRTDelegateBridge {
  * intentionally a tiny common helper: the compiler owns the IID and value-kind
  * composition, while the runtime owns descriptor validation and caching.
  */
+@InternalWinRTApi
 fun createWinRTDelegateDescriptor(
     interfaceId: Guid,
     returnKind: WinRTDelegateValueKind,
@@ -252,6 +266,7 @@ fun createWinRTDelegateDescriptor(
 
 /** Preserves CsWinRT's statically determined parameter types at the callback boundary. */
 @kotlin.jvm.JvmOverloads
+@InternalWinRTApi
 fun createWinRTTypedDelegateDescriptor(
     interfaceId: Guid,
     returnKind: WinRTDelegateValueKind,
@@ -268,6 +283,7 @@ fun createWinRTTypedDelegateDescriptor(
     returnStructAdapter = returnStructAdapter,
 )
 
+@InternalWinRTApi
 class WinRTDelegateArgumentMarshaler internal constructor(
     private val handle: WinRTDelegateHandle?,
     private val reference: ComObjectReference?,

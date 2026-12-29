@@ -23,6 +23,25 @@ internal fun WinRTReferenceValueAdapter<*>.disposeElement(source: RawAddress) {
     if (value != null) value.disposeValue(source) else disposeAbi(PlatformAbi.readPointer(source))
 }
 
+// The scalar writer owns the failing element. Only the completed prefix was published.
+internal fun WinRTReferenceValueAdapter<*>.rollbackElements(data: RawAddress, written: Int, failure: Throwable): Nothing {
+    repeat(written) { index ->
+        failure.attemptRelease {
+            val slot = elementAt(data, index)
+            val value = valueAbi
+            if (value != null) {
+                failure.attemptRelease { value.disposeValue(slot) }
+                PlatformAbi.zeroBytes(slot, value.abiLayout.byteSize)
+            } else {
+                val abi = PlatformAbi.readPointer(slot)
+                PlatformAbi.writePointer(slot, PlatformAbi.nullPointer)
+                disposeAbi(abi)
+            }
+        }
+    }
+    throw failure
+}
+
 internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destination: RawAddress) {
     val nativeValue = valueAbi
     if (nativeValue != null) {
@@ -30,18 +49,15 @@ internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destinatio
         try {
             nativeValue.writeValue(requireNotNull(value), destination)
         } catch (error: Throwable) {
-            try { nativeValue.disposeValue(destination) } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
-            PlatformAbi.zeroBytes(destination, nativeValue.abiLayout.byteSize)
-            throw error
+            rollbackElements(destination, 1, error)
         }
         return
     }
-    val marshaler = createOutputMarshaler(value)
-    val abi = marshaler.abi
+    val abi = detachOutputAbi(value)
     try {
-        marshaler.use { PlatformAbi.writePointer(destination, abi) }
+        PlatformAbi.writePointer(destination, abi)
     } catch (error: Throwable) {
-        try { disposeAbi(abi) } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+        error.attemptRelease { disposeAbi(abi) }
         throw error
     }
 }
@@ -151,19 +167,78 @@ internal class CollectionArgumentCalls(private val kind: ComAbiValueKind) {
 }
 
 private val pointerArgumentCalls = CollectionArgumentCalls(ComAbiValueKind.Pointer)
+private val WinRTReferenceValueAdapter<*>.collectionArgumentKind: ComAbiValueKind
+    get() = valueAbi?.collectionArgumentKind ?: ComAbiValueKind.Pointer
 private val WinRTReferenceValueAdapter<*>.argumentCalls: CollectionArgumentCalls
     get() = valueAbi?.collectionCalls ?: pointerArgumentCalls
 
 private fun WinRTCollectionReferenceBase.invokeElements(slot: Int, call: PreparedComMethodCall, vararg words: Long): Int =
     comPtr.withCallPointer { pointer -> call.invoke(pointer, slot, words) }
 
+// Only helpers built directly from a COM owner can bypass the overridable
+// nullable accessors. Keep the zero address in its raw carrier until projection.
+internal fun <T> WinRTCollectionReferenceBase.projectedListGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    readListElement(index.toListIndex(), adapter) { position ->
+        readLeasedAddress(beginCallWithState(), adapter::failElementRead) { active ->
+            withVtablePointerResult(active, WinRTCollectionSlots.VectorGetAt, position) { hr, pointer ->
+                if (hr < 0) adapter.failElementRead(pointer, hr)
+                pointer
+            }
+        }
+    }
+
+private fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, hr: Int): Nothing =
+    try {
+        throwHResultFailure(HResult(hr), "WinRT call")
+    } catch (failure: Throwable) {
+        failElementRead(pointer, failure)
+    }
+
+@PublishedApi
+internal fun WinRTReferenceValueAdapter<*>.rejectLookupValue(pointer: RawAddress, hr: Int) {
+    if (hr != KnownHResults.E_BOUNDS.value) failElementRead(pointer, hr)
+    if (!PlatformAbi.isNull(pointer)) disposeAbi(pointer)
+}
+
+@PublishedApi
+internal fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, failure: Throwable): Nothing {
+    if (PlatformAbi.isNull(pointer)) throw failure
+    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { disposeAbi(pointer) }
+}
+
+internal fun ComObjectReference.projectedStringGet(index: Int): String {
+    val position = index.toListIndex()
+    return withLeasedPointer { active -> projectedStringGetAt(active, WinRTCollectionSlots.VectorGetAt, position) }
+}
+
+internal expect fun projectedStringGetAt(instance: RawComPtr, slot: Int, index: UInt): String
+
+internal expect fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int
+
+internal fun ComObjectReference.projectedVectorSize(): Int =
+    withLeasedPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
+        .toUInt().toIntChecked("IVector.Size")
+
+private fun Int.toListIndex(): UInt {
+    require(this >= 0) { "index must be non-negative." }
+    return toUInt()
+}
+
+internal fun <T> WinRTVectorReference.listGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    getElement(index.toListIndex(), adapter)
+
+internal fun <T> WinRTVectorViewReference.listGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    getElement(index.toListIndex(), adapter)
+
 internal fun <T> WinRTVectorReference.getElement(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
-    if (adapter.valueAbi == null) adapter.projectOwnedAbi(getAtAbiOrNull(index) ?: RawAddress.Null)
-    else getValueAt(index, adapter)
+    readListElement(index, adapter) { getAtAbiOrNull(it) ?: RawAddress.Null }
 
 internal fun <T> WinRTVectorViewReference.getElement(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
-    if (adapter.valueAbi == null) adapter.projectOwnedAbi(getAtAbiOrNull(index) ?: RawAddress.Null)
-    else getValueAt(index, adapter)
+    readListElement(index, adapter) { getAtAbiOrNull(it) ?: RawAddress.Null }
+
+private inline fun <T> WinRTCollectionReferenceBase.readListElement(
+    index: UInt, adapter: WinRTReferenceValueAdapter<T>, readPointer: (UInt) -> RawAddress,
+): T = if (adapter.valueAbi == null) adapter.projectOwnedAbi(readPointer(index)) else getValueAt(index, adapter)
 
 private fun <T> WinRTCollectionReferenceBase.getValueAt(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
     adapter.readValueResult({
@@ -239,78 +314,225 @@ private fun WinRTCollectionReferenceBase.hasElementWord(word: Long, calls: Colle
         invokeKeyResult(WinRTCollectionSlots.MapHasKey, word, result, calls)
     }
 
-internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(key: K, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>): V? {
-    return keyAdapter.withElementWord(key) { word ->
-        val calls = keyAdapter.valueAbi?.collectionCalls
-        if (!hasElementWord(word, calls)) null else valueAdapter.readElementResult { result ->
-            invokeKeyResult(WinRTCollectionSlots.MapLookup, word, result, calls)
-        }
+internal fun <K, V> WinRTMapReference.insertElement(
+    key: K, value: V, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>,
+) {
+    // Keep both inputs alive through Insert, without nesting the key and value
+    // encoder bodies for each combination of reference, scalar and struct.
+    keyAdapter.withElementWord(key) { keyWord ->
+        insertWithKey(keyWord, keyAdapter, value, valueAdapter)
     }
 }
 
-internal fun <K, V> WinRTMapReference.insertElement(key: K, value: V, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>) {
-    keyAdapter.withElementWord(key) { keyWord ->
-        valueAdapter.withElementWord(value) { valueWord ->
-            if (keyAdapter.valueAbi == null && valueAdapter.valueAbi == null) insert(RawAddress(keyWord), RawAddress(valueWord))
-            else RawAbiResultSupport.booleanResult { result ->
-                invokeElements(WinRTCollectionSlots.MapInsert, keyAdapter.argumentCalls.insert(valueAdapter.elementAbiKind),
-                    keyWord, valueWord, result.value)
+private fun <V> WinRTMapReference.insertWithKey(
+    keyWord: Long, keyAdapter: WinRTReferenceValueAdapter<*>, value: V, valueAdapter: WinRTReferenceValueAdapter<V>,
+) {
+    valueAdapter.withElementWord(value) { valueWord ->
+        if (keyAdapter.valueAbi == null && valueAdapter.valueAbi == null) insert(RawAddress(keyWord), RawAddress(valueWord))
+        else insertWords(keyWord, valueWord, keyAdapter.argumentCalls.insert(valueAdapter.collectionArgumentKind))
+    }
+}
+
+private fun WinRTMapReference.insertWords(key: Long, value: Long, call: PreparedComMethodCall) {
+    RawAbiResultSupport.booleanResult { result ->
+        invokeElements(WinRTCollectionSlots.MapInsert, call, key, value, result.value)
+    }
+}
+
+// A successful Lookup may return null. Keep absence distinct until the operation
+// finishes without a result wrapper, a second HasKey, or a second key marshaler.
+private object MissingMapEntry
+
+private fun <K, V> WinRTCollectionReferenceBase.findEntry(
+    key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)?, expected: Map.Entry<K, V>?, remove: Boolean, preflight: Boolean = true,
+): Any? {
+    if (keyMarshaller != null && keys.valueAbi == null && values.valueAbi == null) {
+        return keyMarshaller(key).use { marshaled ->
+            val keyAbi = marshaled.abi
+            // Caller-supplied references may implement the slots in Kotlin.
+            if (preflight) {
+                val present = if (this is WinRTMapViewReference) hasKey(keyAbi) else (this as WinRTMapReference).hasKey(keyAbi)
+                if (!present) return MissingMapEntry
+            }
+            val previous = lookupProjectedOrNull(keyAbi, values, MissingMapEntry)
+            matchEntryWord(keyAbi.value, null, previous, expected, remove)
+        }
+    }
+    return keys.withElementWord(key) { word ->
+        val calls = keys.valueAbi?.collectionCalls
+        val previous = lookupEntryWord(word, calls, values, preflight)
+        matchEntryWord(word, calls, previous, expected, remove)
+    }
+}
+
+private fun WinRTCollectionReferenceBase.lookupEntryWord(
+    word: Long, calls: CollectionArgumentCalls?, values: WinRTReferenceValueAdapter<*>, preflight: Boolean,
+): Any? {
+    if (calls == null && !values.usesValueAbi) {
+        return acquireNativeScalarScratchFrame(clear = true).use { frame ->
+            comPtr.tryGetProjectedMapValue(RawAddress(word), frame.pointer, values, MissingMapEntry, preflight)
+        }
+    }
+    val checkFirst = preflight || comPtr.preferHasKey
+    if (checkFirst && !hasElementWord(word, calls)) return MissingMapEntry
+    return values.readElementResult { result ->
+        val hr = invokeKeyResult(WinRTCollectionSlots.MapLookup, word, result, calls)
+        if (hr == KnownHResults.E_BOUNDS.value) return MissingMapEntry
+        if (!checkFirst && (hr == KnownHResults.E_FAIL.value || hr == 0x80070002.toInt())) {
+            val present = try { hasElementWord(word, calls) } catch (_: WinRTRuntimeException) { true }
+            if (!present) {
+                comPtr.preferHasKey = true
+                return MissingMapEntry
             }
         }
+        hr
     }
 }
 
-internal fun <K> WinRTMapReference.removeElement(key: K, adapter: WinRTReferenceValueAdapter<K>) {
-    adapter.withElementWord(key) { word ->
-        if (adapter.valueAbi == null) remove(RawAddress(word))
-        else WinRTPlatformApi.checkSucceededRaw(invokeElements(WinRTCollectionSlots.MapRemove, adapter.argumentCalls.unary, word))
+private fun WinRTCollectionReferenceBase.matchEntryWord(
+    word: Long, calls: CollectionArgumentCalls?, previous: Any?,
+    expected: Map.Entry<*, *>?, remove: Boolean,
+): Any? {
+    if (previous === MissingMapEntry || expected != null && previous != expected.value) return MissingMapEntry
+    if (remove) {
+        // IMap has no compare-and-remove operation. A concurrent deletion can
+        // still win after a successful Lookup. Only Remove's E_BOUNDS is a miss.
+        if (calls == null) {
+            try {
+                (this as WinRTMapReference).remove(RawAddress(word))
+            } catch (error: WinRTRuntimeException) {
+                if (error.hResult != KnownHResults.E_BOUNDS) throw error
+                return MissingMapEntry
+            }
+        } else {
+            val hr = invokeElements(WinRTCollectionSlots.MapRemove, calls.unary, word)
+            if (hr == KnownHResults.E_BOUNDS.value) return MissingMapEntry
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
     }
+    return previous
+}
+
+internal fun <K, V> WinRTCollectionReferenceBase.matchesEntry(
+    entry: Map.Entry<K, V>, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    remove: Boolean = false, keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null,
+): Boolean = findEntry(entry.key, keys, values, keyMarshaller, entry, remove) !== MissingMapEntry
+
+@Suppress("UNCHECKED_CAST")
+internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(
+    key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null, remove: Boolean = false, preflight: Boolean = remove,
+): V? {
+    val previous = findEntry(key, keys, values, keyMarshaller, expected = null, remove, preflight)
+    return if (previous === MissingMapEntry) null else previous as V?
 }
 
 /** CsWinRT Marshaler<T> uses contiguous TAbi arrays for enums and structs too. */
 @Suppress("UNCHECKED_CAST")
 internal fun <T> valueElementMarshaler(adapter: WinRTReferenceValueAdapter<T>): Marshaler<T> {
-    val value = requireNotNull(adapter.valueAbi)
-    fun createArray(values: Array<out T?>?): WinRTAbiArray? = values?.let {
-        val length = it.size
-        val data = value.createTransferredArray(it)
-        WinRTAbiArray(length, data, AutoCloseable { value.disposeOwnedArray(length, data) })
-    }
-    fun read(abi: Any?): T? = when (abi) {
-        null -> null
-        is RawAddress -> adapter.readElement(abi)
-        else -> adapter.readElementArgument(abi)
-    }
-    fun write(item: T?, destination: RawAddress) {
-        if (item == null) PlatformAbi.zeroBytes(destination, value.abiLayout.byteSize)
-        else adapter.writeElement(item, destination)
-    }
-    return Marshaler(
-        abiCategory = WinRTAbiCategory.VALUE,
-        createMarshalerImpl = { item -> createArray(arrayOf<Any?>(item) as Array<T?>) },
-        getAbiImpl = { carrier -> (carrier as? WinRTAbiArray)?.data ?: carrier },
-        fromAbiImpl = ::read,
-        fromManagedImpl = { item -> value.createTransferredArray(arrayOf<Any?>(item)) },
-        copyAbiImpl = { abi, destination -> write(read(abi), destination) },
-        copyManagedImpl = ::write,
-        disposeMarshalerImpl = { (it as? WinRTAbiArray)?.close() },
-        disposeAbiImpl = { if (it is RawAddress) value.disposeOwnedArray(1, it) },
-        createMarshalerArrayImpl = ::createArray,
-        fromAbiArrayImpl = { length, data -> value.readOwnedArray(length, data)?.toList() as List<T?>? },
-        fromManagedArrayImpl = ::createArray,
-        copyManagedArrayImpl = { values, destination ->
+    val abi = requireNotNull(adapter.valueAbi)
+    return Marshaler(WinRTAbiCategory.VALUE, object : MarshalerCodec<T>() {
+        override fun createInput(value: T?): Any? = createInputArray(arrayOf<Any?>(value) as Array<T?>)
+        override fun getAbi(value: Any?): Any? = (value as? WinRTAbiArray)?.data ?: value
+        override fun fromAbi(value: Any?): T? = when (value) {
+            null -> null
+            is RawAddress -> adapter.readElement(value)
+            else -> adapter.readElementArgument(value)
+        }
+
+        override fun fromManaged(value: T?): Any = abi.createTransferredArray(arrayOf<Any?>(value))
+        override fun copyAbi(value: Any?, destination: RawAddress) = copyManaged(fromAbi(value), destination)
+        override fun copyManaged(value: T?, destination: RawAddress) {
+            if (value == null) PlatformAbi.zeroBytes(destination, abi.abiLayout.byteSize)
+            else adapter.writeElement(value, destination)
+        }
+
+        override fun disposeInput(value: Any?) {
+            (value as? WinRTAbiArray)?.close()
+        }
+
+        override fun disposeAbi(value: Any?) {
+            if (value is RawAddress) abi.disposeOwnedArray(1, value)
+        }
+
+        override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? =
+            values?.let { ownedArray(it.size, abi.createTransferredArray(it)) }
+
+        override fun createFillArray(length: Int): WinRTAbiArray =
+            ownedArray(length, abi.allocateZeroedArray(length))
+
+        private fun ownedArray(length: Int, data: RawAddress): WinRTAbiArray =
+            WinRTAbiArray(length, data, AutoCloseable { abi.disposeOwnedArray(length, data) })
+
+        override fun fromAbiArray(length: Int, data: RawAddress): List<T?>? =
+            abi.readOwnedList(length, data) as List<T?>?
+
+        override fun copyManagedArray(values: Array<out T?>?, destination: RawAddress) {
+            if (values == null) return
             var written = 0
             try {
-                values?.forEachIndexed { index, item -> write(item, adapter.elementAt(destination, index)); written++ }
-            } catch (error: Throwable) {
-                repeat(written) { index ->
-                    try { adapter.disposeElement(adapter.elementAt(destination, index)) }
-                    catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+                while (written < values.size) {
+                    copyManaged(values[written], adapter.elementAt(destination, written))
+                    written++
                 }
-                throw error
+            } catch (error: Throwable) {
+                adapter.rollbackElements(destination, written, error)
             }
-        },
-        disposeMarshalerArrayImpl = { it?.close() },
-        disposeAbiArrayImpl = value::disposeOwnedArray,
-    )
+        }
+
+        override fun disposeAbiArray(length: Int, data: RawAddress) = abi.disposeOwnedArray(length, data)
+    })
+}
+
+internal fun FusedClosedCollectionOwner.vectorSize(): Int =
+    withVectorPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
+        .toUInt().toIntChecked("IVector.Size")
+
+@Suppress("UNCHECKED_CAST")
+internal fun <T> FusedClosedCollectionOwner.vectorGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T {
+    val position = index.toListIndex()
+    val slot = WinRTCollectionSlots.VectorGetAt
+    if (preferDirectVectorSlots && adapter === WinRTReferenceValueAdapters.string) {
+        return withVectorPointer { projectedStringGetAt(it, slot, position) } as T
+    }
+    if (adapter.valueAbi != null) return adapter.readValueResult({
+        withVectorPointer { readIndexedScalarBits(it, slot, position) }
+    }) { result ->
+        withVectorPointer { winRTDirectInvokeHResultUInt32Address(it, slot, position, result) }
+    }
+    var result = RawAddress.Null
+    try {
+        withVectorPointer { active ->
+            withVtablePointerResult(active, slot, position) { hr, pointer ->
+                result = pointer
+                WinRTPlatformApi.checkSucceededRaw(hr)
+            }
+        }
+    } catch (failure: Throwable) {
+        adapter.failElementRead(result, failure)
+    }
+    return adapter.projectOwnedAbi(result)
+}
+
+internal fun <T> FusedClosedCollectionOwner.vectorIndexOf(
+    value: T, adapter: WinRTReferenceValueAdapter<T>, slot: Int,
+): Int = adapter.withElementWord(value) { word ->
+    RawObjectAbiSupport.indexOfResult({ indexOut, foundOut ->
+        withVectorPointer { active ->
+            adapter.argumentCalls.indexOf.invoke(active, slot, longArrayOf(word, indexOut.value, foundOut.value))
+        }
+    }) { found, index -> if (found) index.toIntChecked("IndexOf") else -1 }
+}
+
+internal fun <T> FusedClosedCollectionOwner.vectorWrite(
+    slot: Int, value: T, adapter: WinRTReferenceValueAdapter<T>, index: UInt = 0u,
+) {
+    adapter.withElementWord(value) { word ->
+        val hr = withVectorPointer { active ->
+            if (slot == WinRTCollectionSlots.VectorAppend) adapter.argumentCalls.unary.invoke(active, slot, longArrayOf(word))
+            else adapter.argumentCalls.indexed.invoke(active, slot, longArrayOf(index.toLong(), word))
+        }
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
 }

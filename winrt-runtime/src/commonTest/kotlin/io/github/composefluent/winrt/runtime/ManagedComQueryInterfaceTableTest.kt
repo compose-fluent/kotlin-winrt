@@ -21,6 +21,14 @@ class ManagedComQueryInterfaceTableTest {
             val slot = IInspectableVftblSlots.FirstCustom
             val table = PlatformAbi.readPointer(a)
             val longerTable = PlatformAbi.readPointer(c)
+            val cell = RawAddress(host.interfaceObjectBaseWord + host.interfaceObjectSizeBytes)
+            val queryTable = PlatformAbi.readPointerAt(a, managedComQueryInterfaceTableSlot)
+            assertNotEquals(RawAddress.Null, queryTable)
+            for (record in listOf(a, b, c)) {
+                assertEquals(host.platformHandle, PlatformAbi.readPointerAt(record, managedComInboundBindingSlot))
+                assertEquals(cell, PlatformAbi.readPointerAt(record, managedComReferenceCounterSlot))
+                assertEquals(queryTable, PlatformAbi.readPointerAt(record, managedComQueryInterfaceTableSlot))
+            }
             assertNotEquals(a, b)
             assertEquals(table, PlatformAbi.readPointer(b))
             assertNotEquals(table, longerTable)
@@ -124,11 +132,12 @@ class ManagedComQueryInterfaceTableTest {
                     allocation.writeInt64(offset, -1L)
                     offset += Long.SIZE_BYTES
                 }
-                initializeManagedComQueryInterfaceTable(
-                    allocation, tableOffset, shape, allocation, 0L, 1, tableOffset, RawAddress.Null,
+                val table = writeManagedComQueryInterfaceTable(
+                    allocation, tableOffset, shape, allocation.pointer, RawAddress.Null,
                 )
-                val table = RawAddress(allocation.pointer.value + tableOffset)
-                assertEquals(table, PlatformAbi.readPointerAt(allocation.pointer, managedComQueryInterfaceTableSlot))
+                assertEquals(RawAddress(allocation.pointer.value + tableOffset), table)
+                // The writer must not publish the table until all record fields are ready.
+                assertEquals(-1L, PlatformAbi.readPointerAt(allocation.pointer, managedComQueryInterfaceTableSlot).value)
                 assertEquals(1L, PlatformAbi.readInt64(table))
                 assertEquals(RawAddress.Null, PlatformAbi.readPointerAt(table, managedComQueryInterfaceTableForwardTargetWord))
                 assertEquals(allocation.pointer, PlatformAbi.readPointerAt(table, managedComQueryInterfaceTableObjectBaseWord))

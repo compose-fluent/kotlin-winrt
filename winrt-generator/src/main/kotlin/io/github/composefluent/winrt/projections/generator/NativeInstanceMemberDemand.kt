@@ -1,7 +1,7 @@
 package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.KModifier
-import com.squareup.kotlinpoet.TypeSpec
+import io.github.composefluent.winrt.compiler.ProjectionMemberId as Member
 import io.github.composefluent.winrt.metadata.*
 
 /** Local implementation slicing, never a published contract transformation.
@@ -15,32 +15,75 @@ class NativeInstanceMemberDemand private constructor(
     private val omittedSurfaces: Set<String>,
     internal val ccwInputTypes: Set<String>,
     private val constructionTypes: Set<String>?,
+    internal val identityOnly: Boolean,
 ) {
     internal fun retainsFactories(owner: String): Boolean = constructionTypes?.contains(owner) != false
     internal fun retain(owner: String, name: String): Boolean = name !in omittedMembers[owner].orEmpty()
+
+    internal fun dependencies(model: WinRTMetadataModel, abiOnlyInterfaces: Set<String>): WinRTMetadataModel =
+        model.copy(namespaces = model.namespaces.map { namespace ->
+            namespace.copy(types = namespace.types.map { type ->
+                if (type.qualifiedName in abiOnlyInterfaces) type else dependencyShape(type)
+            })
+        })
+
+    private fun dependencyShape(type: WinRTTypeDefinition): WinRTTypeDefinition {
+        val owner = type.qualifiedName
+        if (constructionTypes == null || omittedMembers[owner].isNullOrEmpty() || owner in ccwInputTypes) return type
+        // Keep unknown special methods, constructors, factories and static surfaces. Accessors
+        // also occur as MethodDefs, so discarding only a PropertyDef would keep the same edge.
+        val omittedAccessors = mutableSetOf<String>()
+        val properties = type.properties.filter { property ->
+            val keep = property.isStatic || retain(owner, property.name.replaceFirstChar(Char::lowercase))
+            if (!keep) {
+                property.getterMethodName?.let(omittedAccessors::add)
+                property.setterMethodName?.let(omittedAccessors::add)
+            }
+            keep
+        }
+        val events = type.events.filter { event ->
+            val keep = event.isStatic || retain(owner, event.name.replaceFirstChar(Char::lowercase))
+            if (!keep) {
+                event.addMethodName?.let(omittedAccessors::add)
+                event.removeMethodName?.let(omittedAccessors::add)
+            }
+            keep
+        }
+        val methods = type.methods.filter { method ->
+            when {
+                method.isOrdinaryProjectedMethod() -> retain(owner, method.projectedMethodName())
+                method.isSpecialName && !method.isStatic -> method.name !in omittedAccessors
+                else -> true
+            }
+        }
+        return type.copy(methods = methods, properties = properties, events = events)
+    }
 
     // Forwarding proxy caches only: fast-ABI object-reference caches may be shared
     // with other retained interfaces and must not be removed by this predicate.
     internal fun requiresInstanceSurface(owner: String): Boolean = owner !in omittedSurfaces
 
-    internal fun apply(type: TypeSpec, plan: KotlinTypeProjectionPlan): TypeSpec {
-        val omitted = omittedMembers[plan.type.qualifiedName].orEmpty()
-        fun prune(type: TypeSpec): TypeSpec = type.toBuilder().apply {
-            funSpecs.removeAll { !it.isConstructor && it.name in omitted }
-            propertySpecs.removeAll { it.name in omitted }
-            // Metadata/factory objects contain ABI slots and static entry points, not
-            // instance dispatch. Only the RCW nested class shares this member surface.
-            typeSpecs.replaceAll { if (it.name == "NativeProjection") prune(it) else it }
-        }.build()
-        return prune(type)
-    }
-
     companion object {
         fun create(model: WinRTMetadataModel, members: Set<String>, exposedTypes: Set<String>,
             constructionTypes: Set<String>? = null, staticMembers: Set<String>? = null,
-            abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand {
-            val plans = KotlinProjectionPlanner().plan(model)
-            val byName = plans.associateBy { it.type.qualifiedName }
+            abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand =
+            create(
+                KotlinProjectionPlanner().declarations(model).types.associateBy { it.type.qualifiedName },
+                members, exposedTypes, constructionTypes, staticMembers, abiOnlyInterfaces,
+            )
+
+        internal fun create(
+            byName: Map<String, KotlinTypeProjectionPlan>,
+            members: Set<String>,
+            exposedTypes: Set<String>,
+            constructionTypes: Set<String>?,
+            staticMembers: Set<String>?,
+            abiOnlyInterfaces: Set<String>,
+            identityOnly: Boolean = false,
+            producerForType: ProjectionProducerLookup? = null,
+        ): NativeInstanceMemberDemand {
+            val memberIds = members.map(Member::decode)
+            val plans = byName.values
             // Null is the complete-contract/legacy caller mode. Only a complete v4
             // business manifest authorizes removing unreferenced construction bodies.
             val factoryTypes = constructionTypes?.let { roots ->
@@ -50,77 +93,63 @@ class NativeInstanceMemberDemand private constructor(
                     if (!result.add(canonical)) return
                     byName[canonical]?.type?.baseTypeName?.let(::keep)
                 }
-                (roots + exposedTypes + members.filter { it.substringAfter('\t') == "*" }
-                    .map { it.substringBefore('\t') }).forEach(::keep)
+                (roots + exposedTypes + memberIds.filter { it.name == "*" }.map { it.owner }).forEach(::keep)
                 result
             }
-            data class Member(val owner: String, val name: String)
-            val edges = mutableMapOf<Member, MutableSet<Member>>()
-            fun connect(left: Member, right: Member) {
-                edges.getOrPut(left) { mutableSetOf() } += right
-                edges.getOrPut(right) { mutableSetOf() } += left
-            }
+            val families = MemberFamilies()
             val namesByType = mutableMapOf<String, Set<String>>()
-            val bindingMembers = mutableMapOf<Member, String>()
-            val staticBindingMembers = mutableMapOf<Member, Set<String>>()
-            val retained = mutableSetOf<Member>()
+            val staticInputs = mutableSetOf<String>()
+            val pending = mutableListOf<CcwInputSlot>()
             plans.forEach { plan ->
                 val owner = plan.type.qualifiedName
-                mergedStaticMethods(plan, plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod))
-                    .forEach { method ->
-                        staticBindingMembers[Member(owner, staticMethodBindingName(plan, method))] = setOf(method.projectedMethodName())
-                    }
-                mergedStaticProperties(plan, plan.type.properties.filter { it.isStatic }).forEach { property ->
-                    for (accessor in listOf("GETTER", "SETTER")) {
-                        staticBindingMembers[Member(owner, "STATIC_${property.name.uppercase()}_${accessor}_SLOT")] =
-                            setOf(property.name.replaceFirstChar(Char::lowercase))
+                plan.collectStaticCcwInputs(staticMembers, staticInputs)
+                val inputs = if (owner in abiOnlyInterfaces) emptyMap() else plan.instanceCcwInputs()
+                if (inputs.isNotEmpty()) pending.addAll(inputs.values)
+
+                val names = linkedSetOf<String>()
+                fun alias(primary: String, secondary: String) {
+                    names += secondary
+                    if (secondary != primary) families.connect(Member(owner, secondary), Member(owner, primary))
+                }
+                for (method in plan.type.methods) {
+                    if (!method.isOrdinaryProjectedMethod()) continue
+                    val name = method.projectedMethodName()
+                    names += name
+                    alias(name, authoringInvokeBridgeName(method))
+                    if (inputs.isEmpty() && plan.type.kind != WinRTTypeKind.RuntimeClass) continue
+                    val slot = method.abiSlotConstantName(plan.type.methods)
+                    inputs[slot]?.member = Member(owner, name)
+                    if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
+                        val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot } ?: continue
+                        val modifiers = plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
+                        alias(name, method.projectedRuntimeClassMethodName(plan, modifiers, producerForType))
+                        // Legacy manifests cannot distinguish protected callbacks from an exposed hierarchy.
+                        if (constructionTypes == null && KModifier.PROTECTED in modifiers) families.keep(Member(owner, name))
                     }
                 }
-                (plan.type.events.filter { it.isStatic } + plan.staticInterfaceNames
-                    .mapNotNull(plan.typesByQualifiedName::get).flatMap { it.events }).forEach { event ->
-                    for (accessor in listOf("ADD", "REMOVE")) {
-                        staticBindingMembers[Member(owner, "STATIC_${event.name.uppercase()}_${accessor}_SLOT")] =
-                            setOf(event.name.replaceFirstChar(Char::lowercase), "add${event.name}", "remove${event.name}")
+                for (property in plan.type.properties) {
+                    if (property.isStatic) continue
+                    val name = property.name.replaceFirstChar(Char::lowercase)
+                    if (inputs.isNotEmpty()) {
+                        val slot = property.name.uppercase()
+                        inputs["${slot}_GETTER_SLOT"]?.member = Member(owner, name)
+                        inputs["${slot}_SETTER_SLOT"]?.member = Member(owner, name)
                     }
+                    names += name
                 }
-                val local = buildList<Set<String>> {
-                    plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
-                        bindingMembers[Member(owner, method.abiSlotConstantName(plan.type.methods))] = method.projectedMethodName()
-                        val names = mutableSetOf(method.projectedMethodName(), authoringInvokeBridgeName(method))
-                        if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
-                            val binding = plan.instanceMemberBindings.firstOrNull {
-                                it.bindingName == method.abiSlotConstantName(plan.type.methods)
-                            }
-                            if (binding != null) {
-                                val modifiers = runtimeClassMemberModifiers(plan, binding)
-                                names += method.projectedRuntimeClassMethodName(plan, modifiers)
-                                // Older callers do not describe construction/exposure fully.
-                                // With a complete manifest, keepHierarchy below roots the
-                                // callback family only for actual exposed implementations.
-                                if (constructionTypes == null && KModifier.PROTECTED in modifiers)
-                                    retained += names.map { Member(owner, it) }
-                            }
-                        }
-                        add(names)
+                for (event in plan.type.events) {
+                    if (event.isStatic) continue
+                    val name = event.name.replaceFirstChar(Char::lowercase)
+                    if (inputs.isNotEmpty()) {
+                        val slot = event.name.uppercase()
+                        inputs["${slot}_ADD_SLOT"]?.member = Member(owner, name)
+                        inputs["${slot}_REMOVE_SLOT"]?.member = Member(owner, name)
                     }
-                    plan.type.properties.filterNot { it.isStatic }.forEach {
-                        for (accessor in listOf("GETTER", "SETTER")) {
-                            bindingMembers[Member(owner, "${it.name.uppercase()}_${accessor}_SLOT")] = it.name.replaceFirstChar(Char::lowercase)
-                        }
-                        add(setOf(it.name.replaceFirstChar(Char::lowercase)))
-                    }
-                    plan.type.events.filterNot { it.isStatic }.forEach {
-                        for (accessor in listOf("ADD", "REMOVE")) {
-                            bindingMembers[Member(owner, "${it.name.uppercase()}_${accessor}_SLOT")] = it.name.replaceFirstChar(Char::lowercase)
-                        }
-                        add(setOf(it.name.replaceFirstChar(Char::lowercase), "add${it.name}", "remove${it.name}"))
-                    }
+                    names += name
+                    alias(name, "add${event.name}")
+                    alias(name, "remove${event.name}")
                 }
-                local.forEach { family ->
-                    val first = Member(owner, family.first())
-                    family.forEach { connect(first, Member(owner, it)) }
-                }
-                namesByType[owner] = local.flatten().toSet()
+                namesByType[owner] = names
             }
             fun parents(owner: String): List<String> = byName[owner]?.type?.let { type ->
                 (listOfNotNull(type.baseTypeName, type.defaultInterfaceName) +
@@ -137,20 +166,20 @@ class NativeInstanceMemberDemand private constructor(
                     surface(it, visiting + owner)
                 }).also { surfaces[owner] = it }
             }
+            val objectMethods = listOf("equals", "hashCode", "toString")
             plans.forEach { plan ->
                 val owner = plan.type.qualifiedName
-                surface(owner)
+                val members = surface(owner)
                 parents(owner).forEach { parent ->
-                    surface(parent).forEach { name -> connect(Member(owner, name), Member(parent, name)) }
+                    surface(parent).forEach { name -> families.connect(Member(owner, name), Member(parent, name)) }
                 }
-                surface(owner).filter { it in setOf("equals", "hashCode", "toString") }
-                    .forEach { retained += Member(owner, it) }
+                for (name in objectMethods) {
+                    if (name in members) families.keep(Member(owner, name))
+                }
             }
             val fullTypes = exposedTypes.toMutableSet()
-            members.forEach { edge ->
-                val owner = edge.substringBefore('\t')
-                val name = edge.substringAfter('\t')
-                if (name == "*") fullTypes += owner else retained += Member(owner, name)
+            memberIds.forEach { edge ->
+                if (edge.name == "*") fullTypes += edge.owner else families.keep(edge)
             }
             // The existing generator owns callback and mapped/generic obligations.
             // Preserve their complete member sets rather than duplicating ABI categories.
@@ -178,47 +207,121 @@ class NativeInstanceMemberDemand private constructor(
             fun keepHierarchy(name: String) {
                 val canonical = name.substringBefore('<').removeSuffix("?")
                 if (!seen.add(canonical)) return
-                retained += surface(canonical).map { Member(canonical, it) }
+                surface(canonical).forEach { families.keep(Member(canonical, it)) }
                 val type = byName[canonical]?.type ?: return
                 type.baseTypeName?.let(::keepHierarchy)
                 type.defaultInterfaceName?.let(::keepHierarchy)
                 type.implementedInterfaces.forEach { keepHierarchy(it.interfaceName) }
             }
             fullTypes.forEach(::keepHierarchy)
-            // Bidirectional dispatch obligations: a retained interface requires its
-            // implementations, and a retained override requires its base declaration.
-            // Unrelated homonyms have no edge. Overloads/accessors remain one local family.
             val ccwInputTypes = mutableSetOf<String>()
-            // CsWinRT InteropTypeDiscovery recursively discovers dependencies of exposed
-            // implementations. A newly required CCW keeps its full ABI surface, whose
-            // parameters can require further CCWs; converge before emitting any bodies.
-            do {
-                val pending = ArrayDeque(retained)
-                while (pending.isNotEmpty()) {
-                    edges[pending.removeFirst()].orEmpty().forEach { if (retained.add(it)) pending.addLast(it) }
+            fun requireInput(name: String) {
+                if (byName[name]?.type?.kind == WinRTTypeKind.Interface && ccwInputTypes.add(name)) {
+                    keepHierarchy(name)
                 }
-                val discovered = plans.projectedInterfaceCcwInputPlans(retainStaticBinding = { plan, binding ->
-                    val owner = plan.type.qualifiedName
-                    val name = staticBindingMembers[Member(owner, binding.bindingName)]
-                    // Unknown bindings remain conservative. Known static members use
-                    // exactly the same family/wildcard demand as their emitted body.
-                    name == null || retainsNativeStaticMember(staticMembers, owner, *name.toTypedArray())
-                }) { plan, binding ->
-                    val owner = plan.type.qualifiedName
-                    val name = bindingMembers[Member(owner, binding.bindingName)]
-                    owner !in abiOnlyInterfaces && (name == null || Member(owner, name) in retained)
-                }.map { it.type.qualifiedName }.filter { it !in ccwInputTypes }
-                ccwInputTypes += discovered
-                discovered.forEach(::keepHierarchy)
-            } while (discovered.isNotEmpty())
+            }
+
+            // A kept CCW can make further input slots reachable. Revisit only
+            // those slots. An unrecognized binding must remain conservative.
+            staticInputs.forEach(::requireInput)
+            do {
+                val previous = ccwInputTypes.size
+                pending.removeAll { input ->
+                    val member = input.member
+                    if (member != null && member !in families) return@removeAll false
+                    input.types.forEach(::requireInput)
+                    true
+                }
+            } while (ccwInputTypes.size != previous)
             val omitted = surfaces.mapValues { (owner, names) ->
-                names.filterTo(sortedSetOf()) { Member(owner, it) !in retained }
+                names.filterTo(sortedSetOf()) { Member(owner, it) !in families }
             }.toSortedMap()
             return NativeInstanceMemberDemand(omitted, surfaces.filter { (owner, names) ->
                 names.isNotEmpty() && omitted.getValue(owner).containsAll(names)
-            }.keys, ccwInputTypes, factoryTypes)
+            }.keys, ccwInputTypes, factoryTypes, identityOnly)
         }
     }
+}
+
+private class CcwInputSlot {
+    val types = mutableListOf<String>()
+    var member: Member? = null
+}
+
+// Keep only parameter slots which can require a CCW. A binding can take more
+// than one projected interface. Resolve its member when visiting declarations.
+private fun KotlinTypeProjectionPlan.instanceCcwInputs(): Map<String, CcwInputSlot> {
+    if (instanceMemberBindings.isEmpty()) return emptyMap()
+    val inputs = mutableMapOf<String, CcwInputSlot>()
+    for (binding in instanceMemberBindings) {
+        binding.parameterBindings.forEachProjectedInterface { input ->
+            inputs.getOrPut(binding.bindingName, ::CcwInputSlot).types += input
+        }
+    }
+    return inputs
+}
+
+private fun KotlinTypeProjectionPlan.collectStaticCcwInputs(demand: Set<String>?, inputs: MutableSet<String>) {
+    // Avoid merging static declarations for owners without interface parameters.
+    var namesBySlot: Map<String, Array<String>>? = null
+    for (binding in staticMemberBindings) {
+        binding.parameterBindings.forEachProjectedInterface { input ->
+            val slots = namesBySlot ?: staticInputMembers(this).also { namesBySlot = it }
+            val names = slots[binding.bindingName]
+            if (names == null || retainsNativeStaticMember(demand, type.qualifiedName, *names)) inputs += input
+        }
+    }
+}
+
+private fun staticInputMembers(plan: KotlinTypeProjectionPlan): Map<String, Array<String>> {
+    val names = mutableMapOf<String, Array<String>>()
+    mergedStaticMethods(plan, plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod))
+        .forEach { method ->
+            names[staticMethodBindingName(plan, method)] = arrayOf(method.projectedMethodName())
+        }
+    mergedStaticProperties(plan, plan.type.properties.filter { it.isStatic }).forEach { property ->
+        for (accessor in listOf("GETTER", "SETTER")) {
+            names["STATIC_${property.name.uppercase()}_${accessor}_SLOT"] =
+                arrayOf(property.name.replaceFirstChar(Char::lowercase))
+        }
+    }
+    (plan.type.events.filter { it.isStatic } + plan.staticInterfaceNames
+        .mapNotNull(plan.typesByQualifiedName::get).flatMap { it.events }).forEach { event ->
+        for (accessor in listOf("ADD", "REMOVE")) {
+            names["STATIC_${event.name.uppercase()}_${accessor}_SLOT"] =
+                arrayOf(event.name.replaceFirstChar(Char::lowercase), "add${event.name}", "remove${event.name}")
+        }
+    }
+    return names
+}
+
+/** Overrides, aliases and accessors form undirected equivalence classes.
+ * Linking their representatives propagates demand even when a later CCW adds a root. */
+private class MemberFamilies {
+    private val parent = HashMap<Member, Member>()
+    private val required = HashSet<Member>()
+
+    private fun root(member: Member): Member {
+        var current = member
+        while (true) {
+            val next = parent[current] ?: return current
+            val ancestor = parent[next] ?: return next
+            parent[current] = ancestor
+            current = ancestor
+        }
+    }
+
+    fun connect(member: Member, target: Member) {
+        if (member == target) return
+        val from = root(member)
+        val to = root(target)
+        if (from == to) return
+        parent[from] = to
+        if (required.remove(from)) required.add(to)
+    }
+
+    fun keep(member: Member) { required.add(root(member)) }
+    operator fun contains(member: Member): Boolean = root(member) in required
 }
 
 internal fun retainsNativeStaticMember(demand: Set<String>?, owner: String, vararg names: String): Boolean =

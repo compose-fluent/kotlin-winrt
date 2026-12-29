@@ -19,7 +19,9 @@ For `ProjectionValuePerf.TryGetExistingDictionaryValue`, the ABI control acquire
 
 The two non-agile object controls run the same STA worker, Win32 events and COM-dispatching wait as the projected runner. Both construct a fresh Windows PopupMenu and read its Commands size on the STA. The cross-apartment control also prepares a typed agile reference on the STA, resolves it on the calling thread and reads the size there, following the C++/WinRT runner. The projected runtime prepares its agile reference on demand. The raw control acquires an activation factory for each construction and releases all of its owned interfaces.
 
-The two `QueryInterfacePerf` first-call ABI controls cache the activation factory during setup. Each timed call activates a fresh object, queries its default interface, releases the activation reference, reads its default integer property and releases the object. The Fast ABI case borrows the base interface only while its derived owner is alive. The stock C++ runner reaches the same getter without using that base slot. The public Kotlin projection also publishes wrapper identity and can defer release until collection.
+The `QueryInterfacePerf` first-call ABI controls cache the activation factory during setup. Each timed call activates a fresh object, queries its default interface, releases the activation reference, reads an integer property and releases the default interface. `ConstructAndQueryNonDefaultInterfaceFirstCall` queries `IIntProperties` on that default interface, reads `IntProperty` at slot 6 and releases the queried interface before the default interface. The Fast ABI case borrows the base interface only while its derived owner is alive. The stock C++ runner reaches the same getter without using that base slot. The public Kotlin projection also publishes wrapper identity and can defer release until collection.
+
+The `EventPerf.AddIntEventToNewEventSource` and `EventPerf.AddAndRemoveIntEventOnNewEventSource` ABI controls use the same fixture and handler capture as the projection. Both return the new publisher to the result consumer. The ABI control removes by the token returned from slot 32, as C++/WinRT does. The projected operation removes by handler, so the difference includes the work to find that subscription.
 
 The two `ProjectionEventPerf` ABI controls activate a fresh projected source and create Kotlin delegate handles inside each timed operation. They register and raise through the component vtable, check the same callback sums and close the source before returning. The triple control registers three native handlers. The public Kotlin event can dispatch all three through one native registration and tracks removal tokens. The controls use the compatibility delegate entry and a temporary projected delegate reference. The public events use generated static callbacks. Timing differences therefore include callback marshaling, registration and cleanup.
 
@@ -198,11 +200,15 @@ The 97 scenarios match reference *operations*, not necessarily equal projection 
 
 `ProjectionDelegatePerf.PassFreshCapture` passes a newly created delegate that captures a changing integer; the component must store that exact integer on every call. `ProjectionDelegatePerf.PassHeldNative` passes an existing native delegate acquired once during setup; reading the component property must return 4. Both perform one `CallForInt` and one property read per operation on all four runners. They isolate the effect of a fresh callback versus reuse without changing the 97 pinned workloads. The catalog has sixteen supplemental scenarios.
 
+The optional `kotlin-native-abi` control for these two inputs calls slots 38 (`CallForInt`) and 30 (`IntProperty`) directly. Both controls hold a native delegate obtained during setup until cleanup. For a fresh capture the control creates a generated delegate handle and owns its interface through the call, matching the event controls. This includes Kotlin callback conversion. Compiler specialization of scalar captures in the full projection can avoid that work. The held case passes the same borrowed pointer on each iteration.
+
 The historical `ReflectionPerf.GetNewIntDelegate` stores the result in a Kotlin result slot, while C++ observes the delegate and releases its local reference on return. For matched workloads, all four runners use `ProjectionDelegatePerf.ObserveFreshResult` to test only for a non-null result. In `ProjectionDelegatePerf.RetainFreshResult` each runner holds the previous result while fetching the next, checks that the fresh delegate is non-null and distinct, and replaces the retained reference. Teardown invokes the last delegate and checks that it returns 4. `ProjectionDelegatePerf.InvokeFreshResult` calls the fresh delegate immediately and includes its return value of 4 in the checksum. Timing measures the projected operations. GC-driven release can finish after the timed loop.
 
 The two supplemental ProjectionGuidPerf workloads read the unsigned Data1 field of the class’s default IID and the closed string-to-class dictionary IID. CsWinRT 2.2.0 uses the generated default interface here because GetIID on the managed class returns a different CLR GUID. Each iteration XORs that field with a volatile zero and adds it to the batch checksum. This permits compile-time IID calculation and requires a scalar read in every iteration. The expected words are 0x2b0a2c7e and 0x2ef50ef9.
 
 The ProjectionEventPerf workloads set a fresh component’s integer property to one before registering handlers. RegisterAndRaiseIntAndDouble raises once per event type and weights the two observed values by 1 and 16. RaiseThreeIntHandlers raises once and weights its three handlers by 1, 16 and 256. They return 17 and 273 respectively. Every runner keeps the subscriptions on the source and ends the operation after the callbacks, retaining only the scalar result. Physical COM release timing can differ and requires separate lifetime measurements.
+
+For these two scenarios, select `-Runners kotlin-native,kotlin-native-closed,kotlin-native-abi` and pass the scenario names to `-Scenarios`. The optional `kotlin-native-closed` control runs the same projected handler code and closes the publisher's native reference after the callbacks, inside the timed operation. This matches the thin ABI publisher lifetime. Compare it with the regular Kotlin/Native runner to separate deferred release costs from registration and dispatch. The three-handler projection still shares one native registration. Use a separate `-NativeGcDiagnostics` run for collection counts and live roots.
 
 ## Compilation performance
 
@@ -216,6 +222,22 @@ pwsh -File winrt-benchmarks/scripts/Measure-Compilation.ps1 `
 ```
 
 Use `:winrt-runtime:compileKotlinJvm` for JVM, or specify a sample's build/link and clean tasks to measure the full projection/application pipeline. The probe must be a new `.kt` file in a compiled source set. The script preserves existing files, changes the probe's function body, and removes it in `finally`. Three rounds measure selected-module clean builds, unchanged builds, and single-file body edits; cleaning is outside the timed build. Build cache and configuration cache are disabled, dependency caches are retained, and Gradle daemon startup can affect the first round. Each result includes task outcomes and a Gradle profile for inspecting compile/link costs. Compare identical tasks, toolchain, arguments, and machine conditions; this is not a cold dependency-download benchmark. `-GradleArguments` passes machine-specific settings or init scripts without changing repository configuration.
+
+### Native projection retention
+
+Use the same build for the [demand explanation](../docs/USAGE.md), implementation and final symbols. This example reads a Release executable before stripping. Run from the repository root with PowerShell 7.2 or later, LLVM and the matching Kotlin/Native distribution on PATH.
+
+```powershell
+.\gradlew.bat :winui-gallery:explainReleaseExecutableWinRTDemand :winui-gallery:linkReleaseExecutableMingwX64
+$build = 'winui-gallery/build'
+llvm-nm --numeric-sort "$build/bin/mingwX64/releaseExecutable/winui-gallery.exe" > "$build/gallery.nm"
+klib.bat dump-ir "$build/classes/kotlin/mingwX64/main/klib/winui-gallery" > "$build/gallery.ir"
+& .\winrt-benchmarks\scripts\Get-NativeProjectionLinkReport.ps1 `
+    -DemandDirectory "$build/kotlin-winrt/native-demand/releaseExecutable" `
+    -Symbols "$build/gallery.nm" -IrDump "$build/gallery.ir" | Export-Csv "$build/retention.csv"
+```
+
+Compare rows by `Type` across runs. `MetadataReads` counts static object reads in the supplied consumer IR dumps. Omit `-IrDump` to leave that column empty. `ClassLinked`, `MetadataLinked`, `IdentityInitializer` and `InternalConstructor` report exact symbols in the final image. A closed descriptor can keep a metadata class without its wrapper constructor. Inlining can remove a symbol while retaining its code. Measure initialization and first-use costs separately. Types with no local registrar have blank observations.
 
 ### Native GC diagnostics
 

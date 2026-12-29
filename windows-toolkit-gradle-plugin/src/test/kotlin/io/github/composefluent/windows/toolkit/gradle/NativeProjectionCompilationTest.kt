@@ -139,6 +139,7 @@ class NativeProjectionCompilationTest {
             }
         """)
         val compileTask = ":w9Producer:compileWinRTProjectionReferenceKotlinMingwX64"
+        val referenceTask = ":w9Producer:mingwX64WinRTProjectionReferenceKlib"
         // The assertions distinguish local recompilation from up-to-date outputs after an edit.
         val arguments = listOf(
             ":w9Consumer:linkDebugExecutableMingwX64", ":w9Consumer:linkReleaseExecutableMingwX64",
@@ -165,18 +166,24 @@ class NativeProjectionCompilationTest {
         // the same initializer through KLIB serialization and release dead stripping.
         val first = build("first")
         assertEquals(TaskOutcome.SUCCESS, first.task(compileTask)?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, first.task(referenceTask)?.outcome)
         assertEquals(TaskOutcome.SUCCESS, first.task(":w9Consumer:generateWinRTNativeAuthoring")?.outcome)
         assertTrue("Native business compilation must not render the JVM SDK implementation",
             first.tasks.none { it.path == ":w9Consumer:generateWinRTProjections" })
         runBinary("debug", "before")
         runBinary("release", "before")
-        val artifact = fixture.resolve("producer/build/classes/kotlin/mingwX64/winRTProjectionReference/klib/w9Producer_winRTProjectionReference.klib")
+        // The consumer receives the packed header. Compiler-private output can be an unpacked directory.
+        val artifact = fixture.resolve("producer/build/libs/mingwX64-winrt-projection-reference.klib")
         fun digest() = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(artifact)).toList()
         val originalDigest = digest()
-        assertEquals(TaskOutcome.UP_TO_DATE, build("noop").task(compileTask)?.outcome)
+        val noop = build("noop")
+        assertEquals(TaskOutcome.UP_TO_DATE, noop.task(compileTask)?.outcome)
+        assertEquals(TaskOutcome.UP_TO_DATE, noop.task(referenceTask)?.outcome)
+        assertEquals(originalDigest, digest())
         write("producer/src/winuiMain/kotlin/sample/Library.kt", businessSource.replace("\"before\"", "\"after\""))
         val edited = build("body-edit")
         assertEquals(TaskOutcome.UP_TO_DATE, edited.task(compileTask)?.outcome)
+        assertEquals(TaskOutcome.UP_TO_DATE, edited.task(referenceTask)?.outcome)
         assertEquals(TaskOutcome.SUCCESS, edited.task(":w9Producer:compileKotlinMingwX64")?.outcome)
         assertEquals(originalDigest, digest())
         runBinary("debug", "after")
@@ -275,7 +282,8 @@ class NativeProjectionCompilationTest {
                 GradleRunner.create().withProjectDir(root.toFile()).withArguments(
                     *tasks,
                     "--init-script", fixture.resolve("fixture.init.gradle").toString(),
-                    "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand",
+                    // Exercise both compilers against this publication even after a previous test run.
+                    "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand", "--no-build-cache",
                 ).forwardStdOutput(output).forwardStdError(output).build()
             }
         build("publish", ":externalLibrary:publishAllPublicationsToExternalRepository")
@@ -287,15 +295,16 @@ class NativeProjectionCompilationTest {
         )
 
         assertTrue(consumer.tasks.none { it.path.startsWith(":externalLibrary:") })
-        // The generator leaves Uri to the library that owns it, so both standalone projection
-        // contract compilations must see the published module, not only the business compilations.
+        // The generator leaves Uri to the library that owns it. Both projection compilers
+        // must see that module. The JVM compiler emits its compile-only ABI in the same pass.
         val generated = fixture.resolve("consumer/build/generated/kotlin-winrt/src/winuiMain/kotlin/windows")
         assertTrue(Files.isDirectory(generated.resolve("applicationmodel/contacts")))
         assertTrue(Files.notExists(generated.resolve("foundation")))
         assertEquals(
             TaskOutcome.SUCCESS,
-            consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvmReference")?.outcome,
+            consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvm")?.outcome,
         )
+        assertTrue(consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvmReference") == null)
         assertEquals(
             TaskOutcome.SUCCESS,
             consumer.task(":externalConsumer:compileWinRTProjectionReferenceKotlinMingwX64")?.outcome,

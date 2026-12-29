@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.compiler.xaml
 
+import io.github.composefluent.winrt.compiler.callsites.lowering.projectionFunctionReference
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.metadata.xamlTypeName
 import io.github.composefluent.winrt.runtime.XamlFramework
@@ -12,7 +13,6 @@ import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetField
 import org.jetbrains.kotlin.ir.expressions.IrSetField
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.types.isNullable
@@ -23,12 +23,16 @@ import org.jetbrains.kotlin.name.*
 /** Bodies execute on the original page; no generated superclass or second COM identity. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, private val semanticOnly: Boolean,
-    private val dependencyRegistrars: List<String> = emptyList()) : IrGenerationExtension {
+    private val dependencyRegistrars: List<String> = emptyList(),
+    private val incremental: Boolean = false) : IrGenerationExtension {
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
         val classes = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrClass>()
             .associateBy { it.fqNameWhenAvailable?.asString() }
         val pages = index.pages.associateBy { it.className }
         for (page in index.pages) {
+            // The exporter validates the complete page inventory. Only current source classes
+            // have mutable IR; untouched executable bodies already belong to the previous round.
+            if (incremental && page.className !in classes) continue
             val klass = requireNotNull(classes[page.className]) { "Missing Kotlin XAML class ${page.className}" }
             fun function(name: Name) = klass.declarations.filterIsInstance<IrSimpleFunction>().single { it.name == name }.also {
                 check((it.origin as? IrDeclarationOrigin.GeneratedByPlugin)?.pluginKey == XamlDeclarationKey)
@@ -73,7 +77,10 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             }
             fun runtime(name: String) = pluginContext.referenceFunctions(
                 CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier(name))).single()
-            fun projection(name: String) = requireNotNull(pluginContext.referenceClass(xamlProjectionClassId(name))) {
+            fun projection(name: String) = requireNotNull(
+                pluginContext.referenceClass(xamlProjectionClassId(name))
+                    ?: if (incremental) pluginContext.referenceClass(ClassId.topLevel(FqName(name))) else null
+            ) {
                 "XAML requires generated projection $name"
             }.owner
             val requireElement = runtime("requireXamlNamedElement")
@@ -152,15 +159,6 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             stateGetter.body = DeclarationIrBuilder(pluginContext, stateGetter.symbol).irBlockBody {
                 +irReturn(irGetField(irGet(requireNotNull(stateGetter.dispatchReceiverParameter)), state))
             }
-            val constructionProperty = properties.getValue(xamlConstructionStateName.asString())
-            val constructionState = requireNotNull(constructionProperty.backingField)
-            constructionState.initializer = DeclarationIrBuilder(pluginContext, constructionState.symbol).run {
-                irExprBody(irCallConstructor(stateClass.constructors.single().symbol, emptyList()))
-            }
-            val constructionGetter = requireNotNull(constructionProperty.getter)
-            constructionGetter.body = DeclarationIrBuilder(pluginContext, constructionGetter.symbol).irBlockBody {
-                +irReturn(irGetField(irGet(requireNotNull(constructionGetter.dispatchReceiverParameter)), constructionState))
-            }
             val load = function(xamlLoadName)
             val localRegistrars = classes.values.filter { it.fqNameWhenAvailable?.parent()?.asString() ==
                 "io.github.composefluent.winrt.generated.xaml" && it.name.asString().startsWith("KotlinXamlApplicationDefinitions") }
@@ -177,6 +175,14 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             load.body = DeclarationIrBuilder(pluginContext, load.symbol).irBlockBody {
+                // Enrol before defaults and LoadComponent, which can connect and then fail.
+                +irCall(runtime("registerWinUIXamlComponent")).apply {
+                    arguments[0] = irGetField(irGet(requireNotNull(load.dispatchReceiverParameter)), connectionState)
+                    arguments[1] = if (page.hasCompiledBindings()) {
+                        irGetField(irGet(requireNotNull(load.dispatchReceiverParameter)),
+                            requireNotNull(properties.getValue(xamlBindingStateName.asString()).backingField))
+                    } else irNull()
+                }
                 applicationDefinitions.forEach { registrar ->
                     +irCall(registrar.functions.single { it.name.asString() == "registerAll" }.symbol).apply {
                         dispatchReceiver = irGetObject(registrar.symbol)
@@ -209,19 +215,20 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             val initialize = function(xamlInitializeName)
-            val stateLoad = stateClass.functions.single { it.name.asString() == "load" }
+            val stateLoad = stateClass.functions.single { it.name.asString() == "loadMarkup" }
             initialize.body = DeclarationIrBuilder(pluginContext, initialize.symbol).irBlockBody {
                 +irCall(stateLoad.symbol).apply {
                     dispatchReceiver = irGetField(irGet(requireNotNull(initialize.dispatchReceiverParameter)), state)
-                    arguments[1] = boundReference(pluginContext, load, irGet(requireNotNull(initialize.dispatchReceiverParameter)))
+                    arguments[1] = xamlFunctionReference(pluginContext, load, irGet(requireNotNull(initialize.dispatchReceiverParameter)))
                 }
             }
             val complete = function(xamlConstructionName)
-            val userInitialize = klass.functions.single { it.name.asString() == "initializeComponent" }
+            val dispatch = stateClass.functions.single { it.name.asString() == "completeConstruction" }
             complete.body = DeclarationIrBuilder(pluginContext, complete.symbol).irBlockBody {
-                +irCall(stateLoad.symbol).apply {
-                    dispatchReceiver = irGetField(irGet(requireNotNull(complete.dispatchReceiverParameter)), constructionState)
-                    arguments[1] = boundReference(pluginContext, userInitialize, irGet(requireNotNull(complete.dispatchReceiverParameter)))
+                val receiver = requireNotNull(complete.dispatchReceiverParameter)
+                +irCall(dispatch.symbol).apply {
+                    dispatchReceiver = irGetField(irGet(receiver), state)
+                    arguments[1] = irGet(receiver)
                 }
             }
             val binding = function(xamlBindingName)
@@ -249,6 +256,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                     arguments[0] = irGet(requireNotNull(binding.dispatchReceiverParameter))
                                     arguments[1] = irInt(root.scopeId); arguments[2] = irGet(target)
                                     arguments[3] = irBoolean(root.isControlTemplateScope())
+                                    arguments[4] = irGetField(irGet(requireNotNull(binding.dispatchReceiverParameter)), connectionState)
                                 })
                         }
                     }
@@ -274,12 +282,24 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                 val target = irTemporary(irCall(cast).apply {
                                     type = targetType; typeArguments[0] = targetType; arguments[0] = irGet(parameters[1])
                                 })
-                                if (!bindingOnly && !connection.isTemplateChild && connection.events.isNotEmpty()) {
-                                    +irCall(connectionStateClass.functions.single { it.name.asString() == "disconnect" }).apply {
+                                if (!bindingOnly && connection.events.isNotEmpty()) {
+                                    val disconnect = if (connection.isTemplateChild) "disconnectTemplate" else "disconnect"
+                                    +irCall(connectionStateClass.functions.single { it.name.asString() == disconnect }).apply {
                                         dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
                                         arguments[1] = irInt(connection.id)
+                                        if (connection.isTemplateChild) arguments[2] = irGet(target)
                                     }
                                 }
+                                // A typed disconnect may have synchronously retired the owner.
+                                // Admit the publisher before publishing fields or adding callbacks.
+                                val accepted = irCall(connectionStateClass.functions.single {
+                                    it.name.asString() == "acceptConnection"
+                                }).apply {
+                                    dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
+                                    arguments[1] = irGet(target)
+                                }
+                                +irIfThen(pluginContext.irBuiltIns.unitType,
+                                    irEquals(accepted, irBoolean(false)), irReturn(irUnit()))
                                 connection.storageName()?.let { fieldName ->
                                     +irSetField(irGet(requireNotNull(connect.dispatchReceiverParameter)),
                                         requireNotNull(properties.getValue(fieldName).backingField), irGet(target))
@@ -307,34 +327,16 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                         "${page.resourcePath}:${event.location.line}:${event.location.column}: " +
                                             "handler ${event.handlerName} no longer matches ${event.delegateTypeName}; rebuild XAML semantic symbols"
                                     }
-                                    val addCall = irCall(add.symbol).apply {
-                                        dispatchReceiver = irGet(target)
-                                        arguments[1] = if (!connection.isTemplateChild && connection.elementName != null)
-                                            xamlReloadableEvent(pluginContext, this@irBlock, klass, requireNotNull(connect.dispatchReceiverParameter),
-                                                target, delegateType, handler, page.className, page.resourcePath, page.sourceHash,
-                                                requireNotNull(connection.elementName), event.name)
-                                        else irSamConversion(boundReference(pluginContext, handler,
-                                            irGet(requireNotNull(connect.dispatchReceiverParameter))), delegateType)
+                                    val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
+                                        it.name.asString() == "remove${event.name}" && it.parameters.count { p -> p.kind == IrParameterKind.Regular } == 1
                                     }
-                                    if (connection.isTemplateChild) {
-                                        +addCall
-                                    } else {
-                                        val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
-                                            it.name.asString() == "remove${event.name}" && it.parameters.count { p -> p.kind == IrParameterKind.Regular } == 1
-                                        }
-                                        val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
-                                        val callback = irTemporary(requireNotNull(addCall.arguments[1]))
-                                        addCall.arguments[1] = irGet(callback)
-                                        val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType)))
-                                        +irCall(connectionStateClass.functions.single { it.name.asString() == "trackEvent" }).apply {
-                                            dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
-                                            typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
-                                            typeArguments[1] = registrationType
-                                            arguments[1] = irInt(connection.id)
-                                            arguments[2] = irGet(target)
-                                            arguments[3] = registration
-                                            arguments[4] = xamlFunctionReference(pluginContext, remove)
-                                        }
+                                    val receiver = requireNotNull(connect.dispatchReceiverParameter)
+                                    +xamlEventSubscription(pluginContext, irGetField(irGet(receiver), connectionState),
+                                        connection.id, target, irGet(receiver), connection.isTemplateChild, false, add, remove
+                                    ) { body, publisher, component, edge ->
+                                        xamlReloadableEvent(pluginContext, body, klass, component, publisher, delegateType,
+                                            handler, page.className, page.resourcePath, page.sourceHash,
+                                            connection.elementName.takeUnless { connection.isTemplateChild }, event.name, edge)
                                     }
                                 }
                                 if (bindingOnly && connection.bindings.any { it.isEvent }) {
@@ -405,18 +407,21 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
         }
     }
 
-    private fun boundReference(context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression) =
-        xamlFunctionReference(context, function, receiver)
 }
 
+/** Native links the same page KLIB into production and development binaries. */
+internal fun IrBuilderWithScope.xamlDevelopmentBuild(context: IrPluginContext): IrExpression =
+    irCall(context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
+        Name.identifier("isWinUIXamlDevelopmentBuild"))).single())
+
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-internal fun xamlFunctionReference(context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression? = null): IrExpression {
+internal fun IrBuilderWithScope.xamlFunctionReference(
+    context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression? = null,
+): IrExpression {
     val signature = (if (receiver == null) listOfNotNull(function.dispatchReceiverParameter?.type) else emptyList()) +
         function.parameters.filter { it.kind == IrParameterKind.Regular }.map { it.type } + function.returnType
-    return IrFunctionReferenceImpl(function.startOffset, function.endOffset,
-        context.irBuiltIns.functionN(signature.size - 1).symbol.typeWith(signature), function.symbol, function.typeParameters.size).apply {
-        dispatchReceiver = receiver
-    }
+    val type = context.irBuiltIns.functionN(signature.size - 1).symbol.typeWith(signature)
+    return projectionFunctionReference(context, scope.getLocalDeclarationParent(), function, type, receiver)
 }
 
 /** CsWinRT owns ABI tokens; mapped INPC/INCC events remove the original handler. */

@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTNuGetPackageIdentity
@@ -8,6 +10,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.WinUIRuntimeAssetManifests
 import io.github.composefluent.winrt.runtime.XamlFramework
+import kotlinx.serialization.json.JsonObject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.FileCollection
@@ -16,7 +19,6 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
-import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Input
@@ -54,7 +56,7 @@ private val windowsAppSdkRuntimeVersionRegex =
 @CacheableTask
 abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
     private val objects: ObjectFactory,
-) : DefaultTask() {
+) : DefaultTask(), ProjectPriInputs {
     @get:Input
     abstract val xamlFramework: Property<XamlFramework>
 
@@ -153,30 +155,6 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
     @get:Input
     abstract val executableBaseName: Property<String>
 
-    @get:Input
-    abstract val generateProjectPri: Property<Boolean>
-
-    @get:Input
-    abstract val projectPriIndexName: Property<String>
-
-    @get:Input
-    abstract val projectPriFallbackIndexName: Property<String>
-
-    @get:Input
-    abstract val projectPriInitialPath: Property<String>
-
-    @get:Input
-    abstract val projectPriDefaultLanguage: Property<String>
-
-    @get:Input
-    abstract val projectPriDefaultQualifiers: ListProperty<String>
-
-    @get:Input
-    abstract val enableDefaultProjectPriResources: Property<Boolean>
-
-    @get:Input
-    abstract val makePriExecutable: Property<String>
-
     @get:Nested
     abstract val winAppSdkTools: WinAppSdkTools
 
@@ -187,68 +165,9 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
     @get:Optional
     abstract val windowsSdkRegistryRoots: ListProperty<String>
 
-    @get:Input
-    abstract val projectPriTargetPaths: MapProperty<String, String>
-
-    @get:Input
-    abstract val projectPriExcludedFromBuildPaths: SetProperty<String>
-
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val dependencyIdentityFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val appxManifestFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriResourceFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriLayoutFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriContentFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriEmbedFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriResourceFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriLayoutFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriContentFiles: ConfigurableFileCollection
-
-    @get:Internal
-    abstract val defaultProjectPriResourceRoot: DirectoryProperty
-
-    @Input
-    fun getDefaultProjectPriResourceRootPath(): String =
-        defaultProjectPriResourceRoot.orNull
-            ?.asFile
-            ?.toPath()
-            ?.toAbsolutePath()
-            ?.normalize()
-            ?.toString()
-            .orEmpty()
 
     @get:InputFiles
     @get:Optional
@@ -280,18 +199,9 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
     init {
         xamlFramework.convention(XamlFramework.WinUI)
         applicationCompilationTasks.convention(emptySet())
-        generateProjectPri.convention(true)
-        projectPriIndexName.convention("")
-        projectPriFallbackIndexName.convention("Application")
-        projectPriInitialPath.convention("")
-        projectPriDefaultLanguage.convention("")
-        projectPriDefaultQualifiers.convention(listOf("scale-200", "contrast-standard"))
-        enableDefaultProjectPriResources.convention(true)
-        makePriExecutable.convention("")
+        applyProjectPriConventions()
         windowsSdkVersion.convention("")
         windowsSdkRegistryRoots.convention(emptyList())
-        projectPriTargetPaths.convention(emptyMap())
-        projectPriExcludedFromBuildPaths.convention(emptySet())
         executableBaseName.convention("app")
         includeFrameworkRuntimeAssets.convention(true)
         includeJvmAuthoringArtifacts.convention(true)
@@ -307,44 +217,23 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
             outputRoot = outputRoot,
             description = "declared runtime asset",
         )
-        writeDependencyRuntimeAssetRecords(
-            records = dependencyIdentityFiles.files.flatMap(::readDependencyRuntimeAssetRecords),
-            outputRoot = outputRoot,
-        )
-        copyOptionalFiles(authoredMetadataFiles.files.map { it.toPath() }, outputRoot)
-        writeDependencyAuthoredMetadataRecords(
-            records = dependencyIdentityFiles.files.flatMap(::readDependencyAuthoredMetadataRecords),
-            outputRoot = outputRoot,
-        )
         val includeJvm = includeJvmAuthoringArtifacts.get()
+        val dependencies = PackageDependencyInputs(dependencyIdentityFiles.files, includeJvm)
+        writeDependencyRuntimeAssetRecords(dependencies.runtimeAssets, outputRoot)
+        copyOptionalFiles(authoredMetadataFiles.files.map { it.toPath() }, outputRoot)
+        writeDependencyAuthoredMetadataRecords(dependencies.authoredMetadata, outputRoot)
         val authoredHostManifests = authoredHostManifestFiles.files
             .filter(java.io.File::isFile)
             .filter { includeJvm || !isJvmAuthoringHostManifest(it) }
         copyOptionalFiles(authoredHostManifests.map { it.toPath() }, outputRoot)
-        val dependencyHostManifests = writeDependencyAuthoredHostManifestRecords(
-            records = dependencyIdentityFiles.files
-                .flatMap(::readAuthoredHostManifestRecords)
-                .filter { includeJvm || !it.targetArtifact.endsWith(".jar", ignoreCase = true) },
-            outputRoot = outputRoot,
-        )
-        if (includeJvm) {
-            stageAuthoringHostRuntimeConfigs(
-                sources = authoredHostManifests + dependencyHostManifests.map(Path::toFile),
-                outputRoot = outputRoot,
-            )
-        }
+        stageAuthoringHosts(authoredHostManifests, dependencies.hostManifests, outputRoot, includeJvm)
         copyOptionalFiles(
             authoredTargetArtifactFiles.files
                 .map { it.toPath() }
                 .filter { includeJvm || !it.name.endsWith(".jar", ignoreCase = true) },
             outputRoot,
         )
-        writeDependencyAuthoredTargetArtifactRecords(
-            records = dependencyIdentityFiles.files
-                .flatMap(::readDependencyAuthoredTargetArtifactRecords)
-                .filter { includeJvm || !it.fileName.endsWith(".jar", ignoreCase = true) },
-            outputRoot = outputRoot,
-        )
+        writeDependencyAuthoredTargetArtifactRecords(dependencies.targetArtifacts, outputRoot)
         if (includeJvm) {
             authoredHostDllFiles.files
                 .asSequence()
@@ -360,7 +249,7 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
         winAppRuntimeRoots.forEach { root ->
             stageWinAppRuntimeAssets(root.resolve(winAppRuntimeArchitecture(rid)), outputRoot)
         }
-        val packageSpecs = nugetPackages.get() + dependencyIdentityFiles.files.flatMap(::readNuGetPackages)
+        val packageSpecs = nugetPackages.get() + dependencies.packages
         val identities = packageSpecs
             .map(::parseNuGetPackageIdentity)
             .filterNot { identity ->
@@ -763,14 +652,6 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
         if (!generateProjectPri.get() || !isWindowsHost()) {
             return
         }
-        val inputPris = Files.walk(outputRoot).use { stream ->
-            stream.asSequence()
-                .filter { it.isRegularFile() && it.name.endsWith(".pri", ignoreCase = true) }
-                .filterNot { it.name.equals("resources.pri", ignoreCase = true) }
-                .filterNot { it.name.startsWith("resources.language-", ignoreCase = true) }
-                .sorted()
-                .toList()
-        }
         val makePri = MakePriRunner.resolve(
             winAppSdkTools, makePriExecutable.get(), windowsSdkVersion.get(),
             runtimeIdentifier.get(), windowsSdkRegistryRoots.get(), logger,
@@ -778,28 +659,7 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
             logger.warn("Skipping application PRI generation because makepri.exe was not found.")
             return
         }
-        val projectPriRoot = temporaryDir.toPath().resolve("project-pri")
-        GradleFileOperations.cleanDirectory(projectPriRoot)
-        Files.createDirectories(projectPriRoot)
-        val copiedProjectPriItems = ProjectPriInputStager(
-            projectPriRoot = projectPriRoot,
-            projectPriInitialPath = projectPriInitialPath.get(),
-            defaultProjectResourceRoot = defaultProjectPriResourceRoot.orNull?.asFile?.toPath(),
-            targetPaths = projectPriTargetPaths.get(),
-            excludedFromBuildPaths = projectPriExcludedFromBuildPaths.get(),
-        ).stage(
-            componentPriFiles = inputPris,
-            componentPriBaseRoot = outputRoot,
-            appxResourceFiles = emptyList(),
-            explicitResourceFiles = projectPriResourceFiles.files.map { it.toPath() },
-            explicitLayoutFiles = projectPriLayoutFiles.files.map { it.toPath() },
-            explicitContentFiles = projectPriContentFiles.files.map { it.toPath() },
-            explicitEmbedFiles = projectPriEmbedFiles.files.map { it.toPath() },
-            defaultResourceFiles = defaultProjectPriResourceFiles.files.map { it.toPath() },
-            defaultLayoutFiles = defaultProjectPriLayoutFiles.files.map { it.toPath() },
-            defaultContentFiles = defaultProjectPriContentFiles.files.map { it.toPath() },
-            includeDefaultProjectResources = enableDefaultProjectPriResources.get(),
-        )
+        val (projectPriRoot, copiedProjectPriItems) = stageProjectPriInputs(outputRoot, temporaryDir.toPath())
         if (copiedProjectPriItems.isEmpty()) {
             return
         }
@@ -811,83 +671,49 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
             projectPriRoot,
             configRoot,
             projectPriIndexName(),
-            ProjectPriManifestSupport.fullIndexDefaultQualifiers(
-                ProjectPriManifestSupport.defaultLanguage(projectPriDefaultLanguage.get(), appxManifestFiles.files),
-                projectPriDefaultQualifiers.get(),
-            ),
+            projectPriDefaultQualifierPairs(),
             copiedProjectPriItems,
         )
     }
 
-    private fun projectPriIndexName(): String =
-        ProjectPriManifestSupport.indexName(projectPriIndexName.get(), projectPriFallbackIndexName.get(), appxManifestFiles.files)
-
-    private fun stageAuthoringHostRuntimeConfigs(
+    private fun stageAuthoringHosts(
         sources: Collection<java.io.File>,
-        outputRoot: Path,
-    ) {
-        sources
-            .mapNotNull { source -> readAuthoringHostRuntimeConfig(source) }
-            .groupBy { it.assemblyName }
-            .forEach { (assemblyName, configs) ->
-                val activatableClasses = configs
-                    .flatMap { it.activatableClasses.entries }
-                    .associate { it.key to it.value }
-                if (activatableClasses.isNotEmpty()) {
-                    writeAuthoringHostRuntimeConfig(
-                        output = outputRoot.resolve("$assemblyName.runtimeconfig.json"),
-                        activatableClasses = activatableClasses,
-                    )
-                }
-            }
-    }
-
-    private fun writeDependencyAuthoredHostManifestRecords(
         records: List<AuthoredHostManifestRecord>,
         outputRoot: Path,
-    ): List<Path> =
+        includeJvm: Boolean,
+    ) {
+        val runtimeConfigs = linkedMapOf<String, MutableMap<String, String>>()
+        fun addTargets(host: AuthoredHostManifestRecord, source: Path) {
+            val targets = host.declaredTargets()
+            require(targets.isNotEmpty()) {
+                "Kotlin/WinRT authoring host manifest '${source.toAbsolutePath()}' does not declare any activatable class targets."
+            }
+            for ((name, target) in targets) {
+                if (target.endsWith(".jar", ignoreCase = true)) {
+                    runtimeConfigs.getOrPut(host.assemblyName) { linkedMapOf() }[name] = target
+                }
+            }
+        }
+
+        if (includeJvm) sources.forEach { addTargets(it.requiredHostManifest(), it.toPath()) }
         records
             .distinctBy { record -> record.assemblyName.lowercase() to record.targetArtifact.lowercase() }
             .groupBy { record -> record.assemblyName.lowercase() }
-            .flatMap { (_, assemblyRecords) ->
-                val useTargetSuffix = assemblyRecords.size > 1
-                assemblyRecords.map { record ->
-                    val stem = if (useTargetSuffix) {
+            .forEach { (_, assemblyRecords) ->
+                for (record in assemblyRecords) {
+                    val stem = if (assemblyRecords.size > 1) {
                         "${record.assemblyName}-${record.targetArtifact.toGeneratedFileStem()}"
                     } else {
                         record.assemblyName
                     }
                     val output = outputRoot.resolve("$stem.host.json")
                     Files.writeString(output, record.toHostManifestJson())
-                    output
+                    if (includeJvm) addTargets(record, output)
                 }
             }
-
-    private fun readAuthoringHostRuntimeConfig(source: java.io.File): AuthoringHostRuntimeConfig? {
-        val content = source.takeIf { it.isFile }?.readText().orEmpty()
-        val assemblyName = readJsonString(content, "assemblyName")
-            ?: throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' is missing assemblyName.")
-        if (assemblyName.isBlank()) {
-            throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' has blank assemblyName.")
+        for ((assemblyName, targets) in runtimeConfigs) {
+            writeAuthoringHostRuntimeConfig(outputRoot.resolve("$assemblyName.runtimeconfig.json"), targets)
         }
-        val targetArtifact = readJsonString(content, "targetArtifact").orEmpty()
-        val explicitTargets = readJsonStringMap(content, "activatableClassTargets")
-        val defaultTargets = readJsonStringArrayField(content, "activatableClasses")
-            .filter { it.isNotBlank() && targetArtifact.isNotBlank() }
-            .associateWith { targetArtifact }
-        val declaredTargets = defaultTargets + explicitTargets
-        if (declaredTargets.isEmpty()) {
-            throw IllegalArgumentException("Kotlin/WinRT authoring host manifest '${source.absolutePath}' does not declare any activatable class targets.")
-        }
-        val activatableClasses = declaredTargets
-            .filterValues { target -> target.endsWith(".jar", ignoreCase = true) }
-        if (activatableClasses.isEmpty()) {
-            return null
-        }
-        return AuthoringHostRuntimeConfig(
-            assemblyName = assemblyName,
-            activatableClasses = activatableClasses,
-        )
     }
 
     private fun writeAuthoringHostRuntimeConfig(
@@ -908,11 +734,6 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
     }
 
 }
-
-private data class AuthoringHostRuntimeConfig(
-    val assemblyName: String,
-    val activatableClasses: Map<String, String>,
-)
 
 private fun WinRTNuGetPackageIdentity.isWindowsAppSdkVersionPackage(): Boolean =
     normalizedPackageId.equals("Microsoft.WindowsAppSDK", ignoreCase = true) ||
@@ -944,24 +765,45 @@ internal fun parseNuGetPackageIdentity(spec: String): WinRTNuGetPackageIdentity 
     )
 }
 
-internal fun readNuGetPackages(identityFile: java.io.File): List<String> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val match = Regex(""""nugetPackages"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL).find(content) ?: return emptyList()
-    return readJsonStringArray(match.groupValues[1])
+internal fun readNuGetPackages(identityFile: java.io.File): List<String> =
+    readProjectionIdentityDocument(identityFile).identityStrings("nugetPackages")
+
+// Retain only package inputs from each document. In particular, the compiler tables
+// and authoring index can be much larger than the files needed by this target.
+private class PackageDependencyInputs(files: Iterable<java.io.File>, includeJvm: Boolean) {
+    val runtimeAssets = mutableListOf<RuntimeAssetRecord>()
+    val authoredMetadata = mutableListOf<AuthoredMetadataRecord>()
+    val hostManifests = mutableListOf<AuthoredHostManifestRecord>()
+    val targetArtifacts = mutableListOf<AuthoredTargetArtifactRecord>()
+    val packages = mutableListOf<String>()
+
+    init {
+        fun selected(name: String) = includeJvm || !name.endsWith(".jar", ignoreCase = true)
+        for (file in files) {
+            val document = readProjectionIdentityDocument(file)
+            packages += document.identityStrings("nugetPackages")
+            document.identityRecords("runtimeAssetRecords").mapNotNullTo(runtimeAssets, ::readDependencyRuntimeAssetRecord)
+            document.identityRecords("authoredMetadataRecords").mapNotNullTo(authoredMetadata, ::readDependencyAuthoredMetadataRecord)
+            document.identityRecords("authoredHostManifestRecords").mapNotNullTo(hostManifests) { record ->
+                readAuthoredHostManifestRecord(record)?.takeIf { selected(it.targetArtifact) }
+            }
+            document.identityRecords("authoredTargetArtifactRecords").mapNotNullTo(targetArtifacts) { record ->
+                readDependencyAuthoredTargetArtifactRecord(record)?.takeIf { selected(it.fileName) }
+            }
+        }
+    }
 }
 
-internal fun readDependencyRuntimeAssetRecords(identityFile: java.io.File): List<RuntimeAssetRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "runtimeAssetRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
-        .mapNotNull(::readDependencyRuntimeAssetRecord)
+private inline fun <T> JsonObject.binaryRecord(create: (String, String) -> T): T? {
+    val fileName = identityString("fileName")?.takeIf(String::isNotBlank) ?: return null
+    val contentBase64 = identityString("contentBase64")?.takeIf(String::isNotBlank) ?: return null
+    return create(fileName, contentBase64)
 }
 
-private fun readDependencyRuntimeAssetRecord(content: String): RuntimeAssetRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return RuntimeAssetRecord(fileName = fileName, contentBase64 = contentBase64)
-}
+internal fun readDependencyRuntimeAssetRecords(identityFile: java.io.File): List<RuntimeAssetRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("runtimeAssetRecords").mapNotNull(::readDependencyRuntimeAssetRecord)
+
+private fun readDependencyRuntimeAssetRecord(record: JsonObject) = record.binaryRecord(::RuntimeAssetRecord)
 
 internal fun writeDependencyRuntimeAssetRecords(
     records: List<RuntimeAssetRecord>,
@@ -977,19 +819,7 @@ internal fun writeDependencyRuntimeAssetRecords(
             output
         }
 
-internal fun readDependencyAuthoredMetadataRecords(identityFile: java.io.File,
-    field: String = "authoredMetadataRecords"): List<AuthoredMetadataRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, field) ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
-        .mapNotNull(::readDependencyAuthoredMetadataRecord)
-}
-
-private fun readDependencyAuthoredMetadataRecord(content: String): AuthoredMetadataRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return AuthoredMetadataRecord(fileName = fileName, contentBase64 = contentBase64)
-}
+internal fun readDependencyAuthoredMetadataRecord(record: JsonObject) = record.binaryRecord(::AuthoredMetadataRecord)
 
 internal fun writeDependencyAuthoredMetadataRecords(
     records: List<AuthoredMetadataRecord>,
@@ -1005,12 +835,9 @@ internal fun writeDependencyAuthoredMetadataRecords(
             output
         }
 
-internal fun readAuthoredHostManifestRecords(identityFile: java.io.File): List<AuthoredHostManifestRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "authoredHostManifestRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
+internal fun readAuthoredHostManifestRecords(identityFile: java.io.File): List<AuthoredHostManifestRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("authoredHostManifestRecords")
         .mapNotNull(::readAuthoredHostManifestRecord)
-}
 
 private fun AuthoredHostManifestRecord.toHostManifestJson(): String =
     buildString {
@@ -1043,33 +870,17 @@ internal fun requirePortableDependencyFileName(fileName: String, description: St
     return fileName
 }
 
-internal fun readAuthoredHostManifestActivatableClasses(manifest: java.io.File): List<String> {
-    val content = manifest.takeIf { it.isFile }?.readText().orEmpty()
-    return readJsonStringArrayField(content, "activatableClasses") +
-        readJsonStringMap(content, "activatableClassTargets").keys
-}
-
 private fun isJvmAuthoringHostManifest(manifest: java.io.File): Boolean =
-    readPortableIdentityJsonStringField(manifest.takeIf { it.isFile }?.readText().orEmpty(), "targetArtifact")
-        ?.let { targetArtifact -> targetArtifact.endsWith(".jar", ignoreCase = true) }
-        ?: false
+    manifest.readManifestJson().identityString("targetArtifact")?.endsWith(".jar", ignoreCase = true) == true
 
-internal fun authoredHostManifestDeclaresActivatableClasses(manifest: java.io.File): Boolean {
-    return readAuthoredHostManifestActivatableClasses(manifest).any { it.isNotBlank() }
-}
+internal fun authoredHostManifestDeclaresActivatableClasses(manifest: java.io.File): Boolean =
+    manifest.readManifestJson().hostManifest().hasClasses
 
-internal fun readDependencyAuthoredTargetArtifactRecords(identityFile: java.io.File): List<AuthoredTargetArtifactRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "authoredTargetArtifactRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
+internal fun readDependencyAuthoredTargetArtifactRecords(identityFile: java.io.File): List<AuthoredTargetArtifactRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("authoredTargetArtifactRecords")
         .mapNotNull(::readDependencyAuthoredTargetArtifactRecord)
-}
 
-private fun readDependencyAuthoredTargetArtifactRecord(content: String): AuthoredTargetArtifactRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return AuthoredTargetArtifactRecord(fileName = fileName, contentBase64 = contentBase64)
-}
+private fun readDependencyAuthoredTargetArtifactRecord(record: JsonObject) = record.binaryRecord(::AuthoredTargetArtifactRecord)
 
 internal fun writeDependencyAuthoredTargetArtifactRecords(
     records: List<AuthoredTargetArtifactRecord>,
@@ -1084,180 +895,6 @@ internal fun writeDependencyAuthoredTargetArtifactRecords(
             Files.write(output, Base64.getDecoder().decode(record.contentBase64))
             output
         }
-
-private fun readJsonString(content: String, name: String): String? =
-    findJsonFieldValueStart(content, name)
-        ?.takeIf { index -> index < content.length && content[index] == '"' }
-        ?.let { index -> readJsonQuotedString(content, index) }
-
-private fun readJsonStringMap(content: String, name: String): Map<String, String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyMap()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .associate { it.groupValues[1].decodeJsonString() to it.groupValues[2].decodeJsonString() }
-}
-
-internal fun readPortableIdentityJsonStringField(content: String, name: String): String? =
-    readJsonString(content, name)
-
-internal fun readIdentityJsonObjectArray(content: String): List<String> =
-    readJsonObjectArray(content)
-
-private fun readJsonObjectArray(content: String): List<String> {
-    val objects = mutableListOf<String>()
-    var depth = 0
-    var start = -1
-    var inString = false
-    var escaping = false
-    content.forEachIndexed { index, char ->
-        when {
-            escaping -> escaping = false
-            inString && char == '\\' -> escaping = true
-            char == '"' -> inString = !inString
-            inString -> Unit
-            char == '{' -> {
-                if (depth == 0) {
-                    start = index
-                }
-                depth++
-            }
-            char == '}' -> {
-                depth--
-                if (depth == 0 && start >= 0) {
-                    objects += content.substring(start, index + 1)
-                    start = -1
-                }
-            }
-        }
-    }
-    return objects
-}
-
-internal fun readIdentityJsonArrayContent(content: String, name: String): String? =
-    readJsonArrayContent(content, name)
-
-private fun readJsonArrayContent(content: String, name: String): String? {
-    val field = Regex(""""${Regex.escape(name)}"\s*:""").find(content) ?: return null
-    var index = field.range.last + 1
-    while (index < content.length && content[index].isWhitespace()) {
-        index++
-    }
-    if (index >= content.length || content[index] != '[') {
-        return null
-    }
-    val start = index + 1
-    var depth = 0
-    var inString = false
-    var escaping = false
-    while (index < content.length) {
-        val char = content[index]
-        when {
-            escaping -> escaping = false
-            inString && char == '\\' -> escaping = true
-            char == '"' -> inString = !inString
-            inString -> Unit
-            char == '[' -> depth++
-            char == ']' -> {
-                depth--
-                if (depth == 0) {
-                    return content.substring(start, index)
-                }
-            }
-        }
-        index++
-    }
-    return null
-}
-
-internal fun readJsonStringArrayField(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return readJsonStringArray(match.groupValues[1])
-}
-
-private fun readJsonStringArray(content: String): List<String> =
-    buildList {
-        var index = 0
-        while (index < content.length) {
-            if (content[index] == '"') {
-                val end = findJsonStringEnd(content, index)
-                add(content.substring(index + 1, end).decodeJsonString())
-                index = end + 1
-            } else {
-                index++
-            }
-        }
-    }
-
-private fun findJsonFieldValueStart(content: String, name: String): Int? {
-    var index = 0
-    while (index < content.length) {
-        if (content[index] != '"') {
-            index++
-            continue
-        }
-        val keyEnd = findJsonStringEnd(content, index)
-        val key = content.substring(index + 1, keyEnd).decodeJsonString()
-        index = keyEnd + 1
-        while (index < content.length && content[index].isWhitespace()) {
-            index++
-        }
-        if (index >= content.length || content[index] != ':') {
-            continue
-        }
-        index++
-        while (index < content.length && content[index].isWhitespace()) {
-            index++
-        }
-        if (key == name) {
-            return index
-        }
-    }
-    return null
-}
-
-private fun readJsonQuotedString(content: String, startQuote: Int): String =
-    content.substring(startQuote + 1, findJsonStringEnd(content, startQuote)).decodeJsonString()
-
-private fun findJsonStringEnd(content: String, startQuote: Int): Int {
-    var index = startQuote + 1
-    var escaping = false
-    while (index < content.length) {
-        val char = content[index]
-        when {
-            escaping -> escaping = false
-            char == '\\' -> escaping = true
-            char == '"' -> return index
-        }
-        index++
-    }
-    throw IllegalArgumentException("Malformed Kotlin/WinRT identity JSON string.")
-}
-
-private fun String.decodeJsonString(): String =
-    buildString {
-        var index = 0
-        while (index < this@decodeJsonString.length) {
-            val char = this@decodeJsonString[index++]
-            if (char != '\\' || index >= this@decodeJsonString.length) {
-                append(char)
-                continue
-            }
-            when (val escaped = this@decodeJsonString[index++]) {
-                '\\' -> append('\\')
-                '"' -> append('"')
-                'b' -> append('\b')
-                'n' -> append('\n')
-                'r' -> append('\r')
-                't' -> append('\t')
-                else -> {
-                    append('\\')
-                    append(escaped)
-                }
-            }
-        }
-    }
 
 private fun Map<String, String>.toJsonObject(): String =
     entries

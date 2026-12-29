@@ -4,8 +4,6 @@ import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringCand
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringMetadataModel
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringTypeDetailsRenderer
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTMetadataLoader
-import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.filterProjectionSurface
@@ -25,9 +23,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
-import java.nio.file.Path
 import javax.inject.Inject
-import kotlin.io.path.name
 
 @CacheableTask
 abstract class GenerateWinRTCompilerAuthoredTypeDetailsTask @Inject constructor() : DefaultTask() {
@@ -58,6 +54,9 @@ abstract class GenerateWinRTCompilerAuthoredTypeDetailsTask @Inject constructor(
     @get:Optional
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val metadataInputFiles: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val metadataModelCacheDirectory: DirectoryProperty
 
     @get:InputFiles
     @get:Optional
@@ -116,25 +115,37 @@ abstract class GenerateWinRTCompilerAuthoredTypeDetailsTask @Inject constructor(
             .map { it.toPath().toAbsolutePath().normalize() }
             .filterNot(outputRoot::equals)
             .forEach(GradleFileOperations::deleteDirectory)
-        val sourceOwners = sourceCandidates.files.filter { it.isFile }
-            .flatMap { KotlinWinRTAuthoringCandidateFile.read(it.toPath()) }
-            .associate { it.sourceTypeName to it.sourceSetName }
-        val candidates = compilerCandidates.files
+        val irCandidates = compilerCandidates.files
             .singleOrNull()
             ?.takeIf { file -> file.isFile }
             ?.toPath()
             ?.let(KotlinWinRTAuthoringCandidateFile::read)
             .orEmpty()
-            // ABI shapes come exclusively from IR. Gradle's source provenance is
-            // only used to reproduce the same fragment-owned output layout.
-            .map { it.copy(sourceSetName = sourceOwners[it.sourceTypeName]) }
-        val sources = metadataSources()
-        val unfilteredModel = WinRTMetadataLoader.loadSources(sources)
+        // Empty IR still owns a registrar and must remove stale per-type and per-fragment sources.
+        if (irCandidates.isEmpty()) {
+            KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
+                emptyList(), WinRTMetadataModel(emptyList()), outputRoot, authoringAssemblyName.get(),
+            )
+            return
+        }
+        // ABI shapes come exclusively from IR. Gradle's source provenance is
+        // only used to reproduce the same fragment-owned output layout.
+        val sourceOwners = sourceCandidates.files.filter { it.isFile }
+            .flatMap { KotlinWinRTAuthoringCandidateFile.read(it.toPath()) }
+            .associate { it.sourceTypeName to it.sourceSetName }
+        val candidates = irCandidates.map { it.copy(sourceSetName = sourceOwners[it.sourceTypeName]) }
+        val dependencies = ProjectionDependencyInputs(dependencyIdentityFiles.files)
+        val metadata = ProjectionMetadataSources(
+            windowsSdkRegistryRoots.orNull, windowsSdkDeclared.get(), windowsSdkVersion.orNull, includeWindowsSdkExtensions.get(),
+        ).resolve(
+            metadataInputs.get(), nugetPackages.get(), winAppRestoreLockFiles.files, dependencies, temporaryDir.toPath(),
+        )
+        val unfilteredModel = metadataModelCacheDirectory.orNull?.let { metadata.load(it.asFile.toPath()) } ?: metadata.load()
         val exportedCandidates = candidates.filter { candidate -> candidate.isPublic }
         val authoringCandidateMetadataRoots = authoringCandidateMetadataRootNames(candidates)
         val baseModel = unfilteredModel.filterProjectionSurface(
             namespaces = includeNamespaces.get().toSet(),
-            types = (includeTypes.get() + dependencyProjectionSurfaceTypeNames(dependencyIdentityFiles.files) + authoringCandidateMetadataRoots).toSet(),
+            types = (includeTypes.get() + dependencies.surfaceTypes + authoringCandidateMetadataRoots).toSet(),
             excludedNamespaces = excludeNamespaces.get().toSet(),
             excludedTypes = excludeTypes.get().toSet(),
             additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
@@ -166,38 +177,6 @@ abstract class GenerateWinRTCompilerAuthoredTypeDetailsTask @Inject constructor(
             throw error
         }
     }
-
-    private fun metadataSources(): List<WinRTMetadataSource> {
-        val registryRoots = windowsSdkRegistryRoots.orNull
-            ?.orNullIfEmpty()
-            ?.map(Path::of)
-        val explicitSources = metadataInputs.get()
-            .map(WinRTMetadataSource::parse)
-            .map { source -> source.withWindowsSdkRegistryRoots(registryRoots) }
-        val packageSpecs = (nugetPackages.get() + dependencyIdentityFiles.files.flatMap(::readNuGetPackages))
-            .distinct()
-            .sorted()
-        val sdkSource = if (windowsSdkDeclared.get()) {
-            listOf(
-                WinRTMetadataSource.windowsSdk(
-                    version = windowsSdkVersion.orNull,
-                    includeExtensions = includeWindowsSdkExtensions.get(),
-                    registryRoots = registryRoots,
-                ),
-            )
-        } else {
-            emptyList()
-        }
-        val dependencyRecords = dependencyIdentityFiles.files.flatMap(::readDependencyAuthoredMetadataRecords)
-        val dependencyAuthoredMetadataSources = writeDependencyAuthoredMetadataRecords(
-            records = dependencyRecords,
-            outputRoot = temporaryDir.toPath().resolve("dependency-authored-metadata"),
-        )
-            .map(WinRTMetadataSource::path)
-        return resolveWinAppProjectionSources(explicitSources, packageSpecs, winAppRestoreLockFiles.files) +
-            sdkSource + dependencyAuthoredMetadataSources
-    }
-
 }
 
 internal fun WinRTMetadataModel.withProjectionRegistrarInterfaceIids(

@@ -246,6 +246,15 @@ The normal Gradle entry points resolve and compile XAML automatically:
 .\gradlew.bat :winui-gallery:signWinAppPackageMingwX64MainReleaseExecutable
 ```
 
+The default development commands register an AppX identity without requiring
+a signing certificate. To run a self-contained WinUI 3 build without package
+identity, select one of the direct launch tasks. This mode skips signing.
+
+```powershell
+.\gradlew.bat :winui-gallery:runWinAppHostWinuiJvmMain '-PkotlinWinRT.gallery.packageType=none' --args=Home
+.\gradlew.bat :winui-gallery:runWinAppNativeMingwX64MainDebugExecutable '-PkotlinWinRT.gallery.packageType=none' --args=Home
+```
+
 Use `--offline` once dependencies and the verified compiler package are cached.
 The snapshot workflow builds WinUI 3 JVM, WinUI 3 Native, and UWP Native Release
 packages in independent jobs without cloning the XamlCompiler fork. Signing uses
@@ -257,6 +266,26 @@ ContentDialog, open Settings, send keyboard input and scroll the controls list. 
 WinUI 3 jobs also publish frame, XAML parsing and resource reports for startup,
 navigation and scrolling. A failed interaction saves its UI tree and a screenshot,
 plus a short recording when the Gallery is still running.
+
+To record a repeatable interaction trace, pass `--args=--measure-xaml=Button` to
+the Gradle launch task for WinUI 3 JVM, WinUI 3 Native or WinUI 2 UWP Native.
+When launching the app directly, pass `--measure-xaml=Button`. Use a fresh
+Release process for each run to avoid sharing page state.
+The run waits for Button to load, invokes the standard button and disables and
+enables it 35 times, then visits Settings, scrolls All Controls to both ends and
+reopens Button 12 times. It ends on Settings and leaves the window open. This mode
+uses default shell preferences and skips saving them, updating jump lists and
+registering desktop notifications.
+
+Read the `GalleryFrames` block through `end` from standard output or the UWP
+`LocalState/gallery.log`. Each latency runs from dispatch to the first
+`CompositionTarget.Rendering` callback where the expected XAML state holds.
+The callbacks precede presentation. The scroll check verifies item realization.
+The `Open` row starts at measurement setup. Use `originMs` (Unix time) and the
+first `renderingNs` offset with the process creation time for startup. Analyze
+repeated interactions separately and compute frame gaps from consecutive
+`renderingNs` values, including callbacks between steps.
+
 For the full Gallery Release, run JVM and Native packaging in separate Gradle
 invocations with `--no-daemon`. The workflow uses an 8 GB JVM build heap, then a separate Native compiler process
 with 12 GB and a 2 GB Gradle heap. Keep `--max-workers=1` when building the full

@@ -26,6 +26,92 @@ private fun invokeStaticEventSourceHandler(
 
 class EventRuntimeInfrastructureCommonTest {
     @Test
+    fun xaml_manual_removal_releases_the_publisher_before_lifetime_close() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true).use { host ->
+                host.createReference().use { owner ->
+                    val source = preparedIntSource(owner)
+                    val event = WinRTEvent.fromXamlEventSource(source)
+                    val order = mutableListOf<Int>()
+                    val lifetime = WinRTLifetime()
+                    val handler = windows.foundation.EventHandler<Int> { _, _ -> order += 0 }
+                    lifetime.use {
+                        lifetime.capture {
+                            onClose { order += 1 }
+                            event.add(handler)
+                            repeat(256) { i ->
+                                val token = event.add(handler)
+                                if (i % 2 == 0) event.remove(token) else assertTrue(event.remove(handler))
+                                if (i == 127) onClose { order += 2 }
+                            }
+                            assertEquals(3, retainedResourceCount)
+                            host.invokeStatic(5)
+                            assertEquals(listOf(0), order)
+                            assertTrue(event.remove(handler))
+                            assertEquals(2, retainedResourceCount)
+                            assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                            event.add(handler)
+                        }
+                    }
+                    assertEquals(0, lifetime.retainedResourceCount)
+                    assertEquals(listOf(0, 2, 1), order)
+                    assertEquals(2, host.registrations)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun xaml_lifetime_removes_only_its_own_tokens_from_a_shared_native_callback() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true).use { host ->
+                host.createReference().use { owner ->
+                    val source = preparedIntSource(owner)
+                    val event = WinRTEvent.fromXamlEventSource(source)
+                    val shared = WinRTEvent.fromEventSource(source)
+                    val calls = mutableListOf<Int>()
+                    val first = WinRTLifetime()
+                    val second = WinRTLifetime()
+                    val handler = windows.foundation.EventHandler<Int> { _, _ -> calls += 1 }
+                    val explicit = first.capture {
+                        event.add(handler)
+                        val early = event.add(handler)
+                        event.remove(early)
+                        event.addUnscoped { _, _ -> calls += 2 }
+                    }
+                    val independent = first.capture { shared.add { _, _ -> calls += 3 } }
+                    second.capture { event.add(handler) }
+                    host.invokeStatic(7)
+                    assertEquals(listOf(1, 2, 3, 1), calls)
+                    first.close()
+                    calls.clear()
+                    host.invokeStatic(7)
+                    assertEquals(listOf(2, 3, 1), calls)
+                    event.remove(explicit)
+                    second.close()
+                    calls.clear()
+                    host.invokeStatic(7)
+                    assertEquals(listOf(3), calls)
+                    shared.remove(independent)
+                    assertEquals(1, host.registrations)
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+
+                    val closing = WinRTLifetime()
+                    host.afterTokenWrite = closing::close
+                    closing.capture { event.add(handler) }
+                    assertEquals(2, host.registrations)
+                    assertFalse(event.remove(handler))
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
     fun source_constructor_token_removes_the_original_callback_occurrence() =
         assertSourceTokenRemovesOriginalOccurrence(direct = false)
 
@@ -38,10 +124,7 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     fun facade() = if (direct) WinRTEvent.fromEventSource(source) else WinRTEvent(source)
                     val first = facade()
                     val second = facade()
@@ -55,12 +138,7 @@ class EventRuntimeInfrastructureCommonTest {
                     val b = EqualHandler(2)
                     fun dispatch(): List<Int> {
                         calls.clear()
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, 7L),
-                        ))
+                        host.invokeStatic(7)
                         return calls.toList()
                     }
                     val one = first.add(a)
@@ -126,14 +204,13 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     val first = WinRTEvent.fromEventSource(source)
                     val second = WinRTEvent.fromEventSource(source)
                     val observed = mutableListOf<Int>()
-                    val handlers = List(4) { id -> windows.foundation.EventHandler<Int> { _, _ -> observed += id } }
+                    val handlers = List(4) { id ->
+                        adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> observed += id }, testIntEventDescriptor)
+                    }
                     first += handlers[0]
                     second += handlers[1]
                     val a = first.add(handlers[2])
@@ -141,14 +218,16 @@ class EventRuntimeInfrastructureCommonTest {
                     assertEquals(Long.MIN_VALUE + 1, a.value)
                     assertEquals(a, b)
                     assertTrue(a !== b)
+                    first += handlers[0]
+                    second += handlers[0]
+                    first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE + 2))
                     first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE))
-                    assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                        instance = host.retainedHandler.asRawComPtr(),
-                        slot = WinRTDelegateVftblSlots.Invoke,
-                        signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                        args = longArrayOf(0L, 7L),
-                    ))
-                    assertEquals(listOf(1, 2, 3), observed)
+                    host.invokeStatic(7)
+                    assertEquals(listOf(1, 2, 3, 0), observed)
+                    assertTrue(second.remove(handlers[0]))
+                    // Refill after removal, then promote five active registrations to the token index.
+                    repeat(3) { second += handlers[3] }
+                    repeat(3) { assertTrue(second.remove(handlers[3])) }
                     assertTrue(second.remove(handlers[1]))
                     first.remove(a)
                     second.remove(b)
@@ -177,19 +256,24 @@ class EventRuntimeInfrastructureCommonTest {
             for (direct in listOf(false, true)) {
                 TestEventHost(retainHandler = true).use { host ->
                     host.createReference().use { owner ->
-                        val source = EventHandlerEventSource<Int>(
-                            owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                            testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                        )
+                        val source = preparedIntSource(owner)
                         val event = if (direct) WinRTEvent.fromEventSource(source) else WinRTEvent(source)
                         val observed = mutableListOf<Int>()
                         val handlers = List(32) { id -> windows.foundation.EventHandler<Int> { _, _ -> observed += id } }
+                        // Keep the native registration alive even if both removals
+                        // arrive before the second subscription on the tested facade.
+                        val peer = WinRTEvent.fromEventSource(source)
+                        val anchor = peer.add(windows.foundation.EventHandler<Int> { _, _ -> })
+                        val early = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> observed += -1 }, testIntEventDescriptor)
+                        val first = event.add(early)
                         val registrations = runBlocking {
                             val start = CompletableDeferred<Unit>()
                             val workers = (0 until 4).map { worker ->
                                 async(Dispatchers.Default) {
                                     start.await()
                                     RuntimeScope.initializeMultithreaded().use {
+                                        if (worker == 0) event.remove(first)
+                                        if (worker == 1) event.remove(early)
                                         (worker until handlers.size step 4).map { id -> id to event.add(handlers[id]) }
                                     }
                                 }
@@ -197,15 +281,12 @@ class EventRuntimeInfrastructureCommonTest {
                             start.complete(Unit)
                             workers.awaitAll().flatten()
                         }
+                        peer.remove(anchor)
+                        assertFalse(event.remove(early))
                         assertEquals(handlers.size, registrations.map { it.second }.toSet().size)
                         assertEquals(1, host.registrations)
                         registrations.filter { it.first % 2 == 0 }.forEach { event.remove(it.second) }
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, 7L),
-                        ))
+                        host.invokeStatic(7)
                         val remaining = (1 until handlers.size step 2).toList()
                         assertEquals(remaining, observed.sorted())
                         remaining.forEach { assertTrue(event.remove(handlers[it])) }
@@ -412,7 +493,7 @@ class EventRuntimeInfrastructureCommonTest {
         var next = 0L
         val first: (Any?, Int) -> Unit = { _, _ -> error("removed handler") }
         val replacement: (Any?, Int) -> Unit = { _, value -> received += value }
-        lateinit var subscriber: TestIntEventSource
+        lateinit var subscriber: WinRTEvent<(Any?, Int) -> Unit>
         fun source() = TestIntEventSource(owner, { _, reference ->
             val token = ++next
             delegates[token] = requireNotNull(
@@ -428,27 +509,30 @@ class EventRuntimeInfrastructureCommonTest {
             if (failFirst && removed.size == 1) error("native remove failed")
             val previous = delegates.getValue(token.value)
             if (releaseFirst) previous.close()
-            if (!failFirst && token.value == 1L) subscriber.subscribe(replacement)
+            if (!failFirst && token.value == 1L) subscriber.add(replacement)
             if (!releaseFirst) previous.close()
             delegates.remove(token.value)
         })
         try {
             val original = source()
-            subscriber = if (shared) source() else original
-            original.subscribe(first)
+            val event = WinRTEvent.fromEventSource(original)
+            subscriber = if (shared) WinRTEvent.fromEventSource(source()) else event
+            val token = event.add(first)
             if (failFirst) {
-                kotlin.test.assertFailsWith<IllegalStateException> { original.unsubscribe(first) }
-                original.subscribe(replacement)
+                kotlin.test.assertFailsWith<IllegalStateException> { event.remove(token) }
+                event.add(replacement)
             } else if (shutdown == Shutdown.INSTEAD_OF_REMOVE) {
                 EventSourceShutdownRegistry.closeAllForTests()
             } else {
-                original.unsubscribe(first)
+                event.remove(token)
             }
+            // A nested add can reuse the detached registration, never its public token.
+            event.remove(token)
             val expectedToken = if (failFirst) 1L else 2L
             assertEquals(listOf(expectedToken), delegates.keys.toList())
             delegates.getValue(expectedToken).invoke(listOf("sender", 17))
             assertEquals(listOf(17), received)
-            original.unsubscribe(replacement)
+            if (shared) original.unsubscribe(replacement) else assertTrue(event.remove(replacement))
             assertEquals(listOf(1L, expectedToken), removed)
             assertTrue(delegates.isEmpty())
         } finally {
@@ -532,6 +616,166 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun raw_event_preserves_the_borrowed_sender_and_floating_point_bits() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = ParameterizedInterfaceId.createFromParameterizedInterface(
+            Guid(IID.EVENT_HANDLER_GENERIC), WinRTTypeSignature.float64(),
+        )
+        val kind = WinRTDelegateValueKind.DOUBLE
+        val descriptor = WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, kind))
+        val sender = Any()
+        val bits = 0xfff8_1234_89ab_cdefUL.toLong()
+        TestEventHost(retainHandler = true).use { host ->
+            host.createReference().use { owner ->
+                val source = EventHandlerEventSource<Double>(
+                    owner, iid, kind, IInspectableVftblSlots.FirstCustom, delegateDescriptor = descriptor,
+                )
+                var calls = 0
+                val handler = windows.foundation.EventHandler<Double> { from, value ->
+                    assertSame(sender, from)
+                    assertEquals(bits, value.toRawBits())
+                    calls++
+                }
+                source.subscribe(handler)
+                WinRTInspectableComObject.inspectableBox(sender).use { box ->
+                    val before = box.currentReferenceCount()
+                    box.createPrimaryReference().use { reference ->
+                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
+                            host.retainedHandler.asRawComPtr(), WinRTDelegateVftblSlots.Invoke,
+                            descriptor.functionSignature, longArrayOf(reference.pointer.asRawAddress().value, bits),
+                        ))
+                    }
+                    assertEquals(before, box.currentReferenceCount())
+                }
+                assertEquals(1, calls)
+                source.unsubscribe(handler)
+                assertEquals(RawAddress.Null, host.retainedHandler)
+            }
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun projected_source_lock_serializes_contenders_and_allows_recursive_entry() {
+        TestEventHost().use { host ->
+            host.createReference().use { owner ->
+                val binding = WinRTEventHandlerBinding<Int>(WinRTDelegateValueKind.INT32, testIntEventDescriptor)
+                val event = binding.createEvent(owner, IInspectableVftblSlots.FirstCustom, false) as WinRTEvent.Projected<*>
+                var calls = 0
+                withProjectedLock(event) { calls++ }
+                assertNull(event.projectedLock())
+                runBlocking {
+                    List(4) {
+                        async(Dispatchers.Default) {
+                            repeat(500) {
+                                withProjectedLock(event) {
+                                    val before = calls
+                                    withProjectedLock(event) { calls = before + 1 }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                assertEquals(2001, calls)
+            }
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun fused_default_event_shares_one_callback_and_revokes_without_materialization() {
+        val binding = WinRTEventHandlerBinding<Int>(
+            WinRTDelegateValueKind.INT32, testIntEventDescriptor,
+            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+        )
+        TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+            host.createReference().use { reference ->
+                val owner = object : WinRTObjectBase<InspectableReference>(
+                    null, WinRTTypeHandle("test.EventHost", reference.interfaceId),
+                    reference.acquireOwnedPointer().value, false, null, false,
+                ) {}
+                try {
+                    val slot = IInspectableVftblSlots.FirstCustom
+                    val event = binding.createEvent(owner, slot, true)
+                    val other = binding.createEvent(reference, slot, false)
+                    val received = mutableListOf<Int>()
+                    WinRTLifetime().use { lifetime ->
+                        lifetime.capture { event.add { _, value -> received += value } }
+                        val token = other.add { _, value -> received += value * 2 }
+                        assertEquals(1, host.registrations)
+                        host.invokeStatic(7)
+                        other.remove(token)
+                        assertEquals(listOf(7, 14), received)
+                        assertFalse(owner.hasMaterializedNativeObject)
+                    }
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertFalse(owner.hasMaterializedNativeObject)
+                    host.lastRemovedToken = null
+                    event.add { _, _ -> }
+                    EventSourceShutdownRegistry.closeAllForTests()
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertFalse(owner.hasMaterializedNativeObject)
+                } finally {
+                    owner.nativeObject.close()
+                }
+            }
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun fused_event_releases_the_only_weak_owner_on_each_eviction_path() {
+        val binding = WinRTEventHandlerBinding<Int>(
+            WinRTDelegateValueKind.INT32, testIntEventDescriptor,
+            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+        )
+        for (path in listOf("unsubscribe", "publisher", "clear")) {
+            var releases = 0
+            val weak = WinRTInspectableComObject(
+                interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(
+                    interfaceId = IID.IWeakReference,
+                    baseKind = WinRTComInterfaceBaseKind.IUnknown,
+                    methods = listOf(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+                        PlatformAbi.writePointer(args[1] as RawAddress, RawAddress.Null)
+                        KnownHResults.S_OK.value
+                    }),
+                )),
+                defaultInterfaceId = IID.IWeakReference,
+                cleanupAction = { releases++ },
+            )
+            try {
+                TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                    host.weakResult = {
+                        weak.createPrimaryReference().use { it.acquireOwnedPointer().asRawAddress() }
+                    }
+                    host.createReference().use { owner ->
+                        val event = binding.createEvent(owner, IInspectableVftblSlots.FirstCustom, false)
+                        val token = event.add { _, _ -> }
+                        weak.close()
+                        assertEquals(0, releases, path)
+                        assertEquals(1, weak.currentReferenceCount(), path)
+                        when (path) {
+                            "unsubscribe" -> event.remove(token)
+                            "publisher" -> {
+                                owner.close()
+                                host.close()
+                            }
+                            "clear" -> EventSourceCache.clearForTests()
+                        }
+                        assertEquals(1, releases, path)
+                        if (path == "clear") event.remove(token)
+                    }
+                }
+            } finally {
+                weak.close()
+                EventSourceCache.clearForTests()
+                EventSourceShutdownRegistry.clearForTests()
+            }
+            assertEquals(1, releases, path)
+        }
+    }
+
+    @Test
     fun prepared_event_handler_source_preserves_callbacks_and_registration_lifetime() {
         // CsWinRT's generated EventHandlerEventSource subclass selects its closed
         // delegate marshaler. Compare both legacy constructors and the static contract.
@@ -550,28 +794,16 @@ class EventRuntimeInfrastructureCommonTest {
                             winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
                             testIntEventDescriptor,
                         )
-                        else -> EventHandlerEventSource<Int>(
-                            owner, WinRTDelegateValueKind.INT32,
-                            IInspectableVftblSlots.FirstCustom, testIntEventDescriptor,
-                            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                        )
+                        else -> preparedIntSource(owner)
                     }
                     val received = mutableListOf<Int>()
                     val handler = windows.foundation.EventHandler<Int> { sender, value ->
                         assertNull(sender)
                         received += value
                     }
-                    fun dispatch(value: Int) {
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, value.toLong()),
-                        ))
-                    }
                     host.failNextAdd = true
                     assertTrue(runCatching { source.subscribe(handler) }.isFailure)
-                    host.afterTokenWrite = { dispatch(-13) }
+                    host.afterTokenWrite = { host.invokeStatic(-13) }
                     source.subscribe(handler)
                     host.afterTokenWrite = null
                     assertEquals(listOf(-13), received)
@@ -590,9 +822,9 @@ class EventRuntimeInfrastructureCommonTest {
                     }
                     source.subscribe(handler)
                     assertEquals(1, host.registrations)
-                    dispatch(7)
+                    host.invokeStatic(7)
                     source.unsubscribe(handler)
-                    dispatch(9)
+                    host.invokeStatic(9)
                     assertEquals(listOf(7, 7, 9), received)
                     source.unsubscribe(handler)
                     assertEquals(host.token, host.lastRemovedToken)
@@ -608,6 +840,57 @@ class EventRuntimeInfrastructureCommonTest {
         testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
     )
 
+    @Test
+    fun generated_event_indexes_only_its_own_registrations_when_removal_starts() {
+        if (!PlatformRuntime.isWindows) return
+        TestEventHost(retainHandler = true).use { host ->
+            host.createReference().use { owner ->
+                val source = preparedIntSource(owner)
+                val event = WinRTEvent.fromEventSource(source)
+                val other = WinRTEvent.fromEventSource(source)
+                val received = mutableListOf<Int>()
+                fun handler(tag: Int) = adaptWinRTEventHandler<Int>(
+                    { _: Any?, _: Int -> received += tag }, testIntEventDescriptor,
+                )
+                val first = handler(1)
+                val token = event.add(first)
+                val second = handler(2)
+                val middle = event.add(second)
+                event.add(first)
+                event.add(second)
+                assertEquals(token, other.add(handler(3)))
+                val state = currentRegistration(host.retainedHandler)
+                event.remove(middle)
+                assertTrue(event.remove(first))
+                event.remove(token)
+                @Suppress("UNCHECKED_CAST")
+                val invoke = state.eventInvoke as windows.foundation.EventHandler<Int>
+                invoke(null, 0)
+                assertEquals(listOf(2, 3), received)
+                // Promote the partially drained buffer when an arbitrary handler
+                // joins. Index construction must not bring back removed tokens.
+                val custom = object : windows.foundation.EventHandler<Int> {
+                    override fun invoke(sender: Any?, args: Int) { received += 4 }
+                }
+                event.add(custom)
+                assertFalse(event.remove(first))
+                assertTrue(event.remove(custom))
+                assertTrue(event.remove(second))
+                other.remove(token)
+                assertRegistrationRetired(state)
+                assertEquals(1, host.registrations)
+                // The original facade can outlive the first native registration.
+                // A stale token must not remove the same handler on a new one.
+                val replacement = event.add(first)
+                event.remove(token)
+                val next = currentRegistration(host.retainedHandler)
+                assertTrue(next.hasHandlers())
+                event.remove(replacement)
+                assertRegistrationRetired(next)
+            }
+        }
+    }
+
     private fun currentRegistration(pointer: RawAddress): EventSourceState<*> =
         WinRTInspectableComObject.findManagedValue(pointer) as EventSourceState<*>
 
@@ -615,6 +898,105 @@ class EventRuntimeInfrastructureCommonTest {
         assertTrue(state.getWeakReferenceForCache().disposed)
         assertFalse(state.hasHandlers())
         assertFalse(state.hasComReferences())
+    }
+
+    @Test
+    fun reentrant_subscribe_during_weak_publication_replaces_a_released_delegate() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            for (prepared in listOf(false, true)) {
+                TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                    host.createReference().use { owner ->
+                        val source = if (prepared) preparedIntSource(owner) else rawIntSource(owner)
+                        var received = 0
+                        val replacement = windows.foundation.EventHandler<Int> { _, value -> received += value }
+                        host.failWeakReference = {
+                            host.failWeakReference = null
+                            // Only the local reference guarding publication survives this Release.
+                            host.releaseHandler()
+                            host.token = EventRegistrationToken(8)
+                            source.subscribe(replacement)
+                        }
+                        val failure = assertFailsWith<WinRTRuntimeException> { source.subscribe { _, _ -> received++ } }
+                        assertEquals(KnownHResults.E_INVALIDARG, failure.hResult)
+                        assertEquals(2, host.registrations, "prepared=$prepared")
+                        assertFalse(PlatformAbi.isNull(host.retainedHandler))
+                        host.invokeStatic(42)
+                        assertEquals(42, received)
+                        source.unsubscribe(replacement)
+                        assertEquals(host.token, host.lastRemovedToken)
+                        assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun failed_event_publication_revokes_once_without_touching_a_reentrant_replacement() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                host.createReference().use { owner ->
+                    val event = WinRTEvent.fromEventSource(preparedIntSource(owner))
+                    val calls = mutableListOf<Int>()
+                    val handler = windows.foundation.EventHandler<Int> { _, value -> calls += value }
+                    host.token = EventRegistrationToken(0)
+                    host.failWeakReference = {}
+                    host.failRemove = true
+                    val failure = assertFailsWith<WinRTRuntimeException> { event.add(handler) }
+                    assertEquals(KnownHResults.E_INVALIDARG, failure.hResult)
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                    assertEquals(KnownHResults.E_FAIL, (failure.suppressedExceptions.single() as WinRTRuntimeException).hResult)
+                    assertFalse(event.remove(handler))
+
+                    // Shutdown can claim the token while GetWeakReference is still on the stack.
+                    host.failRemove = false
+                    host.token = EventRegistrationToken(7)
+                    var replacement: EventRegistrationToken? = null
+                    host.failWeakReference = {
+                        host.failWeakReference = null
+                        EventSourceShutdownRegistry.closeAllForTests()
+                        host.token = EventRegistrationToken(8)
+                        replacement = event.add(handler)
+                    }
+                    assertFailsWith<WinRTRuntimeException> { event.add(handler) }
+                    assertEquals(EventRegistrationToken(7), host.lastRemovedToken)
+                    assertEquals(EventRegistrationToken(Long.MIN_VALUE), replacement)
+                    assertFalse(PlatformAbi.isNull(host.retainedHandler))
+                    host.invokeStatic(42)
+                    assertEquals(listOf(42), calls)
+                    event.remove(requireNotNull(replacement))
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shutdown_releases_the_resolved_vtable_owner_when_removal_fails_after_the_original_wrapper_closed() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                // A native publisher can outlive the wrapper that installed the handler.
+                host.createReference().use {
+                    val count = host.referenceCount
+                    val state = host.createReference().use { owner ->
+                        preparedIntSource(owner).subscribe { _, _ -> }
+                        currentRegistration(host.retainedHandler)
+                    }
+                    assertNotNull(state.getWeakReferenceForCache().publisherIdentity)
+                    assertEquals(count, host.referenceCount)
+                    host.failRemove = true
+                    EventSourceShutdownRegistry.closeAllForTests()
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertRegistrationRetired(state)
+                    assertEquals(count, host.referenceCount)
+                }
+            }
+        }
     }
 
     @Test
@@ -718,11 +1100,11 @@ class EventRuntimeInfrastructureCommonTest {
 
     @Test
     fun raw_event_weak_resolution_owns_the_registered_delegate_identity() =
-        checkResolvedDelegateIdentity { owner ->
-            EventHandlerEventSource<Int>(
-                owner, testIntEventDescriptor.interfaceId, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-            )
-        }
+        checkResolvedDelegateIdentity(::rawIntSource)
+
+    private fun rawIntSource(owner: ComObjectReference) = EventHandlerEventSource<Int>(
+        owner, testIntEventDescriptor.interfaceId, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
+    )
 
     private fun checkWeakResolveArguments(weak: WeakReferenceReference) {
         val sentinel = weak.pointer.asRawAddress()
@@ -791,11 +1173,21 @@ class EventRuntimeInfrastructureCommonTest {
                     repeat(8) {
                         val delegate = host.retainedHandler
                         val retired = currentRegistration(delegate)
-                        val binding = assertNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
                         val agile = WinRTPlatformApi.queryInterfaceRaw(delegate, IID.IAgileObject)
                         assertTrue(agile.isSuccess)
-                        val weak = IUnknownReference(agile.pointer.asRawComPtr()).use { assertNotNull(it.tryGetWeakReference()) }
+                        // The first weak request and a foreign observer can both
+                        // need a host. Both must adopt the registered identity.
+                        val (binding, weak) = runBlocking {
+                            val observed = async(Dispatchers.Default) {
+                                RuntimeScope.initializeMultithreaded().use {
+                                    assertNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
+                                }
+                            }
+                            val reference = IUnknownReference(agile.pointer.asRawComPtr()).use { assertNotNull(it.tryGetWeakReference()) }
+                            observed.await() to reference
+                        }
                         weak.use {
+                            assertSame(binding, WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
                             assertTrue(weak.isTargetAlive())
                             runBlocking {
                                 val release = async(Dispatchers.Default) {
@@ -897,10 +1289,7 @@ class EventRuntimeInfrastructureCommonTest {
         // A publisher may accept an event token without keeping the delegate.
         TestEventHost(retainHandler = false).use { host ->
             host.createReference().use { owner ->
-                val source = EventHandlerEventSource<Int>(
-                    owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                    testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                )
+                val source = preparedIntSource(owner)
                 val handler = windows.foundation.EventHandler<Int> { _, _ -> }
                 // Observe the state during the add call. The publisher owns no
                 // pointer on return, and the allocator can already reuse it.
@@ -1100,6 +1489,18 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun callback_returning_itself_runs_the_factory_once() {
+        val state = object : EventSourceState.Callback<() -> Unit>(PlatformAbi.nullPointer, 62), () -> Unit {
+            var creations = 0
+            override fun invoke() = Unit
+            override fun createEventInvoke(): () -> Unit = this.also { creations++ }
+        }
+        state.use { assertSame(state, state.eventInvoke) }
+        assertSame(state, state.eventInvoke)
+        assertEquals(1, state.creations)
+    }
+
+    @Test
     fun event_source_state_keeps_single_and_multicast_snapshots_stable() {
         val state = SnapshotTestEventState()
         val calls = mutableListOf<String>()
@@ -1133,7 +1534,12 @@ class EventRuntimeInfrastructureCommonTest {
             assertEquals(listOf("first:3", "third:3"), calls)
 
             state.addHandler(first)
-            assertEquals(true, state.removeHandler(first))
+            state.addHandler(second)
+            val beforeRemoval = state.currentHandlers()
+            assertTrue(state.removeHandler(first))
+            assertEquals(listOf(first, third, second), state.currentHandlers())
+            assertTrue(state.removeHandler(second))
+            assertEquals(listOf(first, third, first, second), beforeRemoval)
             val afterDuplicateRemoval = state.currentHandlers()
             assertEquals(2, afterDuplicateRemoval.size)
             assertSame(first, afterDuplicateRemoval[0])
@@ -1398,6 +1804,48 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun reentrant_close_preserves_event_add_error_details() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val status = HResult(0x80271202.toInt())
+            fun report(origin: String) = ExceptionHelpers.setErrorInfo(
+                WinRTRuntimeException(
+                    origin, status, restrictedErrorInfo = WinRTRestrictedErrorInfo(origin, null, null, null),
+                ),
+            )
+
+            lateinit var owner: ComObjectReference
+            var releases = 0
+            val add = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) {
+                owner.close()
+                report("add")
+                status.value
+            }
+            WinRTInspectableComObject(
+                interfaceDefinitions = listOf(
+                    WinRTInspectableInterfaceDefinition(interfaceId = testEventOwnerInterfaceId, methods = listOf(add)),
+                ),
+                runtimeClassName = "test.ReentrantEventOwner",
+            ).use { host ->
+                host.addCleanupAction {
+                    releases++
+                    report("release")
+                }
+                owner = host.createPrimaryReference()
+            }
+
+            owner.use {
+                val error = assertFailsWith<WinRTRuntimeException> {
+                    StandardDelegates.addEventHandler(owner, IInspectableVftblSlots.FirstCustom, owner)
+                }
+                assertEquals(1, releases)
+                assertEquals(status, error.hResult)
+                assertEquals("add", error.restrictedErrorInfo?.description)
+            }
+        }
+    }
+
+    @Test
     fun reentrant_event_add_preserves_both_tokens_when_the_owner_closes() {
         TestEventHost().use { host ->
             host.createReference().use { owner ->
@@ -1646,11 +2094,11 @@ class EventRuntimeInfrastructureCommonTest {
             val calls = mutableListOf<Int>()
             val first: (Int) -> Unit = { calls += 1 }
             val replacement: (Int) -> Unit = { calls += 2 }
-            val pending = EventSourceRegistration(sequence)
+            val pending = sequence.firstRegistration()
             assertTrue(state.addHandler(first, pending))
             assertTrue(state.removeHandler(first, retireLast = true))
             state.cancelRemoval()
-            val live = EventSourceRegistration(sequence)
+            val live = sequence.firstRegistration()
             assertTrue(state.addHandler(replacement, live))
             val liveToken = EventRegistrationToken(sequence.reserve())
             live.token = liveToken
@@ -1870,11 +2318,18 @@ class EventRuntimeInfrastructureCommonTest {
         }
     }
 
-    private class TestEventHost(private val retainHandler: Boolean = false) : AutoCloseable {
+    private class TestEventHost(
+        private val retainHandler: Boolean = false,
+        weakPublisher: Boolean = false,
+    ) : AutoCloseable {
         var retainedHandler: RawAddress = PlatformAbi.nullPointer
             private set
         var failNextAdd = false
         var failAfterRetaining = false
+        var failRemove = false
+        var weakResult: (() -> RawAddress)? = null
+        var failWeakReference: (() -> Unit)? = null
+        val referenceCount: Int get() = host.currentReferenceCount()
         var registrations = 0
             private set
 
@@ -1931,13 +2386,32 @@ class EventRuntimeInfrastructureCommonTest {
                                     WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { args ->
                                         lastRemovedToken = EventRegistrationToken(args[0] as Long)
                                         releaseHandler()
-                                        KnownHResults.S_OK.value
+                                        if (failRemove) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
                                     },
                                 ),
                         ),
                     ),
+                hiddenInterfaceDefinitions = if (weakPublisher) listOf(weakSource()) else emptyList(),
                 runtimeClassName = "test.EventHost",
             )
+
+        private fun weakSource(): WinRTInspectableInterfaceDefinition = WinRTInspectableInterfaceDefinition(
+            interfaceId = IID.IWeakReferenceSource,
+            baseKind = WinRTComInterfaceBaseKind.IUnknown,
+            methods = listOf(
+                WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                    val fail = failWeakReference
+                    if (fail == null) {
+                        PlatformAbi.writePointer(args[0] as RawAddress, weakResult?.invoke() ?: createManagedWeakReferencePointer(host))
+                        KnownHResults.S_OK.value
+                    } else {
+                        PlatformAbi.writePointer(args[0] as RawAddress, RawAddress.Null)
+                        fail()
+                        KnownHResults.E_INVALIDARG.value
+                    }
+                },
+            ),
+        )
 
         fun createReference(): ComObjectReference = host.createPrimaryReference()
 

@@ -3,6 +3,8 @@ package io.github.composefluent.winrt.projections.generator
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.INT
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiTypeKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteHResultPolicy
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
@@ -85,24 +87,47 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun sharded_metadata_initializes_independently_of_other_values_in_the_same_shard() {
-        // Mirrors CsWinRT's type-owned metadata initialization rather than eagerly
-        // initializing every unrelated type that happens to hash into a Kotlin shard.
-        val support = KotlinModulePlatformAbiCallSupport(
-            className = ClassName("sample", "MetadataAbi"),
-            abiSupportShardCount = 4,
-        )
-        var expression = support.registerMetadataExpression("leaf", INT, CodeBlock.of("1"))
+    fun sharded_guid_literals_share_the_owner_but_derived_guids_stay_deferred() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "MetadataAbi"), abiSupportShardCount = 4)
+        val iid = Guid("11111111-2222-3333-4444-555555555555")
+        val literal = support.registerClosedIid("sample", iid)
+        val derived = support.registerMetadataExpression("alias", GUID_CLASS_NAME, literal)
+        support.retainMetadataReference(derived)
+        val text = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
+            .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
+        assertEquals(2, Regex("public val metadata_[a-f0-9]+").findAll(text).map { it.value }.distinct().count())
+        assertTrue(text, text.contains(": Guid = Guid(\"$iid\")"))
+        assertEquals(1, Regex("private object MetadataLayer_").findAll(text).count())
+        assertTrue(text, text.contains("get() = MetadataLayer_"))
+    }
+
+    @Test
+    fun cross_shard_dependencies_use_strictly_ordered_shared_layers() {
+        val a = ClassName("sample", "MetadataAbi")
+        val b = ClassName("sample", "MetadataAbi_Abi_01")
+        val support = KotlinModulePlatformAbiCallSupport(a, abiSupportShardCount = 4)
+        val leaf = support.registerMetadataExpression("leaf", INT, CodeBlock.of("1"), owner = a)
+        val local = support.registerMetadataExpression("local", INT, leaf, owner = a)
+        val first = support.registerMetadataExpression("first", INT, local, owner = b)
+        val second = support.registerMetadataExpression("second", INT, first, owner = a)
         repeat(32) { index ->
-            expression = support.registerMetadataExpression("parent$index", INT, CodeBlock.of("%L + 1", expression))
+            val expression = support.registerMetadataExpression("parent$index", INT,
+                CodeBlock.of("%L + 1", second), owner = b)
+            support.retainMetadataReference(expression)
         }
-        support.retainMetadataReference(expression)
         val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
-        assertTrue(files.size > 1)
         val text = files.joinToString("\n") { it.contents }
-        assertEquals(33, Regex("internal val metadata_").findAll(text).count())
-        assertEquals(33, Regex("get\\(\\) =|get\\(\\) \\{").findAll(text).count())
-        assertEquals(33, Regex("private object ").findAll(text).count())
+        assertEquals(36, Regex("public val metadata_[a-f0-9]+").findAll(text).map { it.value }.distinct().count())
+        assertEquals(3, Regex("private object MetadataLayer_").findAll(text).count())
+        assertEquals(32, Regex("MetadataLayer_2\\.metadata_").findAll(text).count())
+        assertTrue(text.contains("MetadataLayer_1.${second.toString().substringAfterLast('.')}"))
+        assertTrue(text.contains("MetadataLayer_0.${first.toString().substringAfterLast('.')}"))
+        val structured = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false)
+        assertEquals(files.map { it.contents }, structured.map { it.withContents().contents })
+        val reference = structured.joinToString("\n") { requireNotNull(it.kotlinPoetFile).referenceDeclarations().toString() }
+        assertEquals(36, Regex("public val metadata_[a-f0-9]+").findAll(reference).map { it.value }.distinct().count())
+        assertTrue(reference.contains("WinRT reference projection"))
+        assertFalse(reference.contains(" + 1"))
     }
 
     @Test
@@ -137,8 +162,12 @@ class KotlinProjectionCallSiteDescriptorsTest {
             className = ClassName("sample", "ModulePlatformAbi"),
             abiSupportShardCount = 4,
         )
-        support.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
-        support.observe(KotlinTypedProjectionCallSiteInvocation(second, listOf(CodeBlock.of("value"))))
+        listOf(first, second).forEach { plan ->
+            support.typedInvocation(
+                "instance", CodeBlock.of("slot"),
+                KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
+            )
+        }
 
         assertEquals(setOf(first.platformShape), support.observedPlatformCallShapes())
         val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
@@ -248,7 +277,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun runtime_catalog_preserves_the_decided_fourteen_structured_call_sites() {
+    fun runtime_catalog_preserves_structured_call_sites() {
         val expectedNames = setOf(
             "getString",
             "getBoolean",
@@ -264,6 +293,10 @@ class KotlinProjectionCallSiteDescriptorsTest {
             "setUInt32",
             "setInt64",
             "setUInt64",
+            "setBoolean",
+            "setFloat",
+            "setDouble",
+            "invokeVoid",
         )
         val declarations = KotlinRuntimeOwnedProjectionCallSites.catalog.declarations
 
@@ -362,7 +395,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         }.exceptionOrNull()
 
         assertNotNull(exactPlan.inputFactory)
-        assertNotNull(exactPlan.inputValueAdapter)
+        assertNotNull(renderer.collectionReferenceAdapterCode(exactBinding, hoistMetadata = true))
         assertNotNull(spoofedFailure)
         assertTrue(spoofedFailure!!.message.orEmpty().contains("has no central adapter description"))
         assertTrue(AMBIGUOUS_MAPPED_TYPE_ABI_KINDS.contains(KotlinProjectionAbiValueKind.MappedBindableIterable))
@@ -390,7 +423,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun direct_inbound_descriptor_composition_accepts_borrowed_scalars_and_rejects_consuming_mapped_outputs() {
+    fun direct_inbound_descriptors_only_publish_borrowed_codecs_for_supported_callbacks() {
         val planner = KotlinProjectionPlanner()
         val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
         val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
@@ -407,8 +440,18 @@ class KotlinProjectionCallSiteDescriptorsTest {
             typeArguments = listOf(intBinding),
         )
 
-        val objectParameter = renderer.composeDirectInboundCallSiteParameter(objectBinding)
-        val intParameter = renderer.composeDirectInboundCallSiteParameter(intBinding)
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
+        assertNull(renderer.composeDirectInboundCallSiteParameters(listOf(vectorViewBinding, string)))
+        assertTrue(support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
+
+        val (objectParameter, intParameter) = requireNotNull(
+            renderer.composeDirectInboundCallSiteParameters(listOf(objectBinding, intBinding)),
+        )
+        val operation = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedAsyncOperation, "Windows.Foundation.IAsyncOperation<Int>",
+            typeArguments = listOf(intBinding.copy(guidSignature = "i4")),
+        )
+        assertNotNull(renderer.composeDirectInboundCallSiteParameters(listOf(vectorViewBinding, operation)))
         renderer.composeTypedProjectionCallSite(
             renderer.requireAbiCallPlan("sample.getObject", objectBinding, emptyList()),
             support,
@@ -416,11 +459,11 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val supportContents = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
             .joinToString("\n") { file -> file.contents }
 
-        assertNotNull(objectParameter)
-        assertEquals("System.Object", objectParameter?.abiType)
-        assertNotNull(intParameter)
-        assertEquals("kotlin.Int", intParameter?.abiType)
-        assertNull(renderer.composeDirectInboundCallSiteParameter(vectorViewBinding))
+        assertEquals("System.Object", objectParameter.abiType)
+        assertEquals("kotlin.Int", intParameter.abiType)
+        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromBorrowedAbi(__abi,"))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromBorrowedOperation<Int>("))
+        assertFalse(supportContents.contains("fromOwnedOperation<"))
         assertTrue(supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_BORROWED_ABI"))
         assertTrue(supportContents.contains("WinRTObjectMarshaller.fromAbi(__abi)"))
         assertTrue(supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
@@ -551,6 +594,37 @@ class KotlinProjectionCallSiteDescriptorsTest {
         )
         assertNull(KotlinRuntimeOwnedProjectionCallSites.declarationFor(getter))
         assertNull(KotlinRuntimeOwnedProjectionCallSites.declarationFor(setter))
+    }
+
+    @Test
+    fun shared_recipes_register_nested_get_results_only_for_emitted_outputs() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val result = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.GuidValue, "System.Guid", guidSignature = "g16")
+        val input = renderer.buildCallSiteRecipe(result)
+        assertTrue(input === renderer.buildCallSiteRecipe(result.copy()))
+        assertFalse(input === renderer.buildCallSiteRecipe(result, category = null))
+
+        val operation = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedAsyncOperation,
+            "Windows.Foundation.IAsyncOperation<System.Guid>",
+            typeArguments = listOf(result),
+        )
+        val parameter = renderer.buildCallSiteRecipe(operation)
+        assertTrue(parameter.outputCodecs.isEmpty())
+        assertEquals(0, support.observedTypedCallSitePlans().size)
+        assertTrue(parameter === renderer.buildCallSiteRecipe(operation))
+        val plan = requireNotNull(renderer.buildAbiCallPlan(operation, emptyList()))
+        assertTrue(plan.returnRecipePlan === renderer.buildCallSiteRecipe(operation, category = null))
+        assertEquals(0, support.observedTypedCallSitePlans().size)
+        renderer.composeTypedProjectionCallSite(plan)
+        assertEquals(1, support.observedTypedCallSitePlans().size)
+        renderer.composeTypedProjectionCallSite(plan)
+        assertEquals(
+            support.observedTypedCallSitePlans().single().functionName,
+            support.plannedCallNames(minCallOccurrences = 1).single(),
+        )
+        assertTrue(support.plannedCallNames().isEmpty())
     }
 
     @Test
@@ -721,7 +795,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             )
             val renderer = KotlinProjectionRenderer()
             val recipePlan = renderer.buildCallSiteRecipe(arrayBinding)
-            val childAdapter = requireNotNull(recipePlan.childInputValueAdapters.single())
+            val childAdapter = requireNotNull(renderer.collectionReferenceAdapterCode(elementBinding, hoistMetadata = true))
             val factoryBody = requireNotNull(recipePlan.inputFactory).body.toString()
 
             assertTrue(factoryBody.contains(childAdapter.toString()))
@@ -744,7 +818,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             )
             collectingSupport.typedInvocation("instance", CodeBlock.of("slot"), invocation)
             collectingSupport.typedInvocation("instance", CodeBlock.of("slot"), invocation)
-            val enabledCalls = collectingSupport.plannedCalls()
+            val enabledCalls = collectingSupport.plannedCallNames()
             val selectedSupport = KotlinModulePlatformAbiCallSupport(
                 className = ClassName("sample", "ModulePlatformAbi"),
                 enabledCalls = enabledCalls,
@@ -779,7 +853,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             val inlineSource = inlineSupport.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
                 .joinToString("\n") { file -> file.contents }
 
-            assertTrue(enabledCalls.contains(invocation.plan))
+            assertTrue(invocation.plan.functionName in enabledCalls)
             assertTrue(moduleSource.contains("fun ${selectedInvocation.plan.functionName}("))
             assertTrue(moduleSource.contains("referenceValueAdapter"))
             assertTrue(inlineSource.contains("referenceValueAdapter"))
@@ -810,7 +884,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
 
         support.typedInvocation("instance", CodeBlock.of("slot"), invocation)
         support.typedInvocation("instance", CodeBlock.of("slot"), invocation)
-        val enabled = support.plannedCalls()
+        val enabled = support.plannedCallNames()
         val rendered = KotlinModulePlatformAbiCallSupport(
             className = ClassName("sample", "ModulePlatformAbi"),
             enabledCalls = enabled,
@@ -818,7 +892,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             selected.typedInvocation("instance", CodeBlock.of("slot"), invocation)
         }.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
 
-        assertEquals(setOf(plan), enabled)
+        assertEquals(setOf(plan.functionName), enabled)
         assertTrue(rendered.contains("@WinRTProjectionCallSite"))
         assertTrue(rendered.contains("@PublishedApi"))
         assertTrue(rendered.contains("internal fun ${plan.functionName}("))
@@ -826,16 +900,15 @@ class KotlinProjectionCallSiteDescriptorsTest {
         assertFalse(rendered.contains("WinRTProjectionIntrinsic"))
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun module_helper_rejects_unowned_com_results() {
+        modulePlan("sample.Result").descriptor.slots.last().copy(ownership = WinRTProjectionCallSiteOwnership.NONE)
+    }
+
     @Test
     fun module_helper_merge_uses_emitted_call_site_identity_not_private_recipe() {
         val first = modulePlan("sample.Result")
-        val second = first.copy(
-            descriptor = first.descriptor.copy(
-                slots = first.descriptor.slots.dropLast(1) + first.descriptor.slots.last().copy(
-                    ownership = WinRTProjectionCallSiteOwnership.NONE,
-                ),
-            ),
-        )
+        val second = modulePlan("sample.Result", fromAbi = "adoptResult")
         assertNotEquals(first, second)
         assertEquals(first.functionName, second.functionName)
 
@@ -847,23 +920,40 @@ class KotlinProjectionCallSiteDescriptorsTest {
                 KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
             )
         }
-        val enabled = collector.plannedCalls()
+        val enabled = collector.plannedCallNames()
         assertEquals(1, enabled.size)
 
-        val selected = KotlinModulePlatformAbiCallSupport(
-            className = ClassName("sample", "ModulePlatformAbi"),
-            enabledCalls = enabled,
-        )
+        collector.beginEmission()
+        assertTrue(collector.observedTypedCallSitePlans().isEmpty())
+        collector.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
+        assertTrue(collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
         listOf(first, second).forEach { plan ->
-            selected.typedInvocation(
+            collector.typedInvocation(
                 "instance",
                 CodeBlock.of("slot"),
                 KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
             )
         }
-        val rendered = selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
+        val rendered = collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
 
         assertEquals(1, Regex("fun ${first.functionName}\\(").findAll(rendered).count())
+        val helper = collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
+        val reference = requireNotNull(helper.kotlinPoetFile).referenceDeclarations().toString()
+        assertTrue(reference, reference.contains("TODO("))
+    }
+
+    @Test
+    fun independently_emitted_overlay_registers_only_planned_shared_helpers() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "OverlayAbi"), enabledCalls = emptySet())
+        val plan = modulePlan("sample.Result")
+        val call = KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value")))
+        support.registerOverlayCall(call)
+        support.registerOverlayCall(call)
+        support.beginEmission()
+        support.registerOverlayCall(call)
+        val file = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
+        val reference = requireNotNull(file.kotlinPoetFile).referenceDeclarations().toString()
+        assertTrue(reference, reference.contains("fun ${plan.functionName}("))
     }
 
     @Test
@@ -895,7 +985,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             consumesOwnedAbi: Boolean = true,
         ): String = support.registerCodec(
             operation = "fromAbi",
-            role = KotlinProjectionAbiCodecRole.FROM_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
             abiTypeName = "System.Object",
             signature = signature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", INT)),
@@ -936,7 +1026,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
 
         fun registerCodec(operation: String, abiTypeName: String): String = support.registerCodec(
             operation = operation,
-            role = KotlinProjectionAbiCodecRole.TO_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.TO_ABI,
             abiTypeName = abiTypeName,
             signature = "$operation|$abiTypeName",
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__value", INT)),
@@ -951,7 +1041,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             support.registerAbiType(
                 KotlinProjectionAbiTypeMetadata(
                     abiTypeName = abiTypeName,
-                    kind = KotlinProjectionAbiTypeKind.COM_REFERENCE,
+                    kind = WinRTProjectionCallSiteAbiTypeKind.COM_REFERENCE,
                 ),
             )
         }
@@ -983,7 +1073,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         assertTrue(secondShard.contents.contains("name = \"$secondAbiType\""))
     }
 
-    private fun modulePlan(projectedResultName: String): KotlinTypedProjectionCallSitePlan {
+    private fun modulePlan(projectedResultName: String, fromAbi: String = "wrap"): KotlinTypedProjectionCallSitePlan {
         val typeSignature =
             "RuntimeClass($projectedResultName|$projectedResultName|-|0:0|-|-)"
         val descriptor = WinRTProjectionCallSiteDescriptor(
@@ -1007,7 +1097,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
                         valueCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
                         callables = WinRTProjectionCallSiteCallables(
                             ownerFqName = "$projectedResultName.Metadata",
-                            fromAbi = "wrap",
+                            fromAbi = fromAbi,
                         ),
                         children = listOf(
                             WinRTProjectionCallSiteRecipe(

@@ -3,6 +3,7 @@ package io.github.composefluent.windows.toolkit.gradle
 import org.gradle.api.DefaultTask
 import org.gradle.api.Project
 import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.Directory
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Property
@@ -103,6 +104,14 @@ internal fun Project.kotlinNativeHome(): Provider<String> {
 internal val KotlinNativeCompile.legacyUnpackedKlib: Property<Boolean>?
     get() = if (hasProperty("produceUnpackagedKlib")) property("produceUnpackagedKlib") as Property<Boolean> else null
 
+// The Native compiler serializes inlined source paths in IR. Both producers must
+// use the same logical package paths, even when their generated roots differ.
+internal fun KotlinNativeCompile.useProjectionSourceRoots(sources: Provider<Directory>, support: Provider<Directory>) {
+    for (root in listOf(sources, support)) {
+        compilerOptions.freeCompilerArgs.add(root.map { "-Xklib-relative-path-base=${it.asFile.absolutePath}" })
+    }
+}
+
 internal fun configureNativeProjectionHeader(project: Project, compilation: KotlinNativeCompilation): Provider<File> {
     val base = project.layout.buildDirectory.dir("classes/kotlin-winrt/native-header/${compilation.compileTaskProvider.name}")
     val packed = base.map { File(it.asFile.parentFile, it.asFile.name + ".klib") }
@@ -118,7 +127,6 @@ internal fun configureNativeProjectionHeader(project: Project, compilation: Kotl
         task.outputs.dir(base).withPropertyName("winrtProjectionUnpackedHeader")
         task.outputs.file(packed).withPropertyName("winrtProjectionPackedHeader")
         task.compilerOptions.freeCompilerArgs.add(base.map { "-Xheader-klib-path=${it.asFile.absolutePath}" })
-        task.compilerOptions.freeCompilerArgs.add("-Xklib-relative-path-base=${project.projectDir.absolutePath}")
     }
     return header
 }

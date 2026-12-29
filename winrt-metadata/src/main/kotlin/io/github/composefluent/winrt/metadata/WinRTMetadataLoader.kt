@@ -275,8 +275,7 @@ private class MetadataTables private constructor(
         val memberRefs = readRawMemberRefs(typeDefNames, typeRefNames, typeSpecTypes, methodOwnerTypeNames)
         val methodImplementationsByOwner = readMethodImplementations(typeDefNames, rawMethods, memberRefs, methodOwnerTypeNames)
         val customAttributes = readCustomAttributes(rawMethods, methodOwnerTypeNames, memberRefs, typeDefNames, typeRefNames, typeSpecTypes)
-        val fieldConstants = readFieldConstants()
-        val parameterConstants = readParameterConstants()
+        val (fieldConstants, parameterConstants) = readConstants()
         val classLayouts = readClassLayouts()
         val fieldOffsets = readFieldLayouts()
         val genericParametersByOwner = readGenericParameters(typeDefNames, typeRefNames, typeSpecTypes)
@@ -286,7 +285,6 @@ private class MetadataTables private constructor(
         val rawProperties = readRawProperties()
         val rawEvents = readRawEvents(typeDefNames, typeRefNames, typeSpecTypes)
         val methodSemantics = readMethodSemantics()
-        val parameterRowsByMethod = buildParameterRowsByMethod(rawMethods, rawParams)
 
         return typeDefs
             .mapIndexedNotNull { index, raw ->
@@ -294,8 +292,9 @@ private class MetadataTables private constructor(
                     return@mapIndexedNotNull null
                 }
                 val rowId = index + 1
-                val typeAttributes = customAttributes[OwnerKey(TABLE_TYPE_DEF, rowId)].orEmpty()
-                val implementedInterfaces = interfaceImplsByOwner[rowId].orEmpty()
+                val typeAttributes = customAttributes[TABLE_TYPE_DEF, rowId]
+                val implementedInterfaces = interfaceImplsByOwner.getOrNull(rowId)?.values
+                    ?.sortedBy(WinRTInterfaceImplementationDefinition::interfaceName).orEmpty()
                 val defaultInterfaceName = implementedInterfaces.firstOrNull { it.isDefault }?.interfaceName
                 val genericParameters = genericParametersByOwner.typeParametersByType[rowId].orEmpty()
                 val kind = raw.classify(typeDefNames, typeRefNames, typeSpecTypes)
@@ -341,14 +340,14 @@ private class MetadataTables private constructor(
                     isExclusiveTo = typeAttributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_EXCLUSIVE_TO },
                     isApiContract = typeAttributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_API_CONTRACT },
                     isAttributeType = decodeTypeDefOrRefQualifiedName(raw.extendsToken, typeDefNames, typeRefNames, typeSpecTypes) == SYSTEM_ATTRIBUTE,
-                    isStaticType = raw.classify(typeDefNames, typeRefNames, typeSpecTypes) == WinRTTypeKind.RuntimeClass &&
+                    isStaticType = kind == WinRTTypeKind.RuntimeClass &&
                         (raw.flags and TYPE_ATTRIBUTE_ABSTRACT) != 0,
                     isSealedType = (raw.flags and TYPE_ATTRIBUTE_SEALED) != 0,
                     isFastAbi = typeAttributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_FAST_ABI },
                     gcPressureAmount = extractGcPressureAmount(raw.flags, typeAttributes),
                     defaultInterfaceName = defaultInterfaceName,
                     implementedInterfaces = implementedInterfaces,
-                    methodImplementations = methodImplementationsByOwner[rowId].orEmpty(),
+                    methodImplementations = methodImplementationsByOwner.getOrNull(rowId)?.toList().orEmpty(),
                     genericParameterCount = maxOf(raw.genericParameterCount, genericParameters.size),
                     genericParameters = genericParameters,
                     customAttributes = typeAttributes,
@@ -359,7 +358,7 @@ private class MetadataTables private constructor(
                         typeIndex = index,
                         typeDefs = typeDefs,
                         rawMethods = rawMethods,
-                        parameterRowsByMethod = parameterRowsByMethod,
+                        rawParams = rawParams,
                         typeDefNames = typeDefNames,
                         typeRefNames = typeRefNames,
                         typeSpecTypes = typeSpecTypes,
@@ -368,7 +367,7 @@ private class MetadataTables private constructor(
                         parameterConstants = parameterConstants,
                         genericParametersByMethod = genericParametersByOwner.typeParametersByMethod,
                     ),
-                    properties = propertyRowIdsByOwner[rowId].orEmpty().mapNotNull { propertyRowId ->
+                    properties = (propertyRowIdsByOwner.getOrNull(rowId) ?: IntRange.EMPTY).mapNotNull { propertyRowId ->
                         buildPropertyDefinition(
                             propertyRowId = propertyRowId,
                             rawProperties = rawProperties,
@@ -380,7 +379,7 @@ private class MetadataTables private constructor(
                             customAttributes = customAttributes,
                         )
                     },
-                    events = eventRowIdsByOwner[rowId].orEmpty().mapNotNull { eventRowId ->
+                    events = (eventRowIdsByOwner.getOrNull(rowId) ?: IntRange.EMPTY).mapNotNull { eventRowId ->
                         buildEventDefinition(
                             eventRowId = eventRowId,
                             rawEvents = rawEvents,
@@ -389,7 +388,6 @@ private class MetadataTables private constructor(
                             typeDefNames = typeDefNames,
                             typeRefNames = typeRefNames,
                             typeSpecTypes = typeSpecTypes,
-                            customAttributes = customAttributes,
                         )
                     },
                 )
@@ -620,30 +618,26 @@ private class MetadataTables private constructor(
         return rows
     }
 
-    private fun readMemberMap(mapTableId: Int, memberTableId: Int): Map<Int, List<Int>> {
+    private fun readMemberMap(mapTableId: Int, memberTableId: Int): Array<IntRange?> {
         val rowCount = rowCounts[mapTableId]
-        val memberRowCount = rowCounts[memberTableId]
-        if (rowCount == 0 || memberRowCount == 0) {
-            return emptyMap()
-        }
+        val memberCount = rowCounts[memberTableId]
+        if (rowCount == 0 || memberCount == 0) return emptyArray()
 
-        val owners = ArrayList<Pair<Int, Int>>(rowCount)
+        val ranges = arrayOfNulls<IntRange>(rowCounts[TABLE_TYPE_DEF] + 1)
+        val ownerSize = simpleIndexSize(TABLE_TYPE_DEF)
+        val memberSize = simpleIndexSize(memberTableId)
         var cursor = tableOffsets[mapTableId]
-        repeat(rowCount) {
-            val ownerRowId = readIndex(cursor, simpleIndexSize(TABLE_TYPE_DEF))
-            cursor += simpleIndexSize(TABLE_TYPE_DEF)
-            val memberListStart = readIndex(cursor, simpleIndexSize(memberTableId))
-            cursor += simpleIndexSize(memberTableId)
-            owners += ownerRowId to memberListStart
+        // A map row ends at the next row's first member, even for non-contiguous owners.
+        repeat(rowCount) { index ->
+            val owner = readIndex(cursor, ownerSize)
+            cursor += ownerSize
+            val start = readIndex(cursor, memberSize)
+            cursor += memberSize
+            if (owner !in ranges.indices || start <= 0) return@repeat
+            val end = if (index + 1 < rowCount) readIndex(cursor + ownerSize, memberSize) else memberCount + 1
+            ranges[owner] = start until minOf(end, memberCount + 1)
         }
-
-        return owners.mapIndexedNotNull { index, (ownerRowId, start) ->
-            if (start <= 0) {
-                return@mapIndexedNotNull null
-            }
-            val endExclusive = owners.getOrNull(index + 1)?.second ?: (memberRowCount + 1)
-            ownerRowId to (start until endExclusive).toList()
-        }.toMap()
+        return ranges
     }
 
     private fun readMethodDefinitions(
@@ -651,12 +645,12 @@ private class MetadataTables private constructor(
         typeIndex: Int,
         typeDefs: List<RawTypeDef>,
         rawMethods: List<RawMethodDef>,
-        parameterRowsByMethod: Map<Int, List<RawParam>>,
+        rawParams: List<RawParam>,
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-        semanticMethodRowIds: Set<Int>,
-        customAttributes: Map<OwnerKey, List<DecodedCustomAttribute>>,
+        semanticMethodRowIds: BooleanArray,
+        customAttributes: CustomAttributeIndex,
         parameterConstants: Map<Int, DecodedFieldConstant>,
         genericParametersByMethod: Map<Int, List<WinRTGenericParameterDefinition>>,
     ): List<WinRTMethodDefinition> {
@@ -671,19 +665,35 @@ private class MetadataTables private constructor(
             return emptyList()
         }
 
+        var parametersBySequence = arrayOfNulls<RawParam>(1)
         return (start until endExclusive)
-            .filterNot { methodRowId ->
-                methodRowId in semanticMethodRowIds &&
-                    !(typeKind == WinRTTypeKind.Delegate && rawMethods.getOrNull(methodRowId - 1)?.name == "Invoke")
-            }
             .mapNotNull { methodRowId ->
-                val rawMethod = rawMethods.getOrNull(methodRowId - 1) ?: return@mapNotNull null
+                val rawMethod = rawMethods[methodRowId - 1]
+                if (semanticMethodRowIds.getOrNull(methodRowId) == true &&
+                    !(typeKind == WinRTTypeKind.Delegate && rawMethod.name == "Invoke")
+                ) return@mapNotNull null
                 if (rawMethod.name == ".ctor" || rawMethod.name == ".cctor") {
                     return@mapNotNull null
                 }
                 val signature = readMethodSignature(rawMethod.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
-                val methodAttributes = customAttributes[OwnerKey(TABLE_METHOD_DEF, methodRowId)].orEmpty()
-                val returnParameterRow = parameterRowsByMethod[methodRowId].orEmpty().firstOrNull { it.sequence == 0 }
+                val methodAttributes = customAttributes[TABLE_METHOD_DEF, methodRowId]
+                // Only projected methods need parameters. Sequence zero describes the result.
+                val first = rawMethod.paramListStart.coerceAtLeast(1)
+                val end = (rawMethods.getOrNull(methodRowId)?.paramListStart ?: (rawParams.size + 1))
+                    .coerceAtMost(rawParams.size + 1)
+                val count = signature.parameters.size + 1
+                if (parametersBySequence.size < count) {
+                    parametersBySequence = arrayOfNulls(count)
+                } else {
+                    parametersBySequence.fill(null, 0, count)
+                }
+                for (row in first until end) {
+                    val param = rawParams[row - 1]
+                    if (param.sequence in 0 until count && parametersBySequence[param.sequence] == null) {
+                        parametersBySequence[param.sequence] = param
+                    }
+                }
+                val returnParameterRow = parametersBySequence[0]
                 val genericParameters = genericParametersByMethod[methodRowId].orEmpty()
                 WinRTMethodDefinition(
                     name = rawMethod.name,
@@ -693,7 +703,7 @@ private class MetadataTables private constructor(
                     genericParameterCount = genericParameters.size,
                     genericParameters = genericParameters,
                     parameters = signature.parameters.mapIndexed { parameterIndex, parameterType ->
-                        val parameterRow = parameterRowsByMethod[methodRowId].orEmpty().firstOrNull { it.sequence == parameterIndex + 1 }
+                        val parameterRow = parametersBySequence[parameterIndex + 1]
                         val parameterConstant = parameterRow?.let { parameterConstants[it.rowId] }
                         WinRTParameterDefinition(
                             name = parameterRow?.name?.takeIf(String::isNotBlank) ?: "arg${parameterIndex + 1}",
@@ -722,7 +732,7 @@ private class MetadataTables private constructor(
                     isClassEquals = isClassEquals(rawMethod, signature, typeDefs[typeIndex].qualifiedName),
                     isObjectGetHashCode = isObjectGetHashCode(rawMethod, signature),
                     returnParameterAttributes = returnParameterRow?.let {
-                        customAttributes[OwnerKey(TABLE_PARAM, it.rowId)]
+                        customAttributes[TABLE_PARAM, it.rowId]
                     }.orEmpty(),
                     methodRowId = methodRowId,
                 )
@@ -732,15 +742,15 @@ private class MetadataTables private constructor(
     private fun buildPropertyDefinition(
         propertyRowId: Int,
         rawProperties: List<RawProperty>,
-        propertyAccessors: Map<Int, PropertyAccessorRows>,
+        propertyAccessors: Array<PropertyAccessorRows?>,
         rawMethods: List<RawMethodDef>,
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-        customAttributes: Map<OwnerKey, List<DecodedCustomAttribute>>,
+        customAttributes: CustomAttributeIndex,
     ): WinRTPropertyDefinition? {
         val rawProperty = rawProperties.getOrNull(propertyRowId - 1) ?: return null
-        val accessors = propertyAccessors[propertyRowId] ?: PropertyAccessorRows()
+        val accessors = propertyAccessors.getOrNull(propertyRowId) ?: PropertyAccessorRows()
         val getter = accessors.getterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val setter = accessors.setterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val signature = readPropertySignature(rawProperty.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
@@ -752,7 +762,7 @@ private class MetadataTables private constructor(
             setterMethodName = setter?.name,
             getterMethodRowId = accessors.getterMethodRowId,
             setterMethodRowId = accessors.setterMethodRowId,
-            isNoException = customAttributes[OwnerKey(TABLE_PROPERTY, propertyRowId)].orEmpty()
+            isNoException = customAttributes[TABLE_PROPERTY, propertyRowId]
                 .any { it.typeName == WINDOWS_FOUNDATION_METADATA_NO_EXCEPTION },
             hasValidAccessors = accessors.hasOnlyGetterSetter && (getter != null || setter != null),
             typeSignature = signature.type.type,
@@ -762,15 +772,14 @@ private class MetadataTables private constructor(
     private fun buildEventDefinition(
         eventRowId: Int,
         rawEvents: List<RawEvent>,
-        eventAccessors: Map<Int, EventAccessorRows>,
+        eventAccessors: Array<EventAccessorRows?>,
         rawMethods: List<RawMethodDef>,
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-        customAttributes: Map<OwnerKey, List<DecodedCustomAttribute>>,
     ): WinRTEventDefinition? {
         val rawEvent = rawEvents.getOrNull(eventRowId - 1) ?: return null
-        val accessors = eventAccessors[eventRowId] ?: EventAccessorRows()
+        val accessors = eventAccessors.getOrNull(eventRowId) ?: EventAccessorRows()
         val addMethod = accessors.addMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val removeMethod = accessors.removeMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val delegateType = listOfNotNull(addMethod, removeMethod)
@@ -798,7 +807,7 @@ private class MetadataTables private constructor(
         typeIndex: Int,
         typeDefs: List<RawTypeDef>,
         rawFields: List<RawField>,
-        fieldConstants: Map<Int, DecodedFieldConstant>,
+        fieldConstants: Array<DecodedFieldConstant?>,
         fieldOffsets: Map<Int, Int>,
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
@@ -806,7 +815,7 @@ private class MetadataTables private constructor(
     ): List<WinRTFieldDefinition> =
         enumFields(typeIndex, typeDefs, rawFields).map { (rowId, field) ->
             val signature = readFieldSignature(field.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
-            val constant = fieldConstants[rowId]
+            val constant = fieldConstants.getOrNull(rowId)
             val abiLayout = computeFieldAbiLayout(signature.type)
             WinRTFieldDefinition(
                 name = field.name,
@@ -847,7 +856,7 @@ private class MetadataTables private constructor(
         typeIndex: Int,
         typeDefs: List<RawTypeDef>,
         rawFields: List<RawField>,
-        fieldConstants: Map<Int, DecodedFieldConstant>,
+        fieldConstants: Array<DecodedFieldConstant?>,
     ): List<WinRTEnumMemberDefinition> {
         if (kind != WinRTTypeKind.Enum) {
             return emptyList()
@@ -857,7 +866,7 @@ private class MetadataTables private constructor(
             .filterNot { (_, field) -> field.name == "value__" }
             .filter { (_, field) -> field.flags and FIELD_ATTRIBUTE_STATIC != 0 }
             .mapNotNull { (rowId, field) ->
-                fieldConstants[rowId]?.let { constant ->
+                fieldConstants.getOrNull(rowId)?.let { constant ->
                     WinRTEnumMemberDefinition(
                         name = field.name,
                         valueBits = constant.valueBits,
@@ -883,30 +892,6 @@ private class MetadataTables private constructor(
         }
         return (start until endExclusive).mapNotNull { fieldRowId ->
             rawFields.getOrNull(fieldRowId - 1)?.let { fieldRowId to it }
-        }
-    }
-
-    private fun buildParameterRowsByMethod(
-        rawMethods: List<RawMethodDef>,
-        rawParams: List<RawParam>,
-    ): Map<Int, List<RawParam>> {
-        if (rawMethods.isEmpty() || rawParams.isEmpty()) {
-            return emptyMap()
-        }
-
-        return buildMap(rawMethods.size) {
-            rawMethods.forEachIndexed { index, rawMethod ->
-                val start = rawMethod.paramListStart.coerceAtLeast(1)
-                val endExclusive = (rawMethods.getOrNull(index + 1)?.paramListStart ?: (rawParams.size + 1)).coerceAtMost(rawParams.size + 1)
-                if (start >= endExclusive) {
-                    return@forEachIndexed
-                }
-                put(
-                    index + 1,
-                    rawParams.subList(start - 1, endExclusive - 1)
-                        .sortedBy(RawParam::sequence),
-                )
-            }
         }
     }
 
@@ -977,38 +962,29 @@ private class MetadataTables private constructor(
         return if (remainder == 0) value else value + alignment - remainder
     }
 
-    private fun readFieldConstants(): Map<Int, DecodedFieldConstant> {
-        return readConstants(CODED_HAS_CONSTANT_FIELD)
-    }
+    private fun readConstants(): Pair<Array<DecodedFieldConstant?>, Map<Int, DecodedFieldConstant>> {
+        if (rowCounts[TABLE_CONSTANT] == 0) return emptyArray<DecodedFieldConstant?>() to emptyMap()
 
-    private fun readParameterConstants(): Map<Int, DecodedFieldConstant> {
-        return readConstants(CODED_HAS_CONSTANT_PARAM)
-    }
-
-    private fun readConstants(ownerTagToRead: Int): Map<Int, DecodedFieldConstant> {
-        val rowCount = rowCounts[TABLE_CONSTANT]
-        if (rowCount == 0) {
-            return emptyMap()
-        }
-
+        val fields = arrayOfNulls<DecodedFieldConstant>(rowCounts[TABLE_FIELD] + 1)
+        val parameters = HashMap<Int, DecodedFieldConstant>()
+        val ownerSize = codedIndexSize(CODED_HAS_CONSTANT)
         var cursor = tableOffsets[TABLE_CONSTANT]
-        return buildMap {
-            repeat(rowCount) {
-                val type = buffer.byteAt(cursor).toInt() and 0xFF
-                cursor += 1
-                cursor += 1
-                val ownerToken = readIndex(cursor, codedIndexSize(CODED_HAS_CONSTANT))
-                cursor += codedIndexSize(CODED_HAS_CONSTANT)
-                val blobIndex = readIndex(cursor, blobIndexSize)
-                cursor += blobIndexSize
+        repeat(rowCounts[TABLE_CONSTANT]) {
+            val type = buffer.byteAt(cursor).toInt() and 0xFF
+            cursor += 2 // Type and padding
+            val ownerToken = readIndex(cursor, ownerSize)
+            cursor += ownerSize
+            val blobIndex = readIndex(cursor, blobIndexSize)
+            cursor += blobIndexSize
 
-                val ownerTag = ownerToken and CODED_HAS_CONSTANT_TAG_MASK
-                val ownerRowId = ownerToken ushr CODED_HAS_CONSTANT_TAG_BITS
-                if (ownerTag == ownerTagToRead && ownerRowId > 0) {
-                    put(ownerRowId, decodeFieldConstant(type, blobIndex))
-                }
+            val row = ownerToken ushr CODED_HAS_CONSTANT_TAG_BITS
+            if (row == 0) return@repeat
+            when (ownerToken and CODED_HAS_CONSTANT_TAG_MASK) {
+                CODED_HAS_CONSTANT_FIELD -> if (row in fields.indices) fields[row] = decodeFieldConstant(type, blobIndex)
+                CODED_HAS_CONSTANT_PARAM -> parameters[row] = decodeFieldConstant(type, blobIndex)
             }
         }
+        return fields to parameters
     }
 
     private data class GenericParametersByOwner(
@@ -1105,42 +1081,35 @@ private class MetadataTables private constructor(
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-        customAttributes: Map<OwnerKey, List<DecodedCustomAttribute>>,
-    ): Map<Int, List<WinRTInterfaceImplementationDefinition>> {
+        customAttributes: CustomAttributeIndex,
+    ): Array<HashMap<String, WinRTInterfaceImplementationDefinition>?> {
         val rowCount = rowCounts[TABLE_INTERFACE_IMPL]
-        if (rowCount == 0) {
-            return emptyMap()
-        }
+        if (rowCount == 0) return emptyArray()
 
+        val owners = arrayOfNulls<HashMap<String, WinRTInterfaceImplementationDefinition>>(typeDefNames.size + 1)
+        val classSize = simpleIndexSize(TABLE_TYPE_DEF)
+        val interfaceSize = codedIndexSize(CODED_TYPE_DEF_OR_REF)
         var cursor = tableOffsets[TABLE_INTERFACE_IMPL]
-        return buildList<Pair<Int, WinRTInterfaceImplementationDefinition>>(rowCount) {
-            repeat(rowCount) { rowIndex ->
-                val classRowId = readIndex(cursor, simpleIndexSize(TABLE_TYPE_DEF))
-                cursor += simpleIndexSize(TABLE_TYPE_DEF)
-                val interfaceToken = readIndex(cursor, codedIndexSize(CODED_TYPE_DEF_OR_REF))
-                cursor += codedIndexSize(CODED_TYPE_DEF_OR_REF)
-                val attributeNames = customAttributes[OwnerKey(TABLE_INTERFACE_IMPL, rowIndex + 1)].orEmpty()
-                    .map(DecodedCustomAttribute::typeName)
-                    .toSet()
-                val interfaceName = decodeTypeDefOrRefQualifiedName(interfaceToken, typeDefNames, typeRefNames, typeSpecTypes)
-                    ?: return@repeat
-                add(
-                    classRowId to WinRTInterfaceImplementationDefinition(
-                        interfaceName = interfaceName,
-                        isDefault = WINDOWS_FOUNDATION_METADATA_DEFAULT in attributeNames,
-                        isOverridable = WINDOWS_FOUNDATION_METADATA_OVERRIDABLE in attributeNames,
-                        isProtected = WINDOWS_FOUNDATION_METADATA_PROTECTED in attributeNames,
-                    ),
-                )
-            }
-        }.groupBy({ it.first }, { it.second })
-            .mapValues { (_, values) ->
-                values
-                    .groupBy(WinRTInterfaceImplementationDefinition::interfaceName)
-                    .values
-                    .map { duplicates -> duplicates.reduce(WinRTInterfaceImplementationDefinition::merge) }
-                    .sortedBy(WinRTInterfaceImplementationDefinition::interfaceName)
-            }
+        repeat(rowCount) { rowIndex ->
+            val classRowId = readIndex(cursor, classSize)
+            cursor += classSize
+            val interfaceToken = readIndex(cursor, interfaceSize)
+            cursor += interfaceSize
+            if (classRowId !in 1..typeDefNames.size) return@repeat
+            val interfaceName = decodeTypeDefOrRefQualifiedName(interfaceToken, typeDefNames, typeRefNames, typeSpecTypes)
+                ?: return@repeat
+            val attributes = customAttributes[TABLE_INTERFACE_IMPL, rowIndex + 1]
+            val definition = WinRTInterfaceImplementationDefinition(
+                interfaceName = interfaceName,
+                isDefault = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_DEFAULT },
+                isOverridable = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_OVERRIDABLE },
+                isProtected = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_PROTECTED },
+            )
+            val interfaces = owners[classRowId] ?: HashMap<String, WinRTInterfaceImplementationDefinition>()
+                .also { owners[classRowId] = it }
+            interfaces[interfaceName] = interfaces[interfaceName]?.merge(definition) ?: definition
+        }
+        return owners
     }
 
     private fun readMethodImplementations(
@@ -1148,40 +1117,32 @@ private class MetadataTables private constructor(
         rawMethods: List<RawMethodDef>,
         memberRefs: Array<RawMemberRef?>,
         methodOwnerTypeNames: Array<String?>,
-    ): Map<Int, List<WinRTMethodImplementationDefinition>> {
+    ): Array<MutableSet<WinRTMethodImplementationDefinition>?> {
         val rowCount = rowCounts[TABLE_METHOD_IMPL]
-        if (rowCount == 0) {
-            return emptyMap()
-        }
+        if (rowCount == 0) return emptyArray()
 
+        // The model sorts the normalized methods. Keep the first occurrence for tied sort keys.
+        val owners = arrayOfNulls<MutableSet<WinRTMethodImplementationDefinition>>(typeDefNames.size + 1)
+        val classSize = simpleIndexSize(TABLE_TYPE_DEF)
+        val methodSize = codedIndexSize(CODED_METHOD_DEF_OR_REF)
         var cursor = tableOffsets[TABLE_METHOD_IMPL]
-        return buildList<Pair<Int, WinRTMethodImplementationDefinition>>(rowCount) {
-            repeat(rowCount) {
-                val classRowId = readIndex(cursor, simpleIndexSize(TABLE_TYPE_DEF))
-                cursor += simpleIndexSize(TABLE_TYPE_DEF)
-                val bodyToken = readIndex(cursor, codedIndexSize(CODED_METHOD_DEF_OR_REF))
-                cursor += codedIndexSize(CODED_METHOD_DEF_OR_REF)
-                val declarationToken = readIndex(cursor, codedIndexSize(CODED_METHOD_DEF_OR_REF))
-                cursor += codedIndexSize(CODED_METHOD_DEF_OR_REF)
-                val classTypeName = typeDefNames.getOrNull(classRowId - 1) ?: return@repeat
-                add(
-                    classRowId to WinRTMethodImplementationDefinition(
-                        classTypeName = classTypeName,
-                        body = decodeMethodDefOrRef(bodyToken, rawMethods, memberRefs, methodOwnerTypeNames),
-                        declaration = decodeMethodDefOrRef(declarationToken, rawMethods, memberRefs, methodOwnerTypeNames),
-                    ),
-                )
-            }
-        }.groupBy({ it.first }, { it.second.normalized() })
-            .mapValues { (_, implementations) ->
-                implementations.distinct().sortedWith(
-                    compareBy(
-                        { it.declaration.ownerTypeName.orEmpty() },
-                        { it.declaration.name.orEmpty() },
-                        { it.body.name.orEmpty() },
-                    ),
-                )
-            }
+        repeat(rowCount) {
+            val classRowId = readIndex(cursor, classSize)
+            cursor += classSize
+            val bodyToken = readIndex(cursor, methodSize)
+            cursor += methodSize
+            val declarationToken = readIndex(cursor, methodSize)
+            cursor += methodSize
+            val classTypeName = typeDefNames.getOrNull(classRowId - 1) ?: return@repeat
+            val implementations = owners[classRowId] ?: LinkedHashSet<WinRTMethodImplementationDefinition>()
+                .also { owners[classRowId] = it }
+            implementations += WinRTMethodImplementationDefinition(
+                classTypeName = classTypeName,
+                body = decodeMethodDefOrRef(bodyToken, rawMethods, memberRefs, methodOwnerTypeNames),
+                declaration = decodeMethodDefOrRef(declarationToken, rawMethods, memberRefs, methodOwnerTypeNames),
+            ).normalized()
+        }
+        return owners
     }
 
     private fun decodeMethodDefOrRef(
@@ -1227,36 +1188,35 @@ private class MetadataTables private constructor(
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-    ): Map<OwnerKey, List<DecodedCustomAttribute>> {
-        val rowCount = rowCounts[TABLE_CUSTOM_ATTRIBUTE]
-        if (rowCount == 0) {
-            return emptyMap()
-        }
-
+    ): CustomAttributeIndex {
+        val attributes = CustomAttributeIndex(rowCounts)
+        val ownerSize = codedIndexSize(CODED_HAS_CUSTOM_ATTRIBUTE)
+        val constructorSize = codedIndexSize(CODED_CUSTOM_ATTRIBUTE_TYPE)
         var cursor = tableOffsets[TABLE_CUSTOM_ATTRIBUTE]
-        return buildList<Pair<OwnerKey, DecodedCustomAttribute>>(rowCount) {
-            repeat(rowCount) {
-                val parentToken = readIndex(cursor, codedIndexSize(CODED_HAS_CUSTOM_ATTRIBUTE))
-                cursor += codedIndexSize(CODED_HAS_CUSTOM_ATTRIBUTE)
-                val typeToken = readIndex(cursor, codedIndexSize(CODED_CUSTOM_ATTRIBUTE_TYPE))
-                cursor += codedIndexSize(CODED_CUSTOM_ATTRIBUTE_TYPE)
-                val valueIndex = readIndex(cursor, blobIndexSize)
-                cursor += blobIndexSize
+        repeat(rowCounts[TABLE_CUSTOM_ATTRIBUTE]) {
+            val parentToken = readIndex(cursor, ownerSize)
+            cursor += ownerSize
+            val typeToken = readIndex(cursor, constructorSize)
+            cursor += constructorSize
+            val valueIndex = readIndex(cursor, blobIndexSize)
+            cursor += blobIndexSize
 
-                val owner = decodeHasCustomAttribute(parentToken) ?: return@repeat
-                val attributeConstructor = decodeCustomAttributeConstructor(
-                    token = typeToken,
-                    rawMethods = rawMethods,
-                    methodOwnerTypeNames = methodOwnerTypeNames,
-                    memberRefs = memberRefs,
-                    typeDefNames = typeDefNames,
-                    typeRefNames = typeRefNames,
-                    typeSpecTypes = typeSpecTypes,
-                )
-                    ?: return@repeat
-                add(owner to readCustomAttribute(valueIndex, attributeConstructor))
-            }
-        }.groupBy({ it.first }, { it.second })
+            val tag = parentToken and CODED_HAS_CUSTOM_ATTRIBUTE_TAG_MASK
+            val table = CODED_HAS_CUSTOM_ATTRIBUTE.tables.getOrNull(tag) ?: return@repeat
+            val row = parentToken ushr CODED_HAS_CUSTOM_ATTRIBUTE_TAG_BITS
+            if (table < 0 || row == 0) return@repeat
+            val constructor = decodeCustomAttributeConstructor(
+                token = typeToken,
+                rawMethods = rawMethods,
+                methodOwnerTypeNames = methodOwnerTypeNames,
+                memberRefs = memberRefs,
+                typeDefNames = typeDefNames,
+                typeRefNames = typeRefNames,
+                typeSpecTypes = typeSpecTypes,
+            ) ?: return@repeat
+            attributes.add(table, row, readCustomAttribute(valueIndex, constructor))
+        }
+        return attributes
     }
 
     private fun readRawMemberRefs(
@@ -1326,56 +1286,44 @@ private class MetadataTables private constructor(
         }
 
         var cursor = tableOffsets[TABLE_METHOD_SEMANTICS]
-        val propertyAccessors = mutableMapOf<Int, PropertyAccessorRows>()
-        val eventAccessors = mutableMapOf<Int, EventAccessorRows>()
-        val semanticMethodRowIds = mutableSetOf<Int>()
+        val propertyAccessors = arrayOfNulls<PropertyAccessorRows>(rowCounts[TABLE_PROPERTY] + 1)
+        val eventAccessors = arrayOfNulls<EventAccessorRows>(rowCounts[TABLE_EVENT] + 1)
+        val semanticMethodRowIds = BooleanArray(rowCounts[TABLE_METHOD_DEF] + 1)
+        val methodSize = simpleIndexSize(TABLE_METHOD_DEF)
+        val associationSize = codedIndexSize(CODED_HAS_SEMANTICS)
         repeat(rowCount) {
             val semantics = buffer.shortAt(cursor).toInt() and 0xFFFF
             cursor += 2
-            val methodRowId = readIndex(cursor, simpleIndexSize(TABLE_METHOD_DEF))
-            cursor += simpleIndexSize(TABLE_METHOD_DEF)
-            val associationToken = readIndex(cursor, codedIndexSize(CODED_HAS_SEMANTICS))
-            cursor += codedIndexSize(CODED_HAS_SEMANTICS)
+            val methodRowId = readIndex(cursor, methodSize)
+            cursor += methodSize
+            val association = readIndex(cursor, associationSize)
+            cursor += associationSize
 
-            val associationTag = associationToken and CODED_HAS_SEMANTICS_TAG_MASK
-            val associationRowId = associationToken ushr CODED_HAS_SEMANTICS_TAG_BITS
-            when {
-                associationTag == CODED_HAS_SEMANTICS_PROPERTY && semantics == METHOD_SEMANTICS_GETTER -> {
-                    propertyAccessors[associationRowId] = (propertyAccessors[associationRowId] ?: PropertyAccessorRows()).copy(getterMethodRowId = methodRowId)
-                    semanticMethodRowIds += methodRowId
+            // A method remains an accessor even when its association cannot be resolved.
+            if (methodRowId in semanticMethodRowIds.indices) semanticMethodRowIds[methodRowId] = true
+            val row = association ushr CODED_HAS_SEMANTICS_TAG_BITS
+            when (association and CODED_HAS_SEMANTICS_TAG_MASK) {
+                CODED_HAS_SEMANTICS_PROPERTY -> {
+                    if (row !in propertyAccessors.indices) return@repeat
+                    val accessors = propertyAccessors[row] ?: PropertyAccessorRows().also { propertyAccessors[row] = it }
+                    when (semantics) {
+                        METHOD_SEMANTICS_GETTER -> accessors.getterMethodRowId = methodRowId
+                        METHOD_SEMANTICS_SETTER -> accessors.setterMethodRowId = methodRowId
+                        else -> accessors.hasOnlyGetterSetter = false
+                    }
                 }
-
-                associationTag == CODED_HAS_SEMANTICS_PROPERTY && semantics == METHOD_SEMANTICS_SETTER -> {
-                    propertyAccessors[associationRowId] = (propertyAccessors[associationRowId] ?: PropertyAccessorRows()).copy(setterMethodRowId = methodRowId)
-                    semanticMethodRowIds += methodRowId
-                }
-
-                associationTag == CODED_HAS_SEMANTICS_PROPERTY -> {
-                    propertyAccessors[associationRowId] = (propertyAccessors[associationRowId] ?: PropertyAccessorRows()).copy(hasOnlyGetterSetter = false)
-                    semanticMethodRowIds += methodRowId
-                }
-
-                associationTag == CODED_HAS_SEMANTICS_EVENT && semantics == METHOD_SEMANTICS_ADD_ON -> {
-                    eventAccessors[associationRowId] = (eventAccessors[associationRowId] ?: EventAccessorRows()).copy(addMethodRowId = methodRowId)
-                    semanticMethodRowIds += methodRowId
-                }
-
-                associationTag == CODED_HAS_SEMANTICS_EVENT && semantics == METHOD_SEMANTICS_REMOVE_ON -> {
-                    eventAccessors[associationRowId] = (eventAccessors[associationRowId] ?: EventAccessorRows()).copy(removeMethodRowId = methodRowId)
-                    semanticMethodRowIds += methodRowId
-                }
-
-                associationTag == CODED_HAS_SEMANTICS_EVENT -> {
-                    eventAccessors[associationRowId] = (eventAccessors[associationRowId] ?: EventAccessorRows()).copy(hasOnlyAddRemove = false)
-                    semanticMethodRowIds += methodRowId
+                CODED_HAS_SEMANTICS_EVENT -> {
+                    if (row !in eventAccessors.indices) return@repeat
+                    val accessors = eventAccessors[row] ?: EventAccessorRows().also { eventAccessors[row] = it }
+                    when (semantics) {
+                        METHOD_SEMANTICS_ADD_ON -> accessors.addMethodRowId = methodRowId
+                        METHOD_SEMANTICS_REMOVE_ON -> accessors.removeMethodRowId = methodRowId
+                        else -> accessors.hasOnlyAddRemove = false
+                    }
                 }
             }
         }
-        return MethodSemanticsData(
-            propertyAccessorsByPropertyRowId = propertyAccessors,
-            eventAccessorsByEventRowId = eventAccessors,
-            semanticMethodRowIds = semanticMethodRowIds,
-        )
+        return MethodSemanticsData(propertyAccessors, eventAccessors, semanticMethodRowIds)
     }
 
     private fun RawTypeDef.classify(
@@ -1457,36 +1405,6 @@ private class MetadataTables private constructor(
                     )
                 }
 
-            else -> null
-        }
-    }
-
-    private fun decodeHasCustomAttribute(token: Int): OwnerKey? {
-        if (token == 0) {
-            return null
-        }
-        val tag = token and CODED_HAS_CUSTOM_ATTRIBUTE_TAG_MASK
-        val rowId = token ushr CODED_HAS_CUSTOM_ATTRIBUTE_TAG_BITS
-        if (rowId == 0) {
-            return null
-        }
-        return when (tag) {
-            CODED_HAS_CUSTOM_ATTRIBUTE_METHOD_DEF -> OwnerKey(TABLE_METHOD_DEF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_FIELD -> OwnerKey(TABLE_FIELD, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_REF -> OwnerKey(TABLE_TYPE_REF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_DEF -> OwnerKey(TABLE_TYPE_DEF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_PARAM -> OwnerKey(TABLE_PARAM, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_INTERFACE_IMPL -> OwnerKey(TABLE_INTERFACE_IMPL, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_MEMBER_REF -> OwnerKey(TABLE_MEMBER_REF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_PROPERTY -> OwnerKey(TABLE_PROPERTY, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_EVENT -> OwnerKey(TABLE_EVENT, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_MODULE -> OwnerKey(TABLE_MODULE, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_STANDALONE_SIG -> OwnerKey(TABLE_STANDALONE_SIG, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_MODULE_REF -> OwnerKey(TABLE_MODULE_REF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_SPEC -> OwnerKey(TABLE_TYPE_SPEC, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_ASSEMBLY -> OwnerKey(TABLE_ASSEMBLY, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_ASSEMBLY_REF -> OwnerKey(TABLE_ASSEMBLY_REF, rowId)
-            CODED_HAS_CUSTOM_ATTRIBUTE_GENERIC_PARAM -> OwnerKey(TABLE_GENERIC_PARAM, rowId)
             else -> null
         }
     }
@@ -1913,9 +1831,6 @@ private class MetadataTables private constructor(
             TABLE_METHOD_SPEC,
         ).toSet()
 
-        private const val TYPE_ATTRIBUTE_LAYOUT_MASK = 0x18
-        private const val TYPE_ATTRIBUTE_SEQUENTIAL_LAYOUT = 0x08
-        private const val TYPE_ATTRIBUTE_EXPLICIT_LAYOUT = 0x10
         private const val TYPE_ATTRIBUTE_INTERFACE = 0x20
         private const val FIELD_ATTRIBUTE_STATIC = 0x0010
         private const val FIELD_ATTRIBUTE_INIT_ONLY = 0x0020
@@ -1954,22 +1869,6 @@ private class MetadataTables private constructor(
         private const val CODED_CUSTOM_ATTRIBUTE_TYPE_TAG_BITS = 3
         private const val CODED_CUSTOM_ATTRIBUTE_TYPE_TAG_MASK = (1 shl CODED_CUSTOM_ATTRIBUTE_TYPE_TAG_BITS) - 1
 
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_METHOD_DEF = 0
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_FIELD = 1
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_REF = 2
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_DEF = 3
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_PARAM = 4
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_INTERFACE_IMPL = 5
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_MEMBER_REF = 6
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_MODULE = 7
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_PROPERTY = 9
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_EVENT = 10
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_STANDALONE_SIG = 11
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_MODULE_REF = 12
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_TYPE_SPEC = 13
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_ASSEMBLY = 14
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_ASSEMBLY_REF = 15
-        private const val CODED_HAS_CUSTOM_ATTRIBUTE_GENERIC_PARAM = 19
         private const val CODED_HAS_CUSTOM_ATTRIBUTE_TAG_BITS = 5
         private const val CODED_HAS_CUSTOM_ATTRIBUTE_TAG_MASK = (1 shl CODED_HAS_CUSTOM_ATTRIBUTE_TAG_BITS) - 1
 
@@ -2187,8 +2086,8 @@ private class MetadataTables private constructor(
                 TABLE_MEMBER_REF,
                 TABLE_MODULE,
                 -1,
-                -1,
-                -1,
+                TABLE_PROPERTY,
+                TABLE_EVENT,
                 TABLE_STANDALONE_SIG,
                 TABLE_MODULE_REF,
                 TABLE_TYPE_SPEC,
@@ -2426,10 +2325,22 @@ private data class CodedIndex(
     fun maxRowCount(rowCounts: IntArray): Int = tables.maxOf { tableId -> if (tableId >= 0) rowCounts[tableId] else 0 }
 }
 
-private data class OwnerKey(
-    val tableId: Int,
-    val rowId: Int,
-)
+// Owner row IDs are one-based and local to a metadata table. Allocate only tables
+// with attributes, and keep each owner's values in file order.
+private class CustomAttributeIndex(private val rowCounts: IntArray) {
+    private val tables = arrayOfNulls<Array<MutableList<DecodedCustomAttribute>?>>(rowCounts.size)
+
+    fun add(table: Int, row: Int, attribute: DecodedCustomAttribute) {
+        if (row > rowCounts[table]) return
+        val rows = tables[table] ?: arrayOfNulls<MutableList<DecodedCustomAttribute>>(rowCounts[table] + 1)
+            .also { tables[table] = it }
+        val values = rows[row] ?: ArrayList<DecodedCustomAttribute>(2).also { rows[row] = it }
+        values.add(attribute)
+    }
+
+    operator fun get(table: Int, row: Int): List<DecodedCustomAttribute> =
+        tables[table]?.getOrNull(row).orEmpty()
+}
 
 private typealias DecodedCustomAttribute = WinRTCustomAttributeDefinition
 
@@ -2449,26 +2360,22 @@ private data class ComputedAbiLayout(
     val isBlittable: Boolean = false,
 )
 
-private data class PropertyAccessorRows(
-    val getterMethodRowId: Int? = null,
-    val setterMethodRowId: Int? = null,
-    val hasOnlyGetterSetter: Boolean = true,
-) {
-    fun orEmpty(): PropertyAccessorRows = this
+private class PropertyAccessorRows {
+    var getterMethodRowId: Int? = null
+    var setterMethodRowId: Int? = null
+    var hasOnlyGetterSetter: Boolean = true
 }
 
-private data class EventAccessorRows(
-    val addMethodRowId: Int? = null,
-    val removeMethodRowId: Int? = null,
-    val hasOnlyAddRemove: Boolean = true,
-) {
-    fun orEmpty(): EventAccessorRows = this
+private class EventAccessorRows {
+    var addMethodRowId: Int? = null
+    var removeMethodRowId: Int? = null
+    var hasOnlyAddRemove: Boolean = true
 }
 
-private data class MethodSemanticsData(
-    val propertyAccessorsByPropertyRowId: Map<Int, PropertyAccessorRows> = emptyMap(),
-    val eventAccessorsByEventRowId: Map<Int, EventAccessorRows> = emptyMap(),
-    val semanticMethodRowIds: Set<Int> = emptySet(),
+private class MethodSemanticsData(
+    val propertyAccessorsByPropertyRowId: Array<PropertyAccessorRows?> = emptyArray(),
+    val eventAccessorsByEventRowId: Array<EventAccessorRows?> = emptyArray(),
+    val semanticMethodRowIds: BooleanArray = BooleanArray(0),
 )
 
 private data class ParsedTypeSignature(
@@ -2512,7 +2419,7 @@ private class SignatureReader(
         fun parsed(type: WinRTTypeRef): ParsedTypeSignature =
             ParsedTypeSignature(
                 type.withSignatureFidelity(
-                    rawSignature = bytes.toHexSignature(),
+                    rawSignature = bytes.toHexString(),
                     requiredModifiers = requiredModifiers,
                     optionalModifiers = optionalModifiers,
                 ),
@@ -2906,67 +2813,9 @@ private fun ByteArray.readSerializedString(offset: Int): Pair<String, Int>? {
     return copyOfRange(cursor, cursor + length).decodeToString() to (cursor + length)
 }
 
-private fun ByteArray.findAsciiAttributeStrings(): List<String> {
-    val values = mutableListOf<String>()
-    var cursor = 0
-    while (cursor < size) {
-        while (cursor < size && !this[cursor].isAttributeStringByte()) {
-            cursor++
-        }
-        val start = cursor
-        while (cursor < size && this[cursor].isAttributeStringByte()) {
-            cursor++
-        }
-        if (cursor - start >= 8) {
-            values += copyOfRange(start, cursor).decodeToString()
-        }
-    }
-    return values
-}
-
-private fun ByteArray.readGuidAttributeValue(): String? {
-    if (size < 18) {
-        return null
-    }
-    val data1 = readUInt32Le(2)
-    val data2 = readUInt16Le(6)
-    val data3 = readUInt16Le(8)
-    val data4 = copyOfRange(10, 18)
-    return "%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X".format(
-        data1,
-        data2,
-        data3,
-        data4[0].toInt() and 0xFF,
-        data4[1].toInt() and 0xFF,
-        data4[2].toInt() and 0xFF,
-        data4[3].toInt() and 0xFF,
-        data4[4].toInt() and 0xFF,
-        data4[5].toInt() and 0xFF,
-        data4[6].toInt() and 0xFF,
-        data4[7].toInt() and 0xFF,
-    )
-}
-
 private fun ByteArray.readUInt16Le(offset: Int): Int =
     (this[offset].toInt() and 0xFF) or
         ((this[offset + 1].toInt() and 0xFF) shl 8)
-
-private fun ByteArray.readUInt32Le(offset: Int): Long =
-    (this[offset].toLong() and 0xFF) or
-        ((this[offset + 1].toLong() and 0xFF) shl 8) or
-        ((this[offset + 2].toLong() and 0xFF) shl 16) or
-        ((this[offset + 3].toLong() and 0xFF) shl 24)
-
-private fun Byte.isAttributeStringByte(): Boolean {
-    val value = toInt() and 0xFF
-    return value in 0x30..0x39 ||
-        value in 0x41..0x5A ||
-        value in 0x61..0x7A ||
-        value == '.'.code ||
-        value == '_'.code ||
-        value == '-'.code ||
-        value == '`'.code
-}
 
 private fun ByteBuffer.readCompressedUnsignedInt(offset: Int): Pair<Int, Int> {
     val first = get(offset).toInt() and 0xFF
@@ -2995,9 +2844,6 @@ private fun ByteArray.readCompressedUnsignedInt(offset: Int): Pair<Int, Int> {
         }
     }
 }
-
-private fun ByteArray.toHexSignature(): String =
-    joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
 
 private fun ByteArray.readCompressedUnsignedIntOrNull(offset: Int): Pair<Int, Int>? {
     if (offset >= size) {

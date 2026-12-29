@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
@@ -180,18 +182,16 @@ internal fun validateAuthoredHostManifestHandoff(
     scannerArtifact: File?,
     compilerArtifact: File?,
 ) {
-    val scannerBytes = scannerArtifact?.takeIf(File::isFile)?.readBytes()
-    val compilerBytes = compilerArtifact?.takeIf(File::isFile)?.readBytes()
-    if (scannerBytes == null && compilerBytes == null) {
-        return
-    }
-    if (scannerBytes != null && compilerBytes != null && scannerBytes.contentEquals(compilerBytes)) {
-        return
-    }
-    val scannerShape = scannerArtifact?.takeIf(File::isFile)?.readText()?.let(::readHostManifestShape)
-    val compilerShape = compilerArtifact?.takeIf(File::isFile)?.readText()?.let(::readHostManifestShape)
-    if (scannerShape != null && scannerShape == compilerShape) {
-        return
+    val scanner = scannerArtifact?.takeIf(File::isFile)
+    val compiler = compilerArtifact?.takeIf(File::isFile)
+    if (scanner == null && compiler == null) return
+    if (scanner != null && compiler != null) {
+        val left = scanner.readBytes()
+        val right = compiler.readBytes()
+        if (left.contentEquals(right)) return
+        val scanned = scanner.parseManifestJson(left.decodeToString()).hostManifest()
+        val compiled = compiler.parseManifestJson(right.decodeToString()).hostManifest()
+        if (scanned.assemblyName == compiled.assemblyName && scanned.classNames == compiled.classNames) return
     }
     throw GradleException(
         "kotlin-winrt authored host manifest handoff mismatch between source scanner and compiler IR output. " +
@@ -201,51 +201,6 @@ internal fun validateAuthoredHostManifestHandoff(
             "and activatable class keys must match.",
     )
 }
-
-private data class HostManifestShape(
-    val assemblyName: String,
-    val activatableClassNames: List<String>,
-)
-
-private fun readHostManifestShape(content: String): HostManifestShape =
-    HostManifestShape(
-        assemblyName = readJsonString(content, "assemblyName").orEmpty(),
-        activatableClassNames = (
-            readJsonStringArray(content, "activatableClasses") +
-                readJsonStringMapKeys(content, "activatableClassTargets")
-            )
-            .filter(String::isNotBlank)
-            .distinct()
-            .sorted(),
-    )
-
-private fun readJsonString(content: String, name: String): String? =
-    Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .find(content)
-        ?.groupValues
-        ?.get(1)
-        ?.decodeJsonString()
-
-private fun readJsonStringArray(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeJsonString() }
-        .toList()
-}
-
-private fun readJsonStringMapKeys(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeJsonString() }
-        .toList()
-}
-
-private fun String.decodeJsonString(): String =
-    replace("\\\"", "\"").replace("\\\\", "\\")
 
 internal fun validateAuthoredDirectoryHandoff(
     description: String,

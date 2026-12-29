@@ -13,7 +13,7 @@ class KotlinSharedAbiCallSourceTest {
         val invocation = renderer.composeTypedProjectionCallSite(renderer.requireAbiCallPlan(
             bindingName = "sample.Standalone",
             returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-            parameterBindings = listOf(KotlinProjectionAbiParameterBinding("value", KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Double, "Double"))),
+            parameterBindings = listOf(KotlinProjectionAbiParameterBinding("value", KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int16, "Short"))),
         ))
         val text = support.typedInvocation("receiver", CodeBlock.of("slot"), invocation).toString()
         assertTrue(text, text.contains("winRTProjectionCallSiteArguments"))
@@ -55,8 +55,8 @@ class KotlinSharedAbiCallSourceTest {
             val signed = invocation(KotlinProjectionAbiValueKind.Int32, "Int")
             val unsigned = invocation(KotlinProjectionAbiValueKind.UInt32, "UInt")
             val wide = invocation(KotlinProjectionAbiValueKind.Int64, "Long")
-            support.observe(signed)
-            support.observe(wide)
+            support.typedInvocation("receiver", CodeBlock.of("slot"), signed)
+            support.typedInvocation("receiver", CodeBlock.of("slot"), wide)
             val inline = support.inlineInvocation(unsigned.plan, listOf("receiver", "slot", "value").map { CodeBlock.of("%L", it) })
             assertFalse(inline.toString(), inline.toString().contains("fun __abi"))
             val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)

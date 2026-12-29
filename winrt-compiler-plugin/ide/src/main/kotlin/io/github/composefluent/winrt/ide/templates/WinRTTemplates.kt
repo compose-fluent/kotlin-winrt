@@ -65,6 +65,16 @@ object WinRTTemplates {
         "org.gradle.jvmargs=-Xmx${if (options.jvm && options.includeWinUI) 8 else 4}g\n" +
             "org.gradle.caching=true\norg.gradle.configuration-cache=true\n" +
             "kotlin.compiler.execution.strategy=in-process"
+
+    private fun projectBuildScript(bundledRepository: String? = null) = buildString {
+        appendLine("allprojects {")
+        appendLine("    repositories {")
+        bundledRepository?.let { appendLine(it.prependIndent("        ")) }
+        appendLine("        mavenCentral()")
+        appendLine("    }")
+        appendLine("}")
+    }
+
     /** Normal projects resolve the packaged Maven toolchain without a source checkout. */
     @JvmOverloads
     fun project(options: WinRTTemplateOptions, checkout: Path? = null, winAppExecutable: Path? = null): Map<String, ByteArray> {
@@ -93,17 +103,12 @@ object WinRTTemplates {
                 include(":$module")
                 ${if (module != "winrt-projections") "include(\":winrt-projections\")" else ""}
             """.trimIndent())
-            text("build.gradle.kts", """
-                allprojects {
-                    repositories {
-                        exclusiveContent {
-                            forRepository { maven(url = rootProject.uri("$repository")) }
-                            filter { $groups }
-                        }
-                        mavenCentral()
-                    }
+            text("build.gradle.kts", projectBuildScript("""
+                exclusiveContent {
+                    forRepository { maven(url = rootProject.uri("$repository")) }
+                    filter { $groups }
                 }
-            """.trimIndent())
+            """.trimIndent()))
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
@@ -145,7 +150,7 @@ object WinRTTemplates {
                     }
                 }
             """.trimIndent())
-            text("build.gradle.kts", "allprojects { repositories { mavenCentral() } }")
+            text("build.gradle.kts", projectBuildScript())
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             listOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties")

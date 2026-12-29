@@ -1,12 +1,48 @@
 package io.github.composefluent.winrt.gallery.processor
 
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class GalleryVariantSourcesTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun caseOnlyRenameUpdatesGeneratedKotlinAndMarkupWithoutRewritingUnchangedFiles() {
+        val module = temporary.newFolder().toPath()
+        val input = Files.createDirectories(module.resolve("src/winuiMain/kotlin"))
+        val overlay = Files.createDirectories(module.resolve("src/uwpMain/kotlin"))
+        val output = Files.createDirectories(module.resolve("build/generated/gallery-sources"))
+        val metadata = Files.createFile(module.resolve("metadata.tsv"))
+        val exclusions = Files.createFile(module.resolve("exclusions.tsv"))
+        val kotlin = "internal class UWPActivationPage"
+        val markup = """<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />"""
+        Files.writeString(overlay.resolve("UWPActivationPage.kt"), kotlin)
+        Files.writeString(overlay.resolve("UWPActivationPage.xaml"), markup)
+        Files.writeString(output.resolve("UwpActivationPage.kt"), kotlin)
+        Files.writeString(output.resolve("UwpActivationPage.xaml"), markup)
+        Files.writeString(output.resolve("Removed.kt"), "class Removed")
+
+        val arguments = arrayOf(
+            "2", input.toString(), output.toString(), overlay.toString(), metadata.toString(), exclusions.toString(),
+        )
+        main(arguments)
+        // Path equality on Windows would also accept the obsolete spelling.
+        val names = Files.list(output).use { files -> files.map { it.fileName.toString() }.sorted().toList() }
+        assertEquals(listOf("UWPActivationPage.kt", "UWPActivationPage.xaml"), names)
+        assertEquals(kotlin, Files.readString(output.resolve(names.first())))
+        val files = names.map(output::resolve)
+        files.forEach { Files.setLastModifiedTime(it, FileTime.fromMillis(1_600_000_000_000)) }
+        val times = files.map { Files.getLastModifiedTime(it) }
+        main(arguments)
+        assertEquals(times, files.map { Files.getLastModifiedTime(it) })
+    }
+
     @Test fun selectsNestedBranchesWithoutMovingSourceLines() {
         val source = """
             shared

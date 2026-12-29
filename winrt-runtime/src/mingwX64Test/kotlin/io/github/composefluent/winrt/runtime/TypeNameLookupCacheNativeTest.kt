@@ -11,8 +11,48 @@ import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
 
 class TypeNameLookupCacheNativeTest {
+    @Test
+    fun fused_owned_getters_consume_empty_utf16_and_failed_outputs_on_both_receivers() {
+        val iid = Guid("6378ab03-4900-49cd-bdc0-3f456d06b457")
+        var text = ""
+        var status = 0
+        val stringGetter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writePointer(args.single() as RawAddress, createOwnedHString(text))
+            status
+        }
+        val typeGetter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            TypeProjection.copyTo(Int::class, args.single() as RawAddress)
+            status
+        }
+        val definition = WinRTInspectableInterfaceDefinition(iid, listOf(stringGetter, typeGetter))
+        WinRTInspectableComObject(listOf(definition)).use { host ->
+            val initial = host.currentReferenceCount()
+            val target = object : WinRTObjectBase<ComObjectReference>(null, null) {
+                init { initializeFusedOwner(host.acquireReference(iid).value, canonical = false) }
+            }
+            try {
+                IUnknownReference(iid, host.acquireReference(iid).asRawComPtr()).use { reference ->
+                    for (value in listOf("", "a\u0000甲😀")) {
+                        text = value
+                        assertEquals(text, winRTNativeReadOwnedString(target, 6))
+                        assertEquals(text, winRTNativeReadOwnedString(reference, 6))
+                        assertEquals(Int::class, winRTNativeReadOwnedTypeName(target, 7))
+                        assertEquals(Int::class, winRTNativeReadOwnedTypeName(reference, 7))
+                    }
+                    status = KnownHResults.E_FAIL.value
+                    assertFailsWith<WinRTRuntimeException> { winRTNativeReadOwnedString(target, 6) }
+                    assertFailsWith<WinRTRuntimeException> { winRTNativeReadOwnedTypeName(reference, 7) }
+                }
+            } finally {
+                target.closeFusedEmbeddedIfUnpublished()
+            }
+            assertEquals(initial, host.currentReferenceCount())
+        }
+    }
+
     @Test
     fun owned_name_hash_matches_the_registered_string_for_each_utf16_tail_length() = memScoped {
         val name = "甲\u0000😀z".repeat(53)

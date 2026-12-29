@@ -4,14 +4,12 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
-internal data class WinRTIntrinsicType(
+internal class WinRTIntrinsicType(
     val representativeType: KClass<*>,
     val canonicalRuntimeName: String,
     val signature: WinRTTypeSignature,
-    val typeAliases: Set<KClass<*>>,
     val isTypeNamePrimitive: Boolean = true,
     val xamlLiteralParser: ((String) -> Any)? = null,
-    val runtimeNameAliases: Set<String> = setOf(canonicalRuntimeName),
     val primitiveArrayType: KClass<*>? = null,
     val boxPrimitiveArray: ((Any) -> Array<*>)? = null,
 )
@@ -22,14 +20,12 @@ internal data class WinRTIntrinsicType(
  * `Projections.cs`, and `GuidGenerator.cs`.
  */
 internal object WinRTTypeClassifier {
-    private val intrinsicTypes =
-        listOf(
+    private fun intrinsicTypes() =
+        arrayOf(
             WinRTIntrinsicType(
                 representativeType = Byte::class,
                 canonicalRuntimeName = "Int8",
                 signature = WinRTTypeSignature.int8(),
-                typeAliases = setOf(Byte::class),
-                runtimeNameAliases = setOf("Int8"),
                 primitiveArrayType = ByteArray::class,
                 boxPrimitiveArray = { (it as ByteArray).toTypedArray() },
             ),
@@ -37,7 +33,6 @@ internal object WinRTTypeClassifier {
                 representativeType = UByte::class,
                 canonicalRuntimeName = "UInt8",
                 signature = WinRTTypeSignature.uint8(),
-                typeAliases = setOf(UByte::class),
                 primitiveArrayType = UByteArray::class,
                 boxPrimitiveArray = { (it as UByteArray).toTypedArray() },
             ),
@@ -45,8 +40,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Short::class,
                 canonicalRuntimeName = "Int16",
                 signature = WinRTTypeSignature.int16(),
-                typeAliases = setOf(Short::class),
-                runtimeNameAliases = setOf("Int16"),
                 primitiveArrayType = ShortArray::class,
                 boxPrimitiveArray = { (it as ShortArray).toTypedArray() },
             ),
@@ -54,7 +47,6 @@ internal object WinRTTypeClassifier {
                 representativeType = UShort::class,
                 canonicalRuntimeName = "UInt16",
                 signature = WinRTTypeSignature.uint16(),
-                typeAliases = setOf(UShort::class),
                 primitiveArrayType = UShortArray::class,
                 boxPrimitiveArray = { (it as UShortArray).toTypedArray() },
             ),
@@ -62,8 +54,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Int::class,
                 canonicalRuntimeName = "Int32",
                 signature = WinRTTypeSignature.int32(),
-                typeAliases = setOf(Int::class),
-                runtimeNameAliases = setOf("Int32"),
                 primitiveArrayType = IntArray::class,
                 boxPrimitiveArray = { (it as IntArray).toTypedArray() },
             ),
@@ -71,7 +61,6 @@ internal object WinRTTypeClassifier {
                 representativeType = UInt::class,
                 canonicalRuntimeName = "UInt32",
                 signature = WinRTTypeSignature.uint32(),
-                typeAliases = setOf(UInt::class),
                 primitiveArrayType = UIntArray::class,
                 boxPrimitiveArray = { (it as UIntArray).toTypedArray() },
             ),
@@ -79,8 +68,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Long::class,
                 canonicalRuntimeName = "Int64",
                 signature = WinRTTypeSignature.int64(),
-                typeAliases = setOf(Long::class),
-                runtimeNameAliases = setOf("Int64"),
                 primitiveArrayType = LongArray::class,
                 boxPrimitiveArray = { (it as LongArray).toTypedArray() },
             ),
@@ -88,7 +75,6 @@ internal object WinRTTypeClassifier {
                 representativeType = ULong::class,
                 canonicalRuntimeName = "UInt64",
                 signature = WinRTTypeSignature.uint64(),
-                typeAliases = setOf(ULong::class),
                 primitiveArrayType = ULongArray::class,
                 boxPrimitiveArray = { (it as ULongArray).toTypedArray() },
             ),
@@ -96,7 +82,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Boolean::class,
                 canonicalRuntimeName = "Boolean",
                 signature = WinRTTypeSignature.boolean(),
-                typeAliases = setOf(Boolean::class),
                 primitiveArrayType = BooleanArray::class,
                 boxPrimitiveArray = { (it as BooleanArray).toTypedArray() },
             ),
@@ -104,8 +89,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Char::class,
                 canonicalRuntimeName = "Char16",
                 signature = WinRTTypeSignature.char16(),
-                typeAliases = setOf(Char::class),
-                runtimeNameAliases = setOf("Char16", "Char"),
                 primitiveArrayType = CharArray::class,
                 boxPrimitiveArray = { (it as CharArray).toTypedArray() },
             ),
@@ -113,7 +96,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Float::class,
                 canonicalRuntimeName = "Single",
                 signature = WinRTTypeSignature.float32(),
-                typeAliases = setOf(Float::class),
                 primitiveArrayType = FloatArray::class,
                 boxPrimitiveArray = { (it as FloatArray).toTypedArray() },
             ),
@@ -121,7 +103,6 @@ internal object WinRTTypeClassifier {
                 representativeType = Double::class,
                 canonicalRuntimeName = "Double",
                 signature = WinRTTypeSignature.float64(),
-                typeAliases = setOf(Double::class),
                 primitiveArrayType = DoubleArray::class,
                 boxPrimitiveArray = { (it as DoubleArray).toTypedArray() },
             ),
@@ -129,23 +110,19 @@ internal object WinRTTypeClassifier {
                 representativeType = String::class,
                 canonicalRuntimeName = "String",
                 signature = WinRTTypeSignature.string(),
-                typeAliases = setOf(String::class),
                 isTypeNamePrimitive = false,
             ),
             WinRTIntrinsicType(
                 representativeType = Guid::class,
                 canonicalRuntimeName = "Guid",
                 signature = WinRTTypeSignature.guidValue(),
-                typeAliases = setOf(Guid::class),
                 isTypeNamePrimitive = false,
             ),
             WinRTIntrinsicType(
                 representativeType = Any::class,
                 canonicalRuntimeName = "Object",
                 signature = WinRTTypeSignature.object_(),
-                typeAliases = setOf(Any::class),
                 isTypeNamePrimitive = false,
-                runtimeNameAliases = setOf("Object", "System.Object", "Any"),
             ),
             // CsWinRT TypeNameSupport uses the simple name TimeSpan while its
             // ABI signature remains the Windows.Foundation.TimeSpan struct.
@@ -153,39 +130,33 @@ internal object WinRTTypeClassifier {
                 representativeType = kotlin.time.Duration::class,
                 canonicalRuntimeName = "TimeSpan",
                 signature = WinRTTypeSignature.struct("Windows.Foundation.TimeSpan", WinRTTypeSignature.int64()),
-                typeAliases = setOf(kotlin.time.Duration::class),
                 isTypeNamePrimitive = false,
-                runtimeNameAliases = setOf("TimeSpan", "Windows.Foundation.TimeSpan", "System.TimeSpan"),
                 xamlLiteralParser = TimeSpanProjection::parseXamlLiteral,
             ),
         )
 
-    private val intrinsicTypesByType: Map<KClass<*>, WinRTIntrinsicType> =
-        buildMap(capacity = intrinsicClassKeyMapInitialCapacity(intrinsicTypes.sumOf { it.typeAliases.size })) {
-            intrinsicTypes.forEach { knownType ->
-                knownType.typeAliases.forEach { alias ->
-                    put(alias, knownType)
-                }
-            }
-        }
+    private val intrinsicTypesByType: Map<KClass<*>, WinRTIntrinsicType>
+    private val intrinsicTypesByRuntimeName: Map<String, WinRTIntrinsicType>
+    private val intrinsicTypesByPrimitiveArrayType: Map<KClass<*>, WinRTIntrinsicType>
 
-    private val intrinsicTypesByRuntimeName: Map<String, WinRTIntrinsicType> =
-        buildMap {
-            intrinsicTypes.forEach { knownType ->
-                knownType.runtimeNameAliases.forEach { alias ->
-                    put(alias, knownType)
-                }
-            }
+    init {
+        val types = intrinsicTypes()
+        intrinsicTypesByType = buildMap(intrinsicClassKeyMapInitialCapacity(types.size)) {
+            for (type in types) put(type.representativeType, type)
         }
-
-    private val intrinsicTypesByPrimitiveArrayType: Map<KClass<*>, WinRTIntrinsicType> =
-        buildMap(capacity = intrinsicClassKeyMapInitialCapacity(intrinsicTypes.count { it.primitiveArrayType != null })) {
-            intrinsicTypes.forEach { knownType ->
-                knownType.primitiveArrayType?.let { arrayType ->
-                    put(arrayType, knownType)
-                }
-            }
+        intrinsicTypesByRuntimeName = buildMap(types.size + 5) {
+            for (type in types) put(type.canonicalRuntimeName, type)
+            put("Char", getValue("Char16"))
+            put("System.Object", getValue("Object"))
+            put("Any", getValue("Object"))
+            put("Windows.Foundation.TimeSpan", getValue("TimeSpan"))
+            put("System.TimeSpan", getValue("TimeSpan"))
         }
+        val arrays = types.count { it.primitiveArrayType != null }
+        intrinsicTypesByPrimitiveArrayType = buildMap(intrinsicClassKeyMapInitialCapacity(arrays)) {
+            for (type in types) type.primitiveArrayType?.let { put(it, type) }
+        }
+    }
 
     fun classify(type: KClass<*>): WinRTIntrinsicType? = intrinsicTypesByType[type]
 

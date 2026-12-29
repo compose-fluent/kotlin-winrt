@@ -8,6 +8,7 @@ import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.invoke
 import kotlinx.cinterop.toCPointer
 
+@InternalWinRTApi
 actual object WinRTNativeExportInvoker {
     actual fun invokeHResultAddressAddress(
         function: RawAddress,

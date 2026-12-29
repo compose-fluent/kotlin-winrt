@@ -1,4 +1,5 @@
 @file:OptIn(
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
     kotlin.experimental.ExperimentalNativeApi::class,
@@ -37,6 +38,9 @@ internal actual class PlatformManagedComInboundWeakReference private constructor
         disposeExternalRCRef(current)
     }
 }
+
+// nativeOwnerKind already identifies the producer layout at the ABI boundary.
+internal actual fun platformRegisterManagedVtable(pointer: RawAddress) = Unit
 
 internal actual fun platformCreateManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
@@ -109,8 +113,14 @@ private inline fun <T> readRegisteredInbound(
     fromBinding: (ManagedComInboundBinding?) -> T,
 ): T {
     val kind = nativeOwnerKind(thisWord)
-    if (kind == 3) return fromBinding(platformWinRTProjectionInboundBinding(thisWord))
-    return readNativeOwner(thisWord, kind, fromCompact, fromBinding)
+    // Emit the binding read and external alias fallback once. A compact
+    // owner's result is final, even if it no longer has a managed value.
+    val binding = if (kind == 3) {
+        platformWinRTProjectionInboundBinding(thisWord)
+    } else {
+        readNativeOwner(thisWord, kind, { return fromCompact(it) }) { it }
+    }
+    return fromBinding(binding)
 }
 
 // C++/WinRT get_self uses its statically known producer layout. For an arbitrary
@@ -142,6 +152,10 @@ internal external fun nativeOwnerKind(address: Long): Int
 
 @PublishedApi
 internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
+    if (thisWord == 0L) return null
+    val hot = managedComInboundHotEntry.load()
+    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
+
     // Generated methods need the target, not weak/tracker/metadata host state.
     // Full hosts retain the existing published binding and hot-entry behavior.
     val slot = thisWord + managedComInboundBindingSlot * Long.SIZE_BYTES
@@ -156,3 +170,6 @@ internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: 
     } ?: return null
     return if (binding.publishHotEntry()) binding.get() else null
 }
+
+internal actual const val managedComQueryInterfaceTableHeaderWordCount = 4
+internal actual val managedComFallbacks: Long get() = 0L

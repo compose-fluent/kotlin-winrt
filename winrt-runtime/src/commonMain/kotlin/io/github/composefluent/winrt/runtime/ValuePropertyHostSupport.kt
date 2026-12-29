@@ -1,19 +1,29 @@
 package io.github.composefluent.winrt.runtime
 
 internal fun createPropertyValueHost(value: Any): WinRTInspectableComObject =
-    createPropertyValueHost(value, WinRTValueBoxing.propertyTypeOf(value), initialNativeReference = false)
+    checkNotNull(ValueBoxingMetadata.withPropertyMetadata(value, compatibleOnly = false) { type, array ->
+        createPropertyValueHost(value, type, array, initialNativeReference = false)
+    })
 
 internal fun createOwnedPropertyValueHost(value: Any?): WinRTInspectableComObject? {
     if (value == null) return null
-    val propertyType = ValueBoxingMetadata.compatiblePropertyType(value) ?: return null
-    return createPropertyValueHost(value, propertyType, initialNativeReference = true)
+    return ValueBoxingMetadata.withPropertyMetadata(value, compatibleOnly = true) { type, array ->
+        createPropertyValueHost(value, type, array, initialNativeReference = true)
+    }
 }
 
 private fun createPropertyValueHost(
     value: Any,
     propertyType: PropertyType,
+    array: WinRTValueTypeMetadata?,
     initialNativeReference: Boolean,
 ): WinRTInspectableComObject {
+    if (array?.referenceArrayInterfaceId != null) {
+        return createValueHost(
+            value, ValueBoxingMetadata.arrayHostDefinition(array, propertyOnly = true),
+            initialNativeReference = initialNativeReference,
+        )
+    }
     val writer = ValueBoxingInterop.exactNumericPropertyWriter(propertyType, value)
     val entry = writer?.let { platformNumericReferenceEntry(it.abiLayout.byteSize.toInt()) } ?: RawAddress.Null
     val hasPayload = !PlatformAbi.isNull(entry)
@@ -23,7 +33,7 @@ private fun createPropertyValueHost(
             hasPropertyPayload = hasPayload,
             defaultInterfaceId = IID.IPropertyValue,
             propertyType = propertyType,
-            runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForValue(value),
+            runtimeClassName = ValueBoxingMetadata.boxedName(value, array),
         ),
     ) {
         listOf(createHostPropertyValueInterfaceDefinition(propertyType, entry))

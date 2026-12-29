@@ -8,6 +8,22 @@ import kotlin.test.assertTrue
 
 class ComObjectReferenceOwnershipTest {
     @Test
+    fun owned_cast_keeps_agile_result_embedded_and_consumes_source_once() {
+        var releases = 0
+        val source = reference { releases++ }
+        assertSame(source, castOwnedInspectableReference(source, IID.IInspectable))
+        val result = castOwnedInspectableReference(source, IID.IAgileObject)
+        assertTrue(source.isDisposed)
+        assertTrue(result.hasEmbeddedOwner)
+        assertEquals(IID.IAgileObject, result.interfaceId)
+        assertEquals(result.pointer, result.embeddedCallPointer)
+        assertEquals(0, releases)
+        result.close()
+        result.close()
+        assertEquals(1, releases)
+    }
+
+    @Test
     fun projection_rollback_closes_once_and_preserves_the_primary_failure() {
         // C++/WinRT drops an adopted interface during unwind. A Kotlin close may
         // also throw, so its failure must remain attached to the original one.
@@ -34,7 +50,10 @@ class ComObjectReferenceOwnershipTest {
     fun parent_close_releases_lazy_interfaces_and_tolerates_already_closed_children() {
         var cleanupCount = 0
         val parent = reference { cleanupCount++ }
+        assertTrue(parent.hasEmbeddedOwner)
         val first = acquireInterfaceReference(parent, IID.IInspectable)
+        assertTrue(first.hasEmbeddedOwner)
+        assertTrue(parent.hasEmbeddedOwner)
         val second = acquireInterfaceReference(parent, IID.IInspectable)
         first.close()
         assertEquals(0, cleanupCount)
@@ -78,6 +97,9 @@ class ComObjectReferenceOwnershipTest {
         var cleanupCount = 0
         val parent = reference { cleanupCount++ }
         val independent = parent.queryInterface(IID.IInspectable).getOrThrow()
+        assertTrue(independent is IInspectableReference && independent.hasEmbeddedOwner)
+        parent.tryQueryInterface(IID.IUnknown)!!.use { assertTrue(it.hasEmbeddedOwner) }
+        assertTrue(parent.hasEmbeddedOwner)
 
         parent.close()
         assertEquals(0, cleanupCount)
@@ -135,9 +157,30 @@ class ComObjectReferenceOwnershipTest {
         parent.close()
     }
 
+    @Test
+    fun sealedProjectionBalancesFailedConstructionAndRepeatedLookup() {
+        var releases = 0
+        val type = WinRTTypeHandle("test.InterfaceOwnership", IID.IInspectable)
+        val source = reference { releases++ }
+        fun project(fail: Boolean) = ComWrappersSupport.wrapOwnedSealedRuntimeClass(
+            source.acquireOwnedPointer().asRawAddress(), type, WinRTObjectReferenceMarshalingType.Agile,
+            SingleInterfaceOptimizedObject::class,
+        ) {
+            if (fail) error("construction failed")
+            SingleInterfaceOptimizedObject(type, it)
+        }
+        assertFailsWith<IllegalStateException> { project(true) }
+        val first = project(false)
+        assertSame(first, project(false))
+        source.close()
+        assertEquals(0, releases)
+        first.nativeObject.close()
+        assertEquals(1, releases)
+    }
+
     private fun reference(cleanup: () -> Unit): IInspectableReference {
         val host = WinRTInspectableComObject(
-            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            interfaceDefinitions = listOf(IID.IInspectable, IID.IAgileObject).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },
             defaultInterfaceId = IID.IInspectable,
             runtimeClassName = "test.InterfaceOwnership",
             cleanupAction = { cleanup() },

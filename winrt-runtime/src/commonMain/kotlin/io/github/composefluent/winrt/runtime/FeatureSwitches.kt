@@ -25,6 +25,12 @@ internal object FeatureSwitches {
         "KOTLIN_WINRT_SUPPRESS_CUSTOM_PROPERTY_NOT_SUPPORTED_EXCEPTION"
     const val TraceCcwPropertyName: String = "KOTLIN_WINRT_TRACE_CCW"
 
+    // Production switches are immutable after first use. Tests can invalidate
+    // prepared argument factories without re-reading three switches per call.
+    @kotlin.concurrent.Volatile
+    internal var boxConfiguration: Any = Any()
+        private set
+
     private val cachedResults = ConcurrentCacheMap<String, Int>()
     private val testOverrides = ConcurrentCacheMap<String, Int>()
     @OptIn(ExperimentalAtomicApi::class)
@@ -111,6 +117,7 @@ internal object FeatureSwitches {
         if (propertyName == EnableICustomPropertyProviderSupportPropertyName) {
             customPropertyProviderSupportState.store(0)
         }
+        boxConfiguration = Any()
     }
 
     @OptIn(ExperimentalAtomicApi::class)
@@ -121,6 +128,7 @@ internal object FeatureSwitches {
         traceCcwState.store(0)
         defaultCustomTypeMappingsState.store(0)
         customPropertyProviderSupportState.store(0)
+        boxConfiguration = Any()
     }
 
     // CsWinRT FeatureSwitches caches each switch as 0/+1/-1. Use the same publication and

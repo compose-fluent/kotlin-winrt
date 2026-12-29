@@ -29,7 +29,6 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
@@ -62,13 +61,10 @@ import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
-import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 
 /**
  * Lowers WinRT delegate SAM values before Kotlin's ordinary SAM lowering.
@@ -76,7 +72,7 @@ import java.security.MessageDigest
  * Generic declarations additionally need a descriptor composed from IR arguments.
  */
 internal fun lowerWinRTGenericDelegateSamReferences(
-    moduleFragment: IrModuleFragment,
+    files: Iterable<IrFile>,
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String>,
 ): Map<IrCall, FreshDelegateAdapter> {
@@ -84,7 +80,7 @@ internal fun lowerWinRTGenericDelegateSamReferences(
     val descriptorFields = mutableMapOf<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>()
     val closures = mutableMapOf<IrFile, ClosureAnnotator>()
     val singletonDelegates = mutableMapOf<IrFile, MutableList<IrProperty>>()
-    moduleFragment.transformChildrenVoid(
+    files.transformProjectionFiles(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 // The bootstrap and full plugins can run this lowering on the same
@@ -93,11 +89,10 @@ internal fun lowerWinRTGenericDelegateSamReferences(
                 val annotation = expression.type.classOrNull?.owner?.annotations?.singleOrNull {
                     it.type.classFqName?.asString() == WINRT_DELEGATE_TYPE_ANNOTATION_FQ_NAME
                 }
+                if (annotation == null) return super.visitCall(expression)
                 val calledName = expression.symbol.owner.fqNameWhenAvailable?.asString()
-                if (annotation != null && (
-                        annotation.stringArgument("adapterFunction") == calledName ||
-                            annotation.stringArgument("inlineAdapterFunction") == calledName
-                        )) return expression
+                if (annotation.stringArgument("adapterFunction") == calledName ||
+                    annotation.stringArgument("inlineAdapterFunction") == calledName) return expression
                 return super.visitCall(expression)
             }
 
@@ -508,28 +503,17 @@ private data class WinRTDelegateDescriptorShape(
     val returnKind: DelegateValueKind,
 )
 
-private fun descriptorFieldSuffix(shape: WinRTDelegateDescriptorShape): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(
-            buildString {
-                append(shape.interfaceId)
-                append('|')
-                append(shape.returnKind.name)
-                append('|')
-                shape.parameterKinds.joinTo(this, separator = ",", transform = DelegateValueKind::name)
-            }.toByteArray(StandardCharsets.UTF_8),
-        )
-    return digest.take(8).joinToString("") { byte -> "%02x".format(byte) }
-}
+private fun descriptorFieldSuffix(shape: WinRTDelegateDescriptorShape): String =
+    buildString {
+        append(shape.interfaceId)
+        append('|')
+        append(shape.returnKind.name)
+        append('|')
+        shape.parameterKinds.joinTo(this, separator = ",", transform = DelegateValueKind::name)
+    }.abiSymbolSuffix(8)
 
-internal fun descriptorFieldFileSuffix(file: IrFile): String {
-    val sourceName = file.fileEntry.name
-        .replace('\\', '/')
-        .substringAfterLast('/')
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(sourceName.toByteArray(StandardCharsets.UTF_8))
-    return digest.take(4).joinToString("") { byte -> "%02x".format(byte) }
-}
+internal fun descriptorFieldFileSuffix(file: IrFile): String =
+    file.fileEntry.name.replace('\\', '/').substringAfterLast('/').abiSymbolSuffix(4)
 
 private fun enumValue(
     builder: DeclarationIrBuilder,

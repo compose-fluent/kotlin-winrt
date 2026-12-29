@@ -21,6 +21,9 @@ internal open class ContextCallbackReference(
 
 internal expect fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int
 
+/** Monotonic clock for a single dispatch turn. Only differences are meaningful. */
+internal expect fun apartmentTimeNanos(): Long
+
 internal fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean =
     dispatchForeignContextCallbackResult(reference, action) >= 0
 
@@ -110,9 +113,34 @@ internal object Context {
             return KnownHResults.S_OK
         }
 
-        val result = dispatchForeignContextCallbackResult(contextCallback) { callback(state) }
-        if (result < 0) onFail?.invoke(state)
+        if (onFail == null) return HResult(dispatchForeignContextCallbackResult(contextCallback) { callback(state) })
+        val release = ReleaseDispatch(state, callback)
+        val result = dispatchForeignContextCallbackResult(contextCallback, release)
+        release.failure?.let { throw it }
+        if (result < 0 && !release.entered) onFail(state)
         return HResult(result)
+    }
+
+    // A failed ContextCallback can mean that the action itself threw after
+    // releasing the pointer. Only a dispatch that never entered may retry.
+    private class ReleaseDispatch<T>(private val state: T, private val callback: (T) -> Unit) : () -> Unit {
+        @kotlin.concurrent.Volatile
+        var entered = false
+            private set
+
+        @kotlin.concurrent.Volatile
+        var failure: Throwable? = null
+            private set
+
+        override fun invoke() {
+            entered = true
+            try {
+                callback(state)
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            }
+        }
     }
 
     fun disposeContextCallback(contextCallback: ContextCallbackReference?) {
@@ -151,7 +179,7 @@ internal class ObjectReferenceContext private constructor(
         val contextKey = PlatformAbi.pointerKey(currentToken)
         val references = currentContextReferences.value
         references?.get(contextKey)?.let { return it.pointer }
-        val resolved = getAgileReference().getReference(interfaceId())
+        val resolved = getAgileReference().resolveForContextCache(interfaceId())
             ?: throwHResultFailure(KnownHResults.E_NOINTERFACE, "Resolving the agile reference returned no interface")
         if (references != null) return references.publish(contextKey, resolved).pointer
         if (currentContextReferences.compareAndSet(null, ForeignContextReferences(contextKey, resolved))) {
@@ -182,17 +210,26 @@ internal class ObjectReferenceContext private constructor(
         callbackAction: () -> Unit,
         fallbackAction: () -> Unit = callbackAction,
     ) {
-        val actions = callbackAction to fallbackAction
-        Context.callInContext(
-            contextCallback = callback,
-            contextToken = token,
-            callback = { state: Pair<() -> Unit, () -> Unit> -> state.first() },
-            onFail = { state: Pair<() -> Unit, () -> Unit> -> state.second() },
-            state = actions,
-        )
+        // Keep the original signature for previously compiled projections.
+        Context.callInContext(callback, token, { it() }, onFail = { fallbackAction() }, state = callbackAction)
     }
 
-    fun deferToOriginalContext(action: () -> Unit) {
+    // The same release must run if the original apartment has already shut down.
+    internal fun <T> releaseInOriginalContext(state: T, release: (T) -> Unit) {
+        Context.callInContext(callback, token, release, onFail = release, state = state)
+    }
+
+    // Only a scoped input owns its +1 directly through the context. Release that
+    // original pointer before the proxies and the captured callback, even on failure.
+    internal fun releaseScopedInput() = releaseInOriginalContext(this) { context ->
+        try {
+            WinRTPlatformApi.releaseRaw(context.originalPointer.asRawAddress())
+        } finally {
+            context.close()
+        }
+    }
+
+    fun deferToOriginalContext(action: ApartmentRelease) {
         DeferredContextActions.enqueue(PlatformAbi.pointerKey(token), action)
     }
 
@@ -325,49 +362,156 @@ internal class ForeignContextReferences(
     }
 }
 
-internal object DeferredContextActions {
-    private val lock = PlatformLock()
-    private val actionsByContext = mutableMapOf<Long, MutableList<() -> Unit>>()
-    private val pending = atomic(false)
+/** Runs only after the owning COM context has claimed the queued release. */
+internal fun interface ApartmentRelease {
+    fun releaseInApartment()
+}
 
-    fun enqueue(contextKey: Long, action: () -> Unit) {
+internal object DeferredContextActions {
+    internal const val BATCH_SIZE = 64
+    internal const val TURN_MILLIS = 2L
+    internal const val DISPATCH_GRACE_MILLIS = 64L
+    private val lock = PlatformLock()
+    private val actionsByContext = mutableMapOf<Long, Queue>()
+    private val pending = atomic(false)
+    // Consecutive owners normally return to one apartment. Keep its queue under
+    // the same lock as the map and forget it on removal, even during a nested flush.
+    private var recent: Queue? = null
+    private var spareActions: ArrayDeque<ApartmentRelease>? = null
+
+    private class Queue(val key: Long, val actions: ArrayDeque<ApartmentRelease>) {
+        var reusable = true
+        var draining = false
+        var scheduled: Turn? = null
+    }
+
+    private fun lookup(key: Long): Queue? {
+        val cached = recent
+        if (cached != null && cached.key == key) return cached
+        return actionsByContext[key]?.also { recent = it }
+    }
+
+    /** One dispatch for one generation of the apartment queue. Never keep a host in a stale callback. */
+    private class Turn(val key: Long, var dispatch: ((() -> Unit) -> Boolean)?) : () -> Unit {
+        private var posting = true
+        private var ranInline = false
+        private var acceptedAt = 0L
+
+        // Called under the queue lock. A slow or reentrant post still owns its turn.
+        fun overdue(): Boolean =
+            !posting && apartmentTimeNanos() - acceptedAt >= DISPATCH_GRACE_MILLIS * 1_000_000L
+
+        fun post() {
+            val enqueue = lock.withLock { dispatch } ?: return
+            var accepted = false
+            var failure = null.attemptRelease { accepted = enqueue(this) }
+            val flush = lock.withLock {
+                posting = false
+                if (accepted && !ranInline) acceptedAt = apartmentTimeNanos()
+                dispatch != null && (!accepted || ranInline)
+            }
+            // Shutdown, synchronous dispatch and failed dispatch cannot supply a later turn.
+            // Finish here without recursively scheduling another batch.
+            if (flush) failure = failure.attemptRelease { drain(key, reportFailure = true, dispatch = null) }
+            failure?.let { throw it }
+        }
+
+        override fun invoke() {
+            val enqueue = lock.withLock {
+                if (posting) {
+                    ranInline = true
+                    return
+                }
+                val queue = lookup(key) ?: return
+                if (queue.scheduled !== this) return
+                queue.scheduled = null
+                dispatch.also { dispatch = null }
+            } ?: return
+            // An old dispatcher may still deliver a callback after COM teardown.
+            if (currentKey() == key) drain(key, reportFailure = true, dispatch = enqueue)
+        }
+    }
+
+    fun enqueue(contextKey: Long, action: ApartmentRelease) {
         lock.withLock {
-            actionsByContext.getOrPut(contextKey, ::mutableListOf).add(action)
+            val queue = lookup(contextKey) ?: Queue(contextKey, spareActions ?: ArrayDeque()).also {
+                spareActions = null
+                actionsByContext[contextKey] = it
+                recent = it
+            }
+            queue.actions.addLast(action)
+            if (queue.actions.size > ReferenceTrackerSchedule.GROWTH_BUDGET) queue.reusable = false
             pending.value = true
         }
     }
 
-    fun drainCurrentContext() {
-        if (!pending.value || !PlatformRuntime.isWindows) {
-            return
+    private fun currentKey(): Long? =
+        WinRTPlatformApi.withContextTokenResult { hr, token ->
+            if (hr < 0 || PlatformAbi.isNull(token)) null else PlatformAbi.pointerKey(token)
         }
-        val current = WinRTPlatformApi.withContextTokenResult { hr, token ->
-            if (hr < 0 || PlatformAbi.isNull(token)) return
-            token
-        }
-        drainReady(current, reportFailure = true)
+
+    fun drainCurrentContext(dispatch: ((() -> Unit) -> Boolean)? = null) {
+        if (!pending.value || !PlatformRuntime.isWindows || ReferenceTrackerManager.isCollecting) return
+        drain(currentKey() ?: return, reportFailure = true, dispatch = dispatch)
     }
 
     fun drainReady(current: RawAddress, reportFailure: Boolean) {
         if (!pending.value || ReferenceTrackerManager.isCollecting) return
-        val contextKey = PlatformAbi.pointerKey(current)
+        drain(PlatformAbi.pointerKey(current), reportFailure, dispatch = null)
+    }
+
+    private fun drain(key: Long, reportFailure: Boolean, dispatch: ((() -> Unit) -> Boolean)?) {
+        val flush = reportFailure && dispatch == null
+        val queue = lock.withLock {
+            val queue = lookup(key) ?: return
+            // An accepted callback may be dropped when a dispatcher shuts down.
+            // Only another retirement on this apartment can replace an overdue
+            // turn. Captures never steal a callback, and teardown always flushes.
+            if (!flush) {
+                if (queue.draining) return
+                val scheduled = queue.scheduled
+                if (scheduled != null && (dispatch == null || !scheduled.overdue())) return
+            }
+            queue.scheduled?.dispatch = null
+            queue.scheduled = null
+            queue.draining = true
+            queue
+        }
+        var budget = BATCH_SIZE
+        // A single COM Release can synchronously run arbitrary work. Bound
+        // voluntary UI turns by elapsed time as well as count. Always finish
+        // the claimed action before yielding, so even a slow FIFO makes progress.
+        // No clock is needed for synchronous teardown or an ordinary capture.
+        val started = if (dispatch != null) apartmentTimeNanos() else 0L
+        var next: Turn? = null
         var failure: Throwable? = null
         while (true) {
-            val actions = lock.withLock {
-                actionsByContext.remove(contextKey).also { pending.value = actionsByContext.isNotEmpty() }
-            } ?: break
-            // The detached list belongs to this drain. A release can enqueue a dependent
-            // owner or reenter COM, so execute it outside the lock and consume the next batch.
-            for (action in actions) {
-                try {
-                    action()
-                } catch (error: Throwable) {
-                    if (reportFailure) failure?.addSuppressed(error) ?: run { failure = error }
+            val action = lock.withLock {
+                // Claim one action at a time so a reentrant shutdown can still see every
+                // outstanding owner. A nested flush may already have retired this queue.
+                if (lookup(key) !== queue) return@withLock null
+                if (queue.actions.isNotEmpty() && !ReferenceTrackerManager.isCollecting && (flush || budget-- > 0)) {
+                    return@withLock queue.actions.removeFirst()
                 }
-            }
-            if (!pending.value) break
+                queue.draining = false
+                if (queue.actions.isEmpty()) {
+                    actionsByContext.remove(key)
+                    if (recent === queue) recent = null
+                    // A nested flush may still have this generation on its stack.
+                    // Reuse only the empty deque, never its key or scheduling state.
+                    if (queue.reusable && spareActions == null) spareActions = queue.actions
+                    pending.value = actionsByContext.isNotEmpty()
+                } else if (dispatch != null) {
+                    next = Turn(key, dispatch)
+                    queue.scheduled = next
+                }
+                null
+            } ?: break
+            if (reportFailure) failure = failure.attemptRelease { action.releaseInApartment() }
+            else runCatching { action.releaseInApartment() }
+            if (dispatch != null && apartmentTimeNanos() - started >= TURN_MILLIS * 1_000_000L) budget = 0
         }
-        failure?.let { throw it }
+        failure.attemptRelease { next?.post() }?.let { throw it }
     }
 }
 

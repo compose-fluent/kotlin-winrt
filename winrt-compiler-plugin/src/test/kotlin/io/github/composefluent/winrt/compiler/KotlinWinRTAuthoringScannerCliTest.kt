@@ -97,6 +97,8 @@ class KotlinWinRTAuthoringScannerCliTest {
         // High/Normal priority contract; user applications retain normal dispatch.
         for ((framework, namespace) in listOf(XamlFramework.WinUI to "microsoft.ui.dispatching", XamlFramework.UWP to "windows.system")) {
             val source = io.github.composefluent.winrt.compiler.xaml.xamlDevelopmentConfigurationSource("inspector", framework)
+            assertTrue(source.startsWith("if (io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()) {"))
+            assertTrue(source.trimEnd().endsWith("}"))
             assertTrue(source.contains("isWinUIXamlPreviewHost()"))
             assertTrue(source.contains("stateAdapter = inspectorState()"))
             assertTrue(source.contains("XamlReader.loadWithInitialTemplateValidation(markup)"))
@@ -214,6 +216,16 @@ class KotlinWinRTAuthoringScannerCliTest {
         assertEquals(2, rows.size)
         assertTrue(rows[0].contains("IComponentConnector"))
         assertTrue(!rows[1].contains("IComponentConnector"))
+        val otherTarget = root.resolve("other-target.json")
+        val both = args + arrayOf("--xaml-declarations", otherTarget.toString())
+        otherTarget.writeText(declarationText)
+        KotlinWinRTAuthoringScannerCli.main(both)
+        assertEquals(rows, output.readText().lines().filter { it.isNotBlank() })
+        otherTarget.writeText(declarationText.replace("Microsoft.UI.Xaml.Controls.Page", "sample.OtherPage"))
+        KotlinWinRTAuthoringScannerCli.main(both)
+        otherTarget.writeText(declarationText.replace("Controls.Page", "Controls.Button"))
+        assertTrue(runCatching { KotlinWinRTAuthoringScannerCli.main(both) }.exceptionOrNull()
+            ?.message.orEmpty().contains("requires base"))
         declarations.writeText(declarationText.replace("Controls.Page", "Controls.Button"))
         assertTrue(runCatching { KotlinWinRTAuthoringScannerCli.main(args) }.exceptionOrNull()
             ?.message.orEmpty().contains("requires base"))
@@ -250,11 +262,17 @@ class KotlinWinRTAuthoringScannerCliTest {
         index.writeText("Windows.Foundation.IStringable\tInterface\t\n")
         val output = root.resolve("KotlinXaml.winmd")
 
-        KotlinWinRTAuthoringScannerCli.main(arrayOf("--xaml-header", "--metadata-index", index.toString(),
-            "--source-root", root.toString(), "--output", output.toString()))
+        val args = arrayOf("--xaml-header", "--metadata-index", index.toString(),
+            "--source-root", root.toString(), "--output", output.toString())
+        KotlinWinRTAuthoringScannerCli.main(args)
 
         val types = WinRTMetadataLoader.load(output).namespaces.flatMap { it.types }.map { it.qualifiedName }
         assertEquals(listOf("sample.Model"), types)
+
+        // Even a file without a named declaration binds adjacent markup to its expected class.
+        root.resolve("Dictionary.kt").writeText("package sample\nval value = object {}")
+        val failure = runCatching { KotlinWinRTAuthoringScannerCli.main(args) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("requires one top-level Kotlin class sample.Dictionary"))
     }
 
     @Test
@@ -1138,259 +1156,6 @@ class KotlinWinRTAuthoringScannerCliTest {
             listOf(
                 "sample.NativeClosableThing",
                 "sample.NativeJsonValueThing",
-                "sample.NativeStringableThing",
-            ),
-            KotlinWinRTAuthoringCandidateFile.read(output).map { candidate -> candidate.sourceTypeName },
-        )
-    }
-
-    @Test
-    fun scans_fixture_shaped_annotations_next_to_inherited_winui_authored_class() {
-        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-fixture-source-root-scan-")
-        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
-        root.resolve("NativeClosableThing.kt").writeText(
-            """
-            package sample
-
-            import io.github.composefluent.winrt.runtime.WinRTAuthoredRuntimeClass
-            import io.github.composefluent.winrt.runtime.AsyncInfo
-            import io.github.composefluent.winrt.runtime.EventRegistrationToken
-            import io.github.composefluent.winrt.runtime.EventRegistrationTokenTable
-            import io.github.composefluent.winrt.runtime.PlatformAbi
-            import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference
-            import io.github.composefluent.winrt.runtime.WinRTAsyncResultWriter
-            import io.github.composefluent.winrt.runtime.WinRTOut
-            import io.github.composefluent.winrt.runtime.WinRTTypeSignature
-            import windows.data.json.JsonArray
-            import windows.data.json.JsonObject
-            import windows.data.json.JsonValue
-            import windows.data.json.JsonValueType
-            import windows.foundation.collections.MapChangedEventHandler
-            import windows.storage.streams.ByteOrder
-            import windows.storage.streams.IBuffer
-            import windows.storage.streams.IInputStream
-            import windows.storage.streams.InputStreamOptions
-            import windows.storage.streams.UnicodeEncoding
-            import kotlin.time.Duration
-            import kotlin.time.Instant
-
-            @WinRTAuthoredRuntimeClass(interfaceNames = ["windows.foundation.IClosable"])
-            class NativeClosableThing {
-                fun close() = Unit
-            }
-
-            @WinRTAuthoredRuntimeClass(interfaceNames = ["windows.foundation.IStringable"])
-            class NativeStringableThing {
-                override fun toString(): String = "NativeStringableThing"
-            }
-
-            @WinRTAuthoredRuntimeClass(
-                interfaceNames = ["windows.data.json.IJsonValue"],
-                staticFactoryInterfaceNames = ["windows.data.json.IJsonValueStatics"],
-            )
-            class NativeJsonValueThing private constructor(
-                private val value: String,
-            ) {
-                constructor() : this("NativeJsonValueThing")
-                val valueType: JsonValueType
-                    get() = JsonValueType.String
-
-                fun stringify(): String = "\"${'$'}value\""
-
-                fun getString(): String = value
-
-                fun getNumber(): Double = 42.5
-
-                fun getBoolean(): Boolean = true
-
-                fun getArray(): JsonArray = JsonArray()
-
-                fun getObject(): JsonObject = JsonObject()
-
-                companion object {
-                    fun parse(input: String): NativeJsonValueThing = NativeJsonValueThing(input)
-
-                    fun tryParse(input: String, result: WinRTOut<JsonValue>): Boolean {
-                        if (input.isEmpty()) return false
-                        result.value = JsonValue.createStringValue(input)
-                        return true
-                    }
-
-                    fun createBooleanValue(input: Boolean): NativeJsonValueThing = NativeJsonValueThing(input.toString())
-
-                    fun createNumberValue(input: Double): NativeJsonValueThing = NativeJsonValueThing(input.toString())
-
-                    fun createStringValue(input: String): NativeJsonValueThing = NativeJsonValueThing(input)
-                }
-            }
-
-            @WinRTAuthoredRuntimeClass(interfaceNames = ["windows.storage.streams.IDataReader"])
-            class NativeDataReaderThing {
-                val unconsumedBufferLength: UInt
-                    get() = 4u
-
-                var unicodeEncoding: UnicodeEncoding = UnicodeEncoding.Utf8
-
-                var byteOrder: ByteOrder = ByteOrder.LittleEndian
-
-                var inputStreamOptions: InputStreamOptions = InputStreamOptions.Metadata.None
-
-                fun readByte(): UByte = 0x41u
-
-                fun readBytes(value: Array<UByte>) {
-                    val bytes = arrayOf(0x57u, 0x69u, 0x6Eu, 0x52u).map { it.toUByte() }
-                    value.indices.forEach { index ->
-                        value[index] = bytes.getOrElse(index) { 0u.toUByte() }
-                    }
-                }
-
-                fun readBuffer(length: UInt): IBuffer {
-                    throw UnsupportedOperationException("NativeDataReaderThing does not expose readBuffer.")
-                }
-
-                fun readBoolean(): Boolean = true
-
-                fun readGuid() = io.github.composefluent.winrt.runtime.Guid("11111111-2222-3333-4444-555555555555")
-
-                fun readInt16(): Short = 16
-
-                fun readInt32(): Int = 32
-
-                fun readInt64(): Long = 64
-
-                fun readUInt16(): UShort = 16u
-
-                fun readUInt32(): UInt = 32u
-
-                fun readUInt64(): ULong = 64u
-
-                fun readSingle(): Float = 1.25f
-
-                fun readDouble(): Double = 2.5
-
-                fun readString(codeUnitCount: UInt): String = "WinR".take(codeUnitCount.toInt())
-
-                fun readDateTime(): Instant =
-                    Instant.fromEpochSeconds(1_700_000_000L, 123_456_700)
-
-                fun readTimeSpan(): Duration =
-                    Duration.parse("PT1H2M3.4567S")
-
-                fun loadAsync(count: UInt): WinRTAsyncOperationReference<UInt> =
-                    AsyncInfo.fromResult(
-                        result = count.coerceAtMost(unconsumedBufferLength),
-                        resultSignature = WinRTTypeSignature.uint32(),
-                        resultWriter = WinRTAsyncResultWriter { value, resultOut ->
-                            PlatformAbi.writeInt32(resultOut, value.toInt())
-                        },
-                    )
-
-                fun detachBuffer(): IBuffer {
-                    throw UnsupportedOperationException("NativeDataReaderThing does not expose detachBuffer.")
-                }
-
-                fun detachStream(): IInputStream {
-                    throw UnsupportedOperationException("NativeDataReaderThing does not expose detachStream.")
-                }
-            }
-
-            @WinRTAuthoredRuntimeClass(interfaceNames = ["windows.foundation.collections.IPropertySet"])
-            class NativePropertySetThing {
-                private val values = linkedMapOf<String, Any?>("existing" to "value")
-                private val mapChangedHandlers =
-                    EventRegistrationTokenTable.create<MapChangedEventHandler<String, Any?>>()
-
-                val size: UInt
-                    get() = values.size.toUInt()
-
-                fun lookup(key: String): Any? = values.getValue(key)
-
-                fun hasKey(key: String): Boolean = values.containsKey(key)
-
-                fun getView(): Map<String, Any?> = values.toMap()
-
-                fun iterator(): Iterator<Map.Entry<String, Any?>> =
-                    values.entries.map { entry -> object : Map.Entry<String, Any?> {
-                        override val key: String = entry.key
-                        override val value: Any? = entry.value
-                    } }.iterator()
-
-                fun insert(key: String, value: Any?): Boolean {
-                    val replaced = values.containsKey(key)
-                    values[key] = value
-                    return replaced
-                }
-
-                fun remove(key: String) {
-                    values.remove(key)
-                }
-
-                fun clear() {
-                    values.clear()
-                }
-
-                fun addMapChanged(handler: MapChangedEventHandler<String, Any?>): EventRegistrationToken =
-                    mapChangedHandlers.addEventHandler(handler)
-
-                fun removeMapChanged(token: EventRegistrationToken) {
-                    mapChangedHandlers.removeEventHandler(token)
-                }
-            }
-            """.trimIndent(),
-        )
-        root.resolve("NativeContentControlThing.kt").writeText(
-            """
-            package sample
-
-            import microsoft.ui.xaml.controls.ContentControl
-
-            class NativeContentControlThing : ContentControl() {
-                init {
-                    content = "NativeContentControlThing"
-                }
-            }
-            """.trimIndent(),
-        )
-        metadataIndex.writeText(
-            """
-            Microsoft.UI.Xaml.Controls.ContentControl	RuntimeClass	Microsoft.UI.Xaml.Controls.IContentControlOverrides	Microsoft.UI.Xaml.Controls.Control
-            Microsoft.UI.Xaml.Controls.Control	RuntimeClass	Microsoft.UI.Xaml.Controls.IControlOverrides	Microsoft.UI.Xaml.FrameworkElement
-            Microsoft.UI.Xaml.FrameworkElement	RuntimeClass	Microsoft.UI.Xaml.IFrameworkElementOverrides	Microsoft.UI.Xaml.UIElement
-            Microsoft.UI.Xaml.UIElement	RuntimeClass	Microsoft.UI.Xaml.IUIElementOverrides	Object
-            Microsoft.UI.Xaml.Controls.IContentControlOverrides	Interface
-            Microsoft.UI.Xaml.Controls.IControlOverrides	Interface
-            Microsoft.UI.Xaml.IFrameworkElementOverrides	Interface
-            Microsoft.UI.Xaml.IUIElementOverrides	Interface
-            Object	RuntimeClass
-            Windows.Data.Json.IJsonValue	Interface
-            Windows.Data.Json.IJsonValueStatics	Interface
-            Windows.Foundation.Collections.IPropertySet	Interface
-            Windows.Foundation.IClosable	Interface
-            Windows.Foundation.IStringable	Interface
-            Windows.Storage.Streams.IDataReader	Interface
-            sample.NativeContentControlThing	RuntimeClass	Microsoft.UI.Xaml.Controls.IContentControlOverrides;Microsoft.UI.Xaml.Controls.IControlOverrides;Microsoft.UI.Xaml.IFrameworkElementOverrides;Microsoft.UI.Xaml.IUIElementOverrides	Microsoft.UI.Xaml.Controls.ContentControl
-            """.trimIndent(),
-        )
-
-        KotlinWinRTAuthoringScannerCli.main(
-            arrayOf(
-                "--metadata-index",
-                metadataIndex.toString(),
-                "--output",
-                output.toString(),
-                "--source-root",
-                root.toString(),
-            ),
-        )
-
-        assertEquals(
-            listOf(
-                "sample.NativeClosableThing",
-                "sample.NativeContentControlThing",
-                "sample.NativeDataReaderThing",
-                "sample.NativeJsonValueThing",
-                "sample.NativePropertySetThing",
                 "sample.NativeStringableThing",
             ),
             KotlinWinRTAuthoringCandidateFile.read(output).map { candidate -> candidate.sourceTypeName },

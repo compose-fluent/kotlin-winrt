@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 sealed class ComAbiValueKind {
     data object Pointer : ComAbiValueKind()
     data object Int8 : ComAbiValueKind()
@@ -10,6 +11,7 @@ sealed class ComAbiValueKind {
     data object Double : ComAbiValueKind()
     data class Struct(val layout: NativeAbiLayout) : ComAbiValueKind()
 }
+@InternalWinRTApi
 data class ComMethodSignature(
     val explicitParameterKinds: List<ComAbiValueKind> = emptyList(),
     val resultKind: ComAbiValueKind = ComAbiValueKind.Int32,
@@ -22,8 +24,12 @@ data class ComMethodSignature(
 }
 
 @Suppress("NOTHING_TO_INLINE")
-internal inline fun ComMethodSignature.callbackParameterKinds(): List<ComAbiValueKind> =
-    listOf(ComAbiValueKind.Pointer) + explicitParameterKinds
+internal inline fun ComMethodSignature.callbackParameterKinds(): List<ComAbiValueKind> {
+    val kinds = ArrayList<ComAbiValueKind>(1 + explicitParameterKinds.size)
+    kinds.add(ComAbiValueKind.Pointer)
+    kinds.addAll(explicitParameterKinds)
+    return kinds
+}
 
 internal fun ComMethodSignature.supportsRawWordCallback(): Boolean =
     explicitParameterKinds.size <= 6 && explicitParameterKinds.none { it is ComAbiValueKind.Struct }

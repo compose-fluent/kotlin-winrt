@@ -1,15 +1,12 @@
 package io.github.composefluent.windows.toolkit.gradle
 
-import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
-import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -22,7 +19,7 @@ import java.security.MessageDigest
 import kotlin.io.path.isRegularFile
 
 @CacheableTask
-abstract class VerifyWinAppPackageTask : DefaultTask() {
+abstract class VerifyWinAppPackageTask : WinAppPackageToolTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val packageFile: RegularFileProperty
@@ -32,67 +29,17 @@ abstract class VerifyWinAppPackageTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val resourceResolutionReport: RegularFileProperty
 
-    @get:Input
-    abstract val applicationVariant: Property<String>
-
     @get:OutputFile
     abstract val markerFile: RegularFileProperty
 
     @get:Input
     abstract val verifyPackage: Property<Boolean>
 
-    @get:Input
-    abstract val packageType: Property<String>
-
-    @get:Input
-    abstract val generatePackage: Property<Boolean>
-
-    @get:Input
-    abstract val makeAppxExecutable: Property<String>
-
-    @get:Input
-    abstract val winAppCliExecutable: Property<String>
-
-    @get:Input
-    abstract val winAppCliVersion: Property<String>
-
-    @get:Input
-    abstract val winAppCliPackageSha512: Property<String>
-
-    @get:Internal
-    abstract val winAppCliCacheDirectory: DirectoryProperty
-
-    @get:Internal
-    abstract val winAppWorkspace: DirectoryProperty
-
-    @get:Input
-    abstract val offline: Property<Boolean>
-
-    @get:Input
-    abstract val windowsSdkVersion: Property<String>
-
-    @get:Input
-    @get:Optional
-    abstract val windowsSdkRegistryRoots: ListProperty<String>
-
-    @get:Input
-    abstract val runtimeIdentifier: Property<String>
-
     @get:OutputDirectory
     abstract val unpackDirectory: DirectoryProperty
 
     init {
         verifyPackage.convention(true)
-        applicationVariant.convention("default")
-        packageType.convention(WindowsPackageType.Packaged.name)
-        generatePackage.convention(true)
-        makeAppxExecutable.convention("")
-        winAppCliExecutable.convention("winapp")
-        winAppCliVersion.convention(WinAppCliDefaults.VERSION)
-        winAppCliPackageSha512.convention(WinAppCliDefaults.PACKAGE_SHA512)
-        offline.convention(false)
-        windowsSdkVersion.convention("")
-        windowsSdkRegistryRoots.convention(emptyList())
     }
 
     @TaskAction
@@ -142,14 +89,6 @@ abstract class VerifyWinAppPackageTask : DefaultTask() {
         )
     }
 
-    private fun discoverMakeAppxExecutable(): Path? =
-        ProjectPriToolResolver.makeAppxExecutable(
-            makeAppxExecutable.get(),
-            windowsSdkVersion.get(),
-            runtimeIdentifier.get(),
-            windowsSdkRegistryRoots.get().orNullIfEmpty(),
-        )
-
     private fun unpackWithLegacyMakeAppx(source: Path, unpackRoot: Path) {
         val makeAppx = discoverMakeAppxExecutable() ?: run {
             throw GradleException("Cannot verify appx/msix package because makeappx.exe was not found.")
@@ -177,16 +116,6 @@ abstract class VerifyWinAppPackageTask : DefaultTask() {
             description = "unpack application package $source for verification",
         )
     }
-
-    private fun winAppCli(): WinAppCliSupport = WinAppCliSupport(
-        configuredExecutable = winAppCliExecutable.get(),
-        cliVersion = winAppCliVersion.get(),
-        packageSha512 = winAppCliPackageSha512.get(),
-        cliCacheDirectory = winAppCliCacheDirectory.orNull?.asFile?.toPath()
-            ?: temporaryDir.toPath().resolve("winapp-cli"),
-        offline = offline.get(),
-        logger = logger,
-    )
 
     private fun sha256(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")

@@ -79,15 +79,6 @@ internal fun disarmCompactDelegateBaselineRegistration(cleaner: Any) {
 private fun releaseRegisteredPointer(cleaner: Any?, pointer: RawAddress) =
     withClaimedRegistration(cleaner) { WinRTPlatformApi.releaseRaw(pointer) }
 
-private inline fun releaseAfterTracking(crossinline release: () -> Unit) {
-    if (ReferenceTrackerManager.isCollecting && ReferenceTrackerManager.deferFinalizerRelease { release() }) return
-    release()
-}
-
-internal fun releaseOwnedActionAfterTracking(pointer: RawAddress) {
-    releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
-}
-
 private inline fun withClaimedRegistration(cleaner: Any?, release: () -> Unit) {
     try {
         if (cleaner == null || nativeClaimPointerCleaner(nativePointerCleanerRecord(cleaner))) {
@@ -164,6 +155,8 @@ private external fun nativePointerFinalizerType(prototype: Any): NativePtr
 private external fun nativeInitializePointerFinalizers(): Boolean
 @GCUnsafeCall("kotlin_winrt_create_pointer_cleaner")
 private external fun nativeCreatePointerCleaner(cleanerType: NativePtr, actionType: NativePtr, pointer: NativePtr): Any
+@GCUnsafeCall("kotlin_winrt_disarm_context_cleaner")
+private external fun nativeDisarmContextCleaner(cleaner: Any, type: NativePtr, empty: () -> Unit): NativePtr
 @GCUnsafeCall("kotlin_winrt_pointer_cleaner_record")
 private external fun nativePointerCleanerRecord(cleaner: Any): NativePtr
 @GCUnsafeCall("kotlin_winrt_promote_pointer_cleaner")
@@ -190,7 +183,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
 
     protected fun compactLeaseCount(): Int = compactLeases.value
     protected fun initializeUnpublishedCompactLeases(count: Int) { compactLeases.value = count }
-    protected fun changeCompactLeases(expected: Int, updated: Int): Boolean =
+    protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean =
         compactLeases.compareAndSet(expected, updated)
 
     @PublishedApi internal actual val installedSupport: RawComObjectReferenceSupport?
@@ -218,36 +211,61 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     @kotlin.concurrent.Volatile
     private var registrationOrTracker: Any = registration ?: createComPtrFinalizationRegistration(this, checkNotNull(support))
 
-    protected fun pointerRegistration(): Any {
+    protected fun pointerRegistration(): Any? {
         val state = registrationOrTracker
-        return if (state is TrackedRegistration) state.registration else state
+        val registration = if (state is TrackedRegistration) state.registration else state
+        return registration
     }
 
-    private class TrackedRegistration(val registration: Any) : ComPtrTrackerTargets()
+    // The walk can keep a source alive after its owner dies. The registration
+    // must remain on the owner side so its Cleaner can still release COM.
+    private class TrackedRegistration(val registration: Any) {
+        val source = TrackerTargets()
+    }
+
+    private class TrackerTargets : ReferenceTrackerSource() {
+        val weakTargets = PlatformManagedWeakReference<ReferenceTrackerSource>(this)
+    }
 
     internal actual fun getOrCreateTrackerSourceReference(): PlatformManagedWeakReference<ReferenceTrackerSource> {
-        (registrationOrTracker as? TrackedRegistration)?.let { return it.weakTargets }
+        (registrationOrTracker as? TrackedRegistration)?.let { return it.source.weakTargets }
         return ComPtrTrackerSourceInitialization.lock.withLock {
             val state = registrationOrTracker
             val tracked = if (state is TrackedRegistration) state else TrackedRegistration(state).also {
                 registrationOrTracker = it
             }
-            tracked.weakTargets
+            tracked.source.weakTargets
         }
     }
 
     protected actual fun closeRegistration(support: RawComObjectReferenceSupport) {
-        // Native closes through the support's dispose-once state.
-        closeComPtrSupport(support)
+        if (!support.closeAndReportDirectRelease()) return
+        if (support.objectContext == null) return
+        val cleaner = pointerRegistration() ?: return
+        // The stdlib Cleaner must still receive a callable action. A non-capturing
+        // function can replace its external root only when permanently allocated.
+        val retained = nativeDisarmContextCleaner(cleaner, comPtrCleanerType) {}
+        winRTKeepAlive(cleaner)
+        if (retained.toLong() != 0L) {
+            releaseExternalRCRef(retained)
+            disposeExternalRCRef(retained)
+        }
     }
 }
+
+// GC.collect() already waited for the cleaners to join this walk's release queue.
+internal actual fun enqueueCollectedTrackerOwners(
+    entry: ReferenceTrackerGraph.Entry,
+    releases: FinalizerReleaseBatch,
+) = Unit
 
 // A fixed native delegate is the exact no-IID ComObjectReference that
 // MarshalDelegate would borrow. Direct owners, managed callbacks and null
 // still need the full projected-input path.
 @PublishedApi
 internal fun tryBeginEmbeddedDelegateCall(value: WinRTProjectedDelegate?): WinRTGeneratedDelegateReference? {
-    if (value !is WinRTGeneratedDelegateReference || value.directOwner != null) return null
+    // Generated delegates have no embedded interface ID. Promotion is handled by beginDelegateCall.
+    if (value !is WinRTGeneratedDelegateReference || value.callOwner != null) return null
     value.beginDelegateCall()
     return value
 }
@@ -265,15 +283,16 @@ internal fun endEmbeddedDelegateCall(reference: WinRTGeneratedDelegateReference)
     }
 }
 
+@PublishedApi
 internal actual fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr {
-    if (PlatformAbi.isNull(raw) || marshalingType == WinRTObjectReferenceMarshalingType.Standard) {
+    if (PlatformAbi.isNull(raw) || marshalingType === WinRTObjectReferenceMarshalingType.Standard) {
         return ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
     }
-    return prepareNonNullProjectedResult(raw, marshalingType == WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
+    return prepareNonNullProjectedResult(raw, marshalingType === WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
         NativeAgilePointerOwner(interfaceId, raw, cleaner)
     }, {
         ComPtr.createForOwnedAbi(raw, interfaceId, WinRTObjectReferenceMarshalingType.Standard)
@@ -303,12 +322,15 @@ private inline fun <T> prepareNonNullProjectedResult(
 @PublishedApi internal actual fun generatedDelegateIsDisposed(reference: ComObjectReference): Boolean =
     (reference as WinRTGeneratedDelegateReference).bindingIsDisposed()
 
+@RetainNativeEntry @NoNativeInline
 internal actual fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference =
-    prepareNonNullProjectedResult(pointer, knownAgile = false, { cleaner ->
+    if (policy === WinRTObjectReferenceMarshalingType.Standard) constructStandardDelegate(pointer, interfaceId, factory)
+    else prepareNonNullProjectedResult(pointer, knownAgile = policy === WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
         factory(null).also { it.attachRegistration(cleaner, pointer) }
     }, { constructStandardDelegate(pointer, interfaceId, factory) })
 
@@ -331,20 +353,31 @@ private object UnpublishedDelegateBinding {
     }
 }
 
-// One empty shell per executing thread. A nested invocation cannot take the shell
-// its caller still owns. Keeping the type here bounds idle storage across delegate types.
+// Two pointer-free shells per thread cover alternating projections without
+// retaining a map of every type. Taking one makes it unavailable to nested calls.
 @kotlin.native.concurrent.ThreadLocal
 private object TemporaryDelegateShell {
     private var type: WinRTTemporaryDelegateInvocation? = null
     private var spare: WinRTGeneratedDelegateReference? = null
+    private var otherType: WinRTTemporaryDelegateInvocation? = null
+    private var otherSpare: WinRTGeneratedDelegateReference? = null
 
-    fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
-        if (type !== invocation) return null
-        return spare.also { spare = null }
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
+        if (type === invocation) return spare.also { spare = null }
+        if (otherType !== invocation) return null
+        return otherSpare.also { otherSpare = null }
     }
 
-    fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
-        type = invocation
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
+        if (type !== invocation) {
+            if (spare != null) {
+                otherType = type
+                otherSpare = spare
+            }
+            type = invocation
+        }
         spare = value
     }
 }
@@ -352,39 +385,41 @@ private object TemporaryDelegateShell {
 internal actual fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr, interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation?,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference {
     val raw = pointer.asRawAddress()
-    val agile = ComWrappersSupport.withProjectionFailureCleanup(raw) { ComThreadingSupport.isFreeThreaded(pointer) }
+    val agile = policy === WinRTObjectReferenceMarshalingType.Agile ||
+        policy === WinRTObjectReferenceMarshalingType.Unknown &&
+        ComWrappersSupport.withProjectionFailureCleanup(raw) { ComThreadingSupport.isFreeThreaded(pointer) }
     if (!agile) return constructStandardDelegate(pointer, interfaceId, factory)
     return ComWrappersSupport.withProjectionFailureCleanup(raw) {
         val previous = if (invocation != null && invocation.reusesUnobservedShells) TemporaryDelegateShell.take(invocation) else null
         if (previous != null) {
             previous.rebindUnpublishedShell(pointer)
             previous
-        } else factory(null).also { it.attachRegistration(UnpublishedDelegateBinding, pointer) }
+        } else factory(null).also { it.attachRegistration(UnpublishedDelegateBinding, pointer, reserveCall = invocation != null) }
     }
 }
 
 internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership() = persistUnpublishedBinding()
-internal actual fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation) {
-    // Removal excludes all observers. Only the scoped call may remain, and
-    // its lease protects the pointer until retirement releases it.
-    if (removed && invocation.reusesUnobservedShells && retireForReuse(invocation, 1)) return
+internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
+    val reserved = invocation != null && directOwner == null
+    if (removed && reserved && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
+    finishScopedOwnershipSlow(removed, reserved)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun WinRTGeneratedDelegateReference.finishScopedOwnershipSlow(removed: Boolean, reserved: Boolean) {
     try {
-        endDelegateCall()
+        if (reserved) endDelegateCall()
     } finally {
-        finishScopedOwnership(removed, invocation)
+        if (removed || stillPrivateAfterClear()) close()
     }
 }
 
-internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
-    if (removed && invocation != null && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
-    if (removed || hasUnpublishedBinding()) close()
-}
-
 // Only an apartment-bound delegate needs the full owner and its constructor rollback.
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun constructStandardDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
@@ -400,63 +435,74 @@ private fun constructStandardDelegate(
 // leaves it with the factory caller's rollback, even after attachRegistration fails.
 private const val UNBOUND_DELEGATE = -1
 private const val CANCELLED_DELEGATE = -2
+private const val CLEARED_STANDARD_DELEGATE = -3
 
+@InternalWinRTApi
 actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: WinRTObjectReferenceOwner?) :
     WinRTProjectedReference(owner as ComPtr?) {
     private val leases = atomic(UNBOUND_DELEGATE)
-    // Promotion transfers the same Cleaner to the shared owner. One reference
-    // field suffices for both stages; leases still publishes the transferred count.
-    private val registrationOrOwner = atomic<Any?>(null)
+    // With no direct owner the inherited slot holds a binding, then the shared
+    // reference. The lease word publishes the transfer to concurrent callers.
     private var raw = PlatformAbi.nullComPtr
 
-    internal fun attachRegistration(cleaner: Any, pointer: RawComPtr) {
+    internal fun attachRegistration(cleaner: Any, pointer: RawComPtr, reserveCall: Boolean = false) {
         // The callback does not have the address or registration before this point.
         // A failed constructor, a reused object, or close during construction
         // leaves the incoming reference with prepareProjectedResult's rollback.
-        check(directOwner == null && registrationOrOwner.compareAndSet(null, cleaner)) { "Delegate already bound." }
+        check(directOwner == null && changeDelegateBinding(null, cleaner)) { "Delegate already bound." }
         raw = pointer
-        check(leases.compareAndSet(UNBOUND_DELEGATE, 0)) { "Delegate closed during construction." }
+        check(leases.compareAndSet(UNBOUND_DELEGATE, if (reserveCall) 1 else 0)) { "Delegate closed during construction." }
     }
 
-    internal fun hasIdentityBinding(): Boolean = registrationOrOwner.value === IdentityDelegateBinding
+    internal fun hasIdentityBinding(): Boolean = delegateBinding === IdentityDelegateBinding
 
     // Both operations belong to the identity table's critical section. The generated
     // factory has handed over its unpublished target before the initial transfer.
     internal fun transferBindingToIdentity() {
-        registrationOrOwner.value = IdentityDelegateBinding
+        delegateBinding = IdentityDelegateBinding
     }
 
     internal fun detachBindingFromIdentity(persist: Boolean) {
-        if (hasIdentityBinding()) registrationOrOwner.value =
+        if (hasIdentityBinding()) delegateBinding =
             if (persist) createNativeAgilePointerRegistration(raw.asRawAddress()) else UnpublishedDelegateBinding
     }
 
     // Removal held the identity map lock and established that no observer retained this shell.
     // The shell is private to this thread until the next identity publication.
-    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation, activeCalls: Int = 0): Boolean {
-        if (!hasUnpublishedBinding() || !leases.compareAndSet(activeCalls, UNBOUND_DELEGATE)) return false
+    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation): Boolean {
+        if (!hasUnpublishedBinding() || leases.value != 1) return false
         val previous = raw
         raw = PlatformAbi.nullComPtr
         TemporaryDelegateShell.keep(invocation, this)
-        releaseAfterTracking { WinRTPlatformApi.releaseRaw(previous.asRawAddress()) }
+        releaseTemporaryDelegatePointer(previous.asRawAddress())
         return true
     }
 
-    // Only an exclusively retired shell reaches this method. Its registration is
-    // still the scoped marker and its lease word still rejects calls while idle.
+    // The idle thread-local shell carries one private call reservation, never
+    // a pointer. Publishing it under the identity lock makes the new address visible.
     internal fun rebindUnpublishedShell(pointer: RawComPtr) {
         raw = pointer
-        leases.value = 0
     }
 
-    internal fun hasUnpublishedBinding(): Boolean = registrationOrOwner.value === UnpublishedDelegateBinding
+    // A standard delegate uses its ComPtr for all calls, leaving this word unused.
+    // Remember a clear under the identity lock. Invoke still owns the reference
+    // until it returns, and must run the actual COM cleanup outside that lock.
+    internal fun noteClearedInvocation() {
+        if (directOwner != null) leases.value = CLEARED_STANDARD_DELEGATE
+    }
 
+    internal fun stillPrivateAfterClear(): Boolean =
+        if (directOwner == null) hasUnpublishedBinding() else leases.value == CLEARED_STANDARD_DELEGATE
+
+    internal fun hasUnpublishedBinding(): Boolean = delegateBinding === UnpublishedDelegateBinding
+
+    @RetainNativeEntry @NoNativeInline
     internal fun persistUnpublishedBinding() {
         if (!hasUnpublishedBinding()) return
         UnpublishedDelegateBinding.Promotion.lock.withLock {
             if (hasUnpublishedBinding()) {
                 val cleaner = createNativeAgilePointerRegistration(raw.asRawAddress())
-                if (!registrationOrOwner.compareAndSet(UnpublishedDelegateBinding, cleaner)) {
+                if (!changeDelegateBinding(UnpublishedDelegateBinding, cleaner)) {
                     // An explicit close claimed the incoming reference while the Cleaner was allocated.
                     // Only the successfully published registration may perform the native release.
                     withClaimedRegistration(cleaner) {}
@@ -470,9 +516,13 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     @PublishedApi
     internal actual fun borrowPointer(): RawComPtr {
-        if (bindingIsDisposed()) throwDisposedObjectReference()
+        if (bindingIsDisposed()) throwDisposedDelegate()
         return raw
     }
+
+    // Native otherwise reserves GC roots for the exception on every successful borrow.
+    @RetainNativeEntry @NoNativeInline
+    private fun throwDisposedDelegate(): Nothing = throwDisposedObjectReference()
 
     // The getter already owns this exact interface through Invoke. Promoted and
     // apartment-bound owners keep their usual dispatch and lease accounting.
@@ -484,70 +534,74 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         return if (count == PROMOTED) promotedIsDisposed() else count < 0
     }
 
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun promotedIsDisposed(): Boolean = promotedOwner().isDisposed
 
-    @kotlin.native.NoInline
-    private fun promotedOwner(): NativeAgilePointerOwner = registrationOrOwner.value as NativeAgilePointerOwner
+    @RetainNativeEntry @NoNativeInline
+    private fun promotedOwner(): NativeAgilePointerOwner =
+        (delegateBinding as ComObjectReference).directOwner as NativeAgilePointerOwner
+
+    internal actual fun referenceForInterfaces(): ComObjectReference {
+        materializeOwner()
+        return delegateBinding as ComObjectReference
+    }
 
     internal actual fun existingBindingOwner(): ComPtr? = when (leases.value) {
         PROMOTED -> promotedOwner()
-        UNBOUND_DELEGATE, CANCELLED_DELEGATE -> throwDisposedObjectReference()
+        UNBOUND_DELEGATE, CANCELLED_DELEGATE -> throwDisposedDelegate()
         else -> null
     }
 
     @PublishedApi
     internal actual fun beginDelegateCall() {
-        val active = leases.value
-        if (active in 0 until RawComObjectReferenceSupport.CALL_COUNT_MASK && leases.compareAndSet(active, active + 1)) return
+        if (leases.compareAndSet(0, 1)) return
         beginSharedCall()
     }
 
     @PublishedApi
     internal actual fun endDelegateCall() {
-        val active = leases.value
-        if (active in 1..RawComObjectReferenceSupport.CALL_COUNT_MASK && leases.compareAndSet(active, active - 1)) return
+        if (leases.compareAndSet(1, 0)) return
         endSharedCall()
     }
 
-    // Nested calls can update a live count directly. A concurrent state change,
-    // close, overflow or promotion uses the full lease transition.
-    @kotlin.native.NoInline
+    // Nested calls, concurrent close and promotion use the full lease transition.
+    @RetainNativeEntry @NoNativeInline
     private fun beginSharedCall() =
-        beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginPointerCall() })
+        beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginCompactCall() })
 
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun endSharedCall() =
-        endAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().endPointerCall() }, ::releaseLastLease)
+        endAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().endCompactCall() }, ::releaseLastLease)
 
     internal actual fun closeBinding() {
         if (leases.value == UNBOUND_DELEGATE && leases.compareAndSet(UNBOUND_DELEGATE, CANCELLED_DELEGATE)) return
-        closeAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().close() }, ::releaseLastLease)
+        closeAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { (delegateBinding as ComObjectReference).close() }, ::releaseLastLease)
     }
 
     // The original delegate stays callable in place. Only an operation which
     // needs a separately shareable ComPtr transfers its registration and the
     // exact count, including leases draining after close.
     @PublishedApi
+    @RetainNativeEntry @NoNativeInline
     internal actual fun materializeOwner(): ComPtr {
         if (leases.value == PROMOTED) return promotedOwner()
         return withObjectReferenceLock(this) {
             val count = leases.value
             if (count == PROMOTED) return@withObjectReferenceLock promotedOwner()
-            if (count == UNBOUND_DELEGATE || count == CANCELLED_DELEGATE) throwDisposedObjectReference()
-            var cleaner = registrationOrOwner.value
+            if (count == UNBOUND_DELEGATE || count == CANCELLED_DELEGATE) throwDisposedDelegate()
+            var cleaner = delegateBinding
             if (cleaner === IdentityDelegateBinding) {
                 ComWrappersSupport.detachIdentityOwnership(raw.value, this, persist = true)
-                cleaner = registrationOrOwner.value
+                cleaner = delegateBinding
             }
             if (cleaner === UnpublishedDelegateBinding) {
                 persistUnpublishedBinding()
-                cleaner = registrationOrOwner.value
+                cleaner = delegateBinding
             }
             if (cleaner === ReleasedDelegateBinding) cleaner = UnpublishedDelegateBinding.ClosedOwner.registration
-            if (cleaner == null) throwDisposedObjectReference()
+            if (cleaner == null) throwDisposedDelegate()
             val owner = NativeAgilePointerOwner(primaryTypeHandle.interfaceId, raw, cleaner)
-            registrationOrOwner.value = owner
+            delegateBinding = ComObjectReference(owner)
             while (true) {
                 val live = leases.value
                 owner.inheritUnpublishedLeases(live)
@@ -557,65 +611,41 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun releaseLastLease() = releaseAfterTracking { releaseInitialReference() }
 
+    @RetainNativeEntry @NoNativeInline
     private fun releaseInitialReference() {
         // Closing the last lease can race promotion or be deferred by a tracker.
         // Both states lead to the same dispose-once registration.
-        var binding = checkNotNull(registrationOrOwner.value)
+        var binding = checkNotNull(delegateBinding)
         if (binding === IdentityDelegateBinding) {
             ComWrappersSupport.detachIdentityOwnership(raw.value, this, persist = false)
-            binding = checkNotNull(registrationOrOwner.value)
+            binding = checkNotNull(delegateBinding)
         }
         if (binding === UnpublishedDelegateBinding) {
-            if (registrationOrOwner.compareAndSet(binding, ReleasedDelegateBinding)) {
+            if (changeDelegateBinding(binding, ReleasedDelegateBinding)) {
                 // The caller closing the last lease owns this release. A tracker
                 // walk was handled by releaseLastLease before detaching the binding.
                 WinRTPlatformApi.releaseRaw(raw.asRawAddress())
                 return
             }
-            binding = checkNotNull(registrationOrOwner.value)
+            binding = checkNotNull(delegateBinding)
         }
         if (binding === ReleasedDelegateBinding) return
-        val cleaner = if (binding is NativeAgilePointerOwner) binding.delegateRegistration() else binding
+        val cleaner = if (binding is ComObjectReference) promotedOwner().delegateRegistration() else binding
         releaseRegisteredPointer(cleaner, raw.asRawAddress())
     }
 }
 
-private inline fun beginAgileLease(count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (live < 0) throwDisposedObjectReference()
-        if (live >= RawComObjectReferenceSupport.CALL_COUNT_MASK) throwComCallLeaseOverflow()
-        if (change(live, live + 1)) return
-    }
-}
+internal actual fun registerEmbeddedPointer(target: Any, raw: RawAddress): Any =
+    createNativeAgilePointerRegistration(raw)
 
-private inline fun endAgileLease(
-    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
-) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (change(live, live - 1)) {
-            if (live == Int.MIN_VALUE + 1) release()
-            return
-        }
-    }
-}
-
-private inline fun closeAgileLease(
-    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
-) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (live < 0) return
-        if (change(live, live or Int.MIN_VALUE)) {
-            if (live == 0) release()
-            return
-        }
+internal actual fun disarmEmbeddedPointer(registration: Any) {
+    try {
+        check(nativeClaimPointerCleaner(nativePointerCleanerRecord(registration)))
+    } finally {
+        winRTKeepAlive(registration)
     }
 }
 
@@ -632,28 +662,16 @@ private class NativeAgilePointerOwner(interfaceId: Guid, pointer: RawComPtr, reg
     @kotlin.native.NoInline
     fun promotedSupport(): RawComObjectReferenceSupport = checkNotNull(published)
 
-    fun delegateRegistration(): Any = pointerRegistration()
+    fun delegateRegistration(): Any? = pointerRegistration()
 
     fun inheritUnpublishedLeases(count: Int) = initializeUnpublishedCompactLeases(count)
 
-    override fun beginPointerCall() {
-        val active = compactLeaseCount()
-        if (active in 0 until RawComObjectReferenceSupport.CALL_COUNT_MASK && changeCompactLeases(active, active + 1)) return
-        beginSharedCall()
-    }
-
-    override fun endPointerCall() {
-        val active = compactLeaseCount()
-        if (active in 1..RawComObjectReferenceSupport.CALL_COUNT_MASK && changeCompactLeases(active, active - 1)) return
-        endSharedCall()
-    }
-
     @kotlin.native.NoInline
-    private fun beginSharedCall() =
+    override fun beginPointerCall() =
         beginAgileLease(::compactLeaseCount, ::changeCompactLeases, ::beginPromotedCall)
 
     @kotlin.native.NoInline
-    private fun endSharedCall() =
+    override fun endPointerCall() =
         endAgileLease(::compactLeaseCount, ::changeCompactLeases, ::endPromotedCall, ::releaseAfterLastCall)
 
     // A reference-valued return on the promotion branch gives ordinary leases a GC root slot.
@@ -679,7 +697,7 @@ private class NativeAgilePointerOwner(interfaceId: Guid, pointer: RawComPtr, reg
                 knownInterfaceId = interfaceId,
                 knownFreeThreaded = true,
             )
-            candidate.usePointerCleaner(pointerRegistration())
+            pointerRegistration()?.let(candidate::usePointerCleaner)
             // The lock elects the promoter. Release-publish the initialized state
             // and the exact transferred count together through the successful CAS.
             published = candidate
@@ -705,8 +723,6 @@ private class NativeAgilePointerOwner(interfaceId: Guid, pointer: RawComPtr, reg
 
 }
 
-private const val PROMOTED = Int.MAX_VALUE // outside the live call-count range
-
 // A closed compact owner rejects new operations even if a prior lease is still draining.
 private object ClosedAgileOwner {
     val support = RawComObjectReferenceSupport.create(
@@ -718,3 +734,9 @@ private object ClosedAgileOwner {
         knownFreeThreaded = true,
     ).also { it.close() }
 }
+
+internal actual fun exportEmbeddedPointer(id: Guid, pointer: RawComPtr, registration: Any): ComPtr.AgilePointerOwner =
+    NativeAgilePointerOwner(id, pointer, registration)
+
+internal actual fun seedEmbeddedLeases(owner: ComPtr.AgilePointerOwner, count: Int) =
+    (owner as NativeAgilePointerOwner).inheritUnpublishedLeases(count)

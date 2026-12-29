@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
@@ -12,10 +13,15 @@ import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiReferenceKind
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiTypeKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteHResultPolicy
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteParameterDirection
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionParameterMetadata
+import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
+import io.github.composefluent.winrt.runtime.Guid
 import java.security.MessageDigest
 
 private val WINRT_PROJECTION_ABI_TYPE_CLASS_NAME =
@@ -28,32 +34,37 @@ private val WINRT_PROJECTION_ABI_VALUE_TRANSFORM_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionAbiValueTransform")
 private val WINRT_PROJECTION_ABI_REFERENCE_KIND_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionAbiReferenceKind")
+private val metadataReferencePattern = Regex("metadata_[0-9a-f]{16}")
 
 /** Selects ownership and placement for an already-composed typed WinRT call site. */
 class KotlinModulePlatformAbiCallSupport internal constructor(
     private val className: ClassName,
-    enabledCalls: Set<KotlinTypedProjectionCallSitePlan>? = null,
+    private var enabledCalls: Set<String>? = null,
     private val abiSupportShardCount: Int = 1,
     private val emitSupportFile: Boolean = true,
-    preparedSource: KotlinModulePlatformAbiCallSupport? = null,
 ) {
     internal val sharesTypedInputs: Boolean get() = emitSupportFile
 
-    private val enabledCallNames = enabledCalls?.mapTo(linkedSetOf()) { plan -> plan.functionName }
-    private val calls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
-    private val observedCalls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
-    private val observedCallCounts = linkedMapOf<String, Int>()
-    private val platformShapeDescriptorsByHash = linkedMapOf<String, String>()
-    private val preparedCallSitePlans = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
+    private class ObservedCall(val plan: KotlinTypedProjectionCallSitePlan) {
+        var occurrences = 0
+        var emitted = false
+    }
+
+    private val observedCalls = linkedMapOf<String, ObservedCall>()
+    private val platformShapeDescriptorsByHash = HashMap<String, String>()
+    private val preparedCallSitePlans = HashMap<PreparedCallSiteKey, KotlinTypedProjectionCallSitePlan>()
     private val codecs = linkedMapOf<String, KotlinProjectionCallSiteCodec>()
-    private val codecsByIdentity = linkedMapOf<KotlinProjectionCallSiteCodecIdentity, KotlinProjectionCallSiteCodec>()
+    private val codecsByIdentity = HashMap<KotlinProjectionCallSiteCodecIdentity, KotlinProjectionCallSiteCodec>()
     private val abiTypes = linkedMapOf<String, KotlinProjectionAbiTypeMetadata>()
     private val metadata = linkedMapOf<String, KotlinProjectionModuleMetadata>()
     private val externalMetadataReferences = linkedSetOf<String>()
 
-    /** Closed projection helpers consume module metadata without going through a codec body. */
+    /** Generated declarations can consume metadata directly, without a retained codec. */
     internal fun retainMetadataReference(expression: CodeBlock) {
-        externalMetadataReferences += expression.toString()
+        if (metadata.isEmpty()) return
+        for (match in metadataReferencePattern.findAll(expression.toString())) {
+            externalMetadataReferences += match.value
+        }
     }
 
     init {
@@ -63,7 +74,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         ) {
             "The module ABI support shard count must be a positive power of two."
         }
-        preparedSource?.let(::copyPreparedStateFrom)
     }
 
     internal fun codecOwnerFqName(abiTypeName: String): String =
@@ -74,40 +84,39 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     /** Typed plans and physical shapes are intentionally exposed as separate inventories. */
     internal fun observedTypedCallSitePlans(): Set<KotlinTypedProjectionCallSitePlan> =
-        observedCalls.values.toSet()
+        observedCalls.values.mapTo(linkedSetOf()) { it.plan }
 
     internal fun observedPlatformCallShapes(): Set<KotlinProjectionPlatformCallShape> =
-        observedCalls.values.mapTo(linkedSetOf(), KotlinTypedProjectionCallSitePlan::platformShape)
+        observedCalls.values.mapTo(linkedSetOf()) { it.plan.platformShape }
 
     internal fun platformShapeOwnerFqName(shape: KotlinProjectionPlatformCallShape): String =
         callSiteSupportClassName(shape).canonicalName
 
-    internal fun preparedCallSitePlan(
+    internal fun prepareCallSite(
         callPlan: KotlinProjectionAbiCallPlan,
         hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
         callerOwnedResultType: TypeName?,
-    ): KotlinTypedProjectionCallSitePlan? =
-        preparedCallSitePlans[callSitePreparationKey(callPlan, hResultPolicy, callerOwnedResultType)]
-
-    internal fun rememberPreparedCallSitePlan(
-        callPlan: KotlinProjectionAbiCallPlan,
-        hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
-        callerOwnedResultType: TypeName?,
-        plan: KotlinTypedProjectionCallSitePlan,
-    ) {
-        val key = callSitePreparationKey(callPlan, hResultPolicy, callerOwnedResultType)
-        val existing = preparedCallSitePlans.putIfAbsent(key, plan)
-        if (existing != null) {
-            require(existing.hasSameRenderedDeclarationAs(plan)) {
-                "Conflicting prepared WinRT CallSite plans for '$key'."
-            }
+        prepare: () -> KotlinTypedProjectionCallSiteInvocation,
+    ): KotlinTypedProjectionCallSiteInvocation {
+        val key = PreparedCallSiteKey(
+            callPlan.returnBinding,
+            callPlan.parameterSlots.map { it.binding.typeBinding to it.binding.category },
+            callPlan.suppressHResultCheck,
+            hResultPolicy,
+            callerOwnedResultType,
+        )
+        preparedCallSitePlans[key]?.let { return it.bindArguments(callPlan) }
+        val invocation = prepare()
+        val existing = preparedCallSitePlans.putIfAbsent(key, invocation.plan)
+        require(existing == null || existing.hasSameRenderedDeclarationAs(invocation.plan)) {
+            "Conflicting prepared WinRT CallSite plans for '$key'."
         }
+        return invocation
     }
-
 
     internal fun registerCodec(
         operation: String,
-        role: KotlinProjectionAbiCodecRole? = null,
+        role: WinRTProjectionCallSiteAbiCodecRole? = null,
         abiTypeName: String,
         signature: String,
         parameters: List<KotlinProjectionCallSiteCodecParameter>,
@@ -116,7 +125,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         consumesOwnedAbi: Boolean = false,
         arrayDisposalKey: KotlinProjectionArrayDisposalKey? = null,
     ): String {
-        require(!consumesOwnedAbi || role == KotlinProjectionAbiCodecRole.FROM_ABI) {
+        require(!consumesOwnedAbi || role == WinRTProjectionCallSiteAbiCodecRole.FROM_ABI) {
             "Only a generated FROM_ABI codec may consume an owned ABI value."
         }
         val identity = KotlinProjectionCallSiteCodecIdentity(
@@ -183,6 +192,20 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         initializer: CodeBlock,
         deferredInitialization: Boolean = false,
         owner: ClassName = metadataSupportClassName(identity),
+    ): CodeBlock = registerMetadata(
+        identity, type, initializer, deferredInitialization, owner,
+    )
+
+    // A validated GUID literal cannot depend on a projection or another shard.
+    internal fun registerClosedIid(identity: String, iid: Guid): CodeBlock =
+        registerMetadata(identity, GUID_CLASS_NAME, iid.literal(), deferredInitialization = false)
+
+    private fun registerMetadata(
+        identity: String,
+        type: TypeName,
+        initializer: CodeBlock,
+        deferredInitialization: Boolean,
+        owner: ClassName = metadataSupportClassName(identity),
     ): CodeBlock {
         if (!emitSupportFile) return initializer
         val name = metadataPropertyName(identity)
@@ -192,10 +215,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             owner = owner,
             type = type,
             initializer = initializer,
-            // CsWinRT keeps closed-type metadata in type-owned static holders. Hash shards
-            // combine unrelated types: even an acyclic value graph can then form a cycle
-            // between object initializers. Keep each value's initialization independent.
-            deferredInitialization = deferredInitialization || abiSupportShardCount > 1,
+            deferredInitialization = deferredInitialization,
         )
         metadata[name]?.let { existing ->
             require(existing.hasSameImplementation(value)) {
@@ -211,21 +231,38 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         referenceExpression: String,
         slotExpression: CodeBlock,
         invocation: KotlinTypedProjectionCallSiteInvocation,
+        objectReceiver: Boolean = false,
+        functionBody: Boolean = false,
     ): CodeBlock {
-        val target = record(invocation.plan)
-        return renderTargetInvocation(
-            target = target,
-            arguments = listOf(CodeBlock.of("%L", referenceExpression), slotExpression) + invocation.arguments,
-        )
+        val arguments = listOf(CodeBlock.of("%L", if (objectReceiver) "this" else referenceExpression), slotExpression) +
+            invocation.arguments
+        val target = if (objectReceiver) null else invocationTarget(invocation.plan)
+        if (target == null) record(invocation.plan)
+        if (target == null || target.inlineCall != null) {
+            return inlineInvocation(target?.inlineCall ?: invocation.plan, arguments, objectReceiver, functionBody)
+        }
+        val expression = renderTargetInvocation(target, arguments)
+        if (!functionBody) return expression
+        return if (invocation.plan.returnType == Unit::class.asClassName()) CodeBlock.of("%L\n", expression)
+            else CodeBlock.of("return(%L)\n", expression)
     }
 
     internal fun observe(invocation: KotlinTypedProjectionCallSiteInvocation) {
         record(invocation.plan)
     }
 
-    internal fun renderFiles(layout: KotlinProjectionGenerationLayout): List<KotlinProjectionFile> {
+    // The overlay is emitted in the business compilation. Resolve its module
+    // entry exactly as typedInvocation does, without retaining its Kotlin body.
+    internal fun registerOverlayCall(invocation: KotlinTypedProjectionCallSiteInvocation) {
+        invocationTarget(invocation.plan)
+    }
+
+    internal fun renderFiles(
+        layout: KotlinProjectionGenerationLayout,
+        renderContents: Boolean = true,
+    ): List<KotlinProjectionFile> {
         // Typed stubs carry WinMD facts; all platform marshaling is lowered from IR.
-        val renderedFunctions = calls.values.associate { it.functionName to renderFunction(it) }
+        val calls = observedCalls.values.mapNotNull { if (it.emitted) it.plan else null }
         val disposalImplementations = indexDisposalImplementations()
         val renderedMetadata = reachableMetadata()
         if (calls.isEmpty() && codecs.isEmpty() && abiTypes.isEmpty() && renderedMetadata.isEmpty()) return emptyList()
@@ -233,94 +270,67 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             KotlinProjectionGenerationLayout.SingleSourceSet -> ""
             KotlinProjectionGenerationLayout.ExpectActualJvm -> "commonMain/kotlin/"
         }
-        if (abiSupportShardCount == 1) {
-            return listOf(
-                renderFile(
-                    sourcePrefix = sourcePrefix,
-                    owner = className,
-                    renderedCalls = calls.values,
-                    renderedFunctions = renderedFunctions,
-                    disposalImplementations = disposalImplementations,
-                    renderedCodecs = codecs.values,
-                    renderedAbiTypes = abiTypes.values,
-                    renderedMetadata = renderedMetadata,
-                ),
-            )
-        }
-
-        val callsByOwner = calls.values.groupBy { plan -> typedCallSiteSupportClassName(plan) }
+        val callsByOwner = calls.groupBy(::typedCallSiteSupportClassName)
         val codecsByOwner = codecs.values.groupBy { codec -> abiSupportClassName(codec.abiTypeName) }
         val abiTypesByOwner = abiTypes.values.groupBy { metadata -> abiSupportClassName(metadata.abiTypeName) }
         val metadataByOwner = renderedMetadata.groupBy(KotlinProjectionModuleMetadata::owner)
         val supportOwners = (callsByOwner.keys + codecsByOwner.keys + abiTypesByOwner.keys + metadataByOwner.keys)
             .distinct()
             .sortedBy(ClassName::canonicalName)
-        return buildList {
-            supportOwners.forEach { owner ->
-                add(
-                    renderFile(
-                        sourcePrefix = sourcePrefix,
-                        owner = owner,
-                        renderedCalls = callsByOwner[owner].orEmpty(),
-                        renderedFunctions = renderedFunctions,
-                        disposalImplementations = disposalImplementations,
-                        renderedCodecs = codecsByOwner[owner].orEmpty(),
-                        renderedAbiTypes = abiTypesByOwner[owner].orEmpty(),
-                        renderedMetadata = metadataByOwner[owner].orEmpty(),
-                    ),
-                )
-            }
+        return supportOwners.map { owner ->
+            renderFile(
+                sourcePrefix = sourcePrefix,
+                owner = owner,
+                renderedCalls = callsByOwner[owner].orEmpty(),
+                disposalImplementations = disposalImplementations,
+                renderedCodecs = codecsByOwner[owner].orEmpty(),
+                renderedAbiTypes = abiTypesByOwner[owner].orEmpty(),
+                renderedMetadata = metadataByOwner[owner].orEmpty(),
+                renderContents = renderContents,
+            )
         }
     }
 
-    internal fun plannedCalls(minCallOccurrences: Int = 2): Set<KotlinTypedProjectionCallSitePlan> =
-        observedCallCounts
-            .filter { (functionName, count) ->
-                KotlinRuntimeOwnedProjectionCallSites.declarationFor(observedCalls.getValue(functionName)) == null &&
-                    count >= minCallOccurrences
+    internal fun plannedCallNames(minCallOccurrences: Int = 2): Set<String> =
+        observedCalls.mapNotNullTo(HashSet()) { (name, call) ->
+            name.takeIf {
+                call.occurrences >= minCallOccurrences && KotlinRuntimeOwnedProjectionCallSites.declarationFor(call.plan) == null
             }
-            .keys
-            .mapTo(linkedSetOf()) { functionName -> observedCalls.getValue(functionName) }
+        }
 
-    private fun copyPreparedStateFrom(source: KotlinModulePlatformAbiCallSupport) {
-        require(source.className == className) {
-            "Prepared WinRT CallSite state belongs to ${source.className}, not $className."
-        }
-        require(source.abiSupportShardCount == abiSupportShardCount) {
-            "Prepared WinRT CallSite state uses ${source.abiSupportShardCount} shards, not $abiSupportShardCount."
-        }
-        preparedCallSitePlans.putAll(source.preparedCallSitePlans)
-        platformShapeDescriptorsByHash.putAll(source.platformShapeDescriptorsByHash)
-        enabledCallNames.orEmpty().forEach { functionName ->
-            source.observedCalls[functionName]?.let { plan ->
-                calls[functionName] = plan
-            }
-        }
-        codecs.putAll(source.codecs)
-        codecsByIdentity.putAll(source.codecsByIdentity)
-        abiTypes.putAll(source.abiTypes)
-        metadata.putAll(source.metadata)
-        externalMetadataReferences.addAll(source.externalMetadataReferences)
+    /** Keep the module tables, but count actual uses independently of planning. */
+    internal fun beginEmission() {
+        enabledCalls = plannedCallNames()
+        observedCalls.clear()
     }
 
-    private fun record(plan: KotlinTypedProjectionCallSitePlan): ModuleCallTarget {
-        val functionName = plan.functionName
+    private fun record(plan: KotlinTypedProjectionCallSitePlan): ObservedCall {
         registerPlatformShape(plan.platformShape)
-        observedCalls.putCallSite(functionName, plan)
-        observedCallCounts[functionName] = (observedCallCounts[functionName] ?: 0) + 1
+        val call = observedCalls.getOrPut(plan.functionName) { ObservedCall(plan) }
+        require(call.plan === plan || call.plan.hasSameRenderedDeclarationAs(plan)) {
+            "Generated WinRT CallSite '${plan.functionName}' maps to conflicting emitted declarations."
+        }
+        call.occurrences++
+        return call
+    }
+
+    private fun invocationTarget(plan: KotlinTypedProjectionCallSitePlan): ModuleCallTarget {
+        val call = record(plan)
+        val functionName = plan.functionName
         KotlinRuntimeOwnedProjectionCallSites.declarationFor(plan)?.let { declaration ->
             return ModuleCallTarget(
                 className = ClassName.bestGuess(declaration.ownerFqName),
                 functionName = declaration.functionName,
             )
         }
-        if (enabledCallNames != null && functionName !in enabledCallNames) {
+        val enabled = enabledCalls
+        if (enabled != null && functionName !in enabled) {
             return ModuleCallTarget(
                 functionName = "__winrtCallSite_$functionName",
                 inlineCall = plan,
             )
         }
-        calls.putCallSite(functionName, plan)
+        call.emitted = true
         return ModuleCallTarget(
             className = typedCallSiteSupportClassName(plan),
             functionName = functionName,
@@ -335,25 +345,15 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
     }
 
-    private fun MutableMap<String, KotlinTypedProjectionCallSitePlan>.putCallSite(
-        functionName: String,
-        plan: KotlinTypedProjectionCallSitePlan,
-    ) {
-        val existing = putIfAbsent(functionName, plan) ?: return
-        require(existing.hasSameRenderedDeclarationAs(plan)) {
-            "Generated WinRT CallSite '$functionName' maps to conflicting emitted declarations."
-        }
-    }
-
     private fun renderFile(
         sourcePrefix: String,
         owner: ClassName,
         renderedCalls: Collection<KotlinTypedProjectionCallSitePlan>,
-        renderedFunctions: Map<String, FunSpec>,
         disposalImplementations: Map<String, KotlinProjectionCallSiteCodec>,
         renderedCodecs: Collection<KotlinProjectionCallSiteCodec>,
         renderedAbiTypes: Collection<KotlinProjectionAbiTypeMetadata>,
         renderedMetadata: Collection<KotlinProjectionModuleMetadata>,
+        renderContents: Boolean,
     ): KotlinProjectionFile {
         val fileName = owner.simpleName
         val abiTypesByName = renderedAbiTypes.associateBy(KotlinProjectionAbiTypeMetadata::abiTypeName)
@@ -369,8 +369,18 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 renderedMetadata
                     .forEach { value -> addProperty(renderMetadata(value)) }
                 renderedMetadata
-                    .filter(KotlinProjectionModuleMetadata::deferredInitialization)
-                    .forEach { value -> addType(renderDeferredMetadataHolder(value)) }
+                    .filter { it.layer != null }
+                    .groupBy { it.layer }
+                    .forEach { (layer, values) ->
+                        addType(TypeSpec.objectBuilder("MetadataLayer_$layer")
+                            .addModifiers(KModifier.PRIVATE)
+                            .apply {
+                                values.forEach { value ->
+                                    addProperty(PropertySpec.builder(value.name, value.type)
+                                        .initializer(value.initializer).build())
+                                }
+                            }.build())
+                    }
                 renderedAbiTypes
                     .filter { metadata -> metadata.abiTypeName !in abiTypeCodecNames }
                     .sortedBy(KotlinProjectionAbiTypeMetadata::abiTypeName)
@@ -382,19 +392,14 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                         addFunction(renderCodec(codec, metadata, disposalImplementations[codec.name]))
                     }
                 renderedCalls.sortedBy(KotlinTypedProjectionCallSitePlan::functionName)
-                    .forEach { plan -> addFunction(renderedFunctions.getValue(plan.functionName)) }
+                    .forEach { plan -> addFunction(renderFunction(plan)) }
             }
             .build()
-        val contents = FileSpec.builder(owner.packageName, fileName)
+        return FileSpec.builder(owner.packageName, fileName)
             .addGeneratedProjectionSuppressions()
             .addType(type)
             .build()
-            .toString()
-        return KotlinProjectionFile(
-            relativePath = "$sourcePrefix${owner.packageName.replace('.', '/')}/$fileName.kt",
-            packageName = owner.packageName,
-            contents = contents,
-        )
+            .projectionFile("$sourcePrefix${owner.packageName.replace('.', '/')}/$fileName.kt", renderContents)
     }
 
     private fun abiSupportClassName(abiTypeName: String): ClassName {
@@ -423,13 +428,13 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     }
 
     private fun renderMetadata(metadata: KotlinProjectionModuleMetadata): PropertySpec {
+        // The @PublishedApi internal owner limits visibility. Public members on that owner
+        // retain the unmangled getters needed by inline callers without property annotation carriers.
         val property = PropertySpec.builder(metadata.name, metadata.type)
-            .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
-            .addModifiers(KModifier.INTERNAL)
-        if (metadata.deferredInitialization) {
+        if (metadata.layer != null) {
             property.getter(
                 FunSpec.getterBuilder()
-                    .addStatement("return %L.descriptor", metadata.holderName)
+                    .addStatement("return MetadataLayer_%L.%L", metadata.layer, metadata.name)
                     .build(),
             )
         } else {
@@ -437,16 +442,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
         return property.build()
     }
-
-    private fun renderDeferredMetadataHolder(metadata: KotlinProjectionModuleMetadata): TypeSpec =
-        TypeSpec.objectBuilder(metadata.holderName)
-            .addModifiers(KModifier.PRIVATE)
-            .addProperty(
-                PropertySpec.builder("descriptor", metadata.type)
-                    .initializer(metadata.initializer)
-                    .build(),
-            )
-            .build()
 
     /**
      * Metadata expressions are composed while a call-site plan is being inspected, before the
@@ -461,39 +456,41 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         val byName = values.associateBy(KotlinProjectionModuleMetadata::name)
         // Generated names have a fixed-width hash. Scan each expression once instead of
         // formatting and searching it separately for every registered metadata value.
-        val referencePattern = Regex("metadata_[0-9a-f]{16}")
         fun references(text: String): List<KotlinProjectionModuleMetadata> =
-            referencePattern.findAll(text)
+            metadataReferencePattern.findAll(text)
                 .mapNotNull { byName[it.value] }
                 .distinctBy(KotlinProjectionModuleMetadata::name)
                 .sortedBy(KotlinProjectionModuleMetadata::name)
                 .toList()
         val roots = codecs.values.flatMap { references(it.body.toString()) } +
-            externalMetadataReferences.flatMap(::references)
+            externalMetadataReferences.mapNotNull(byName::get)
         if (roots.isEmpty()) return emptyList()
 
-        val reachable = linkedSetOf<String>()
+        val reachable = linkedMapOf<String, KotlinProjectionModuleMetadata>()
         val visiting = linkedSetOf<String>()
         fun visit(value: KotlinProjectionModuleMetadata) {
             if (value.name in reachable) return
             check(visiting.add(value.name)) {
                 "Cyclic generated module metadata dependency at '${value.name}'."
             }
-            references(value.initializer.toString())
-                .asSequence()
-                .filter { dependency -> dependency.name != value.name }
-                .forEach(::visit)
+            val dependencies = references(value.initializer.toString())
+            dependencies.forEach(::visit)
             visiting.remove(value.name)
-            reachable += value.name
+            // Eager fields only read earlier eager fields of this owner. Every other
+            // edge between holders strictly decreases the layer, even for A -> B -> A.
+            val deepest = dependencies.maxOfOrNull { reachable.getValue(it.name).layer ?: -1 } ?: -1
+            val deferred = value.deferredInitialization || deepest >= 0 || dependencies.any { it.owner != value.owner }
+            reachable[value.name] = if (deferred) value.copy(layer = deepest + 1) else value
         }
         roots.sortedBy(KotlinProjectionModuleMetadata::name).forEach { root ->
             visit(root)
         }
-        return reachable.mapNotNull(byName::get)
+        return reachable.values.toList()
     }
 
     private fun renderFunction(plan: KotlinTypedProjectionCallSitePlan): FunSpec =
         FunSpec.builder(plan.functionName)
+            .tag(RetainReferenceBody::class, RetainReferenceBody)
             .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
             .addModifiers(KModifier.INTERNAL)
             .addParameter("instance", COM_OBJECT_REFERENCE_CLASS_NAME)
@@ -543,7 +540,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                             .addMember("type = %S", codec.abiTypeName)
                             .apply {
                                 if (codec.consumesOwnedAbi) addMember("consumesOwnedAbi = true")
-                                if (role == KotlinProjectionAbiCodecRole.CREATE_MARSHALER && codec.abiTypeName == "System.Object") {
+                                if (role == WinRTProjectionCallSiteAbiCodecRole.CREATE_MARSHALER && codec.abiTypeName == "System.Object") {
                                     addMember("scopedNativeInspectable = true")
                                 }
                             }
@@ -556,15 +553,17 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     // Rebuilt for each render after registration: no stale representative when codecs are added.
     private fun indexDisposalImplementations(): Map<String, KotlinProjectionCallSiteCodec> =
-        codecs.values.asSequence()
-            .filter { it.role == KotlinProjectionAbiCodecRole.DISPOSE_ABI &&
-                it.arrayDisposalKey != null && it.parameters.size == 2 &&
-                it.parameters.all { parameter -> parameter.type == RAW_ADDRESS_CLASS_NAME } }
-            .groupBy { Triple(it.returnType, it.parameters, it.arrayDisposalKey) }
-            .values.flatMap { group ->
+        buildMap {
+            val groups = codecs.values.asSequence()
+                .filter { it.role == WinRTProjectionCallSiteAbiCodecRole.DISPOSE_ABI &&
+                    it.arrayDisposalKey != null && it.parameters.size == 2 &&
+                    it.parameters.all { parameter -> parameter.type == RAW_ADDRESS_CLASS_NAME } }
+                .groupBy { Triple(it.returnType, it.parameters, it.arrayDisposalKey) }
+            for (group in groups.values) {
                 val implementation = group.minBy(KotlinProjectionCallSiteCodec::name)
-                group.map { it.name to implementation }
-            }.toMap()
+                for (codec in group) put(codec.name, implementation)
+            }
+        }
 
     private fun sharedDisposalBody(
         codec: KotlinProjectionCallSiteCodec,
@@ -598,7 +597,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         target: ModuleCallTarget,
         arguments: List<CodeBlock>,
     ): CodeBlock {
-        target.inlineCall?.let { plan -> return inlineInvocation(plan, arguments) }
         return CodeBlock.builder()
             .apply {
                 target.className?.let { owner -> add("%T.%L(\n", owner, target.functionName) }
@@ -614,17 +612,20 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     internal fun inlineInvocation(
         plan: KotlinTypedProjectionCallSitePlan,
         arguments: List<CodeBlock>,
+        objectReceiver: Boolean = false,
+        functionBody: Boolean = false,
     ): CodeBlock {
-        val parameterTypes = listOf(COM_OBJECT_REFERENCE_CLASS_NAME, Int::class.asClassName()) +
+        val receiver = if (objectReceiver) WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(com.squareup.kotlinpoet.STAR)
+            else COM_OBJECT_REFERENCE_CLASS_NAME
+        val parameterTypes = listOf(receiver, Int::class.asClassName()) +
             plan.parameters.map(KotlinTypedProjectionCallSiteParameter::type)
         require(arguments.size == parameterTypes.size) {
             "WinMD call-site plan ${plan.functionName} expected ${parameterTypes.size} typed arguments, " +
                 "but generation supplied ${arguments.size}."
         }
         return CodeBlock.builder()
-            .add("kotlin.run {\n")
-            .indent()
             .apply {
+                if (!functionBody) add("kotlin.run {\n").indent()
                 parameterTypes.zip(arguments).forEachIndexed { index, (type, argument) ->
                     if (index >= 2) {
                         plan.metadata.parameters[index - 2].annotationSpecOrNull()?.let { annotation ->
@@ -649,10 +650,11 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             }
             .add(")\n")
             .apply {
-                if (plan.returnType != Unit::class.asClassName()) add("%L\n", INLINE_CALL_SITE_RESULT_NAME)
+                if (plan.returnType != Unit::class.asClassName()) {
+                    add(if (functionBody) "return %L\n" else "%L\n", INLINE_CALL_SITE_RESULT_NAME)
+                }
+                if (!functionBody) unindent().add("}")
             }
-            .unindent()
-            .add("}")
             .build()
     }
 
@@ -745,7 +747,7 @@ internal data class KotlinProjectionCallSiteCodecParameter(
 private data class KotlinProjectionCallSiteCodec(
     val name: String,
     val sourceSignature: String,
-    val role: KotlinProjectionAbiCodecRole?,
+    val role: WinRTProjectionCallSiteAbiCodecRole?,
     val abiTypeName: String,
     val parameters: List<KotlinProjectionCallSiteCodecParameter>,
     val returnType: TypeName,
@@ -770,9 +772,8 @@ private data class KotlinProjectionModuleMetadata(
     val type: TypeName,
     val initializer: CodeBlock,
     val deferredInitialization: Boolean,
+    val layer: Int? = null,
 ) {
-    val holderName: String
-        get() = "Metadata_${name.removePrefix("metadata_")}"
 
     fun hasSameImplementation(other: KotlinProjectionModuleMetadata): Boolean =
         identity == other.identity &&
@@ -783,7 +784,7 @@ private data class KotlinProjectionModuleMetadata(
 }
 
 private data class KotlinProjectionCallSiteCodecIdentity(
-    val role: KotlinProjectionAbiCodecRole?,
+    val role: WinRTProjectionCallSiteAbiCodecRole?,
     val abiTypeName: String,
     val parameterTypes: List<TypeName>,
     val returnType: TypeName,
@@ -803,74 +804,23 @@ private data class KotlinProjectionCallSiteCodecIdentity(
     }
 }
 
-private fun callSitePreparationKey(
-    callPlan: KotlinProjectionAbiCallPlan,
-    hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
-    callerOwnedResultType: TypeName?,
-): String = buildString {
-    append("return=").append(callPlan.returnBinding)
-    append("|parameters=")
-    callPlan.parameterSlots.forEach { slot ->
-        append(slot.binding.typeBinding)
-        append(':').append(slot.binding.category)
-        append(';')
-    }
-    append("|suppressHResult=").append(callPlan.suppressHResultCheck)
-    append("|hResult=").append(hResultPolicy?.name ?: "default")
-    append("|callerOwned=").append(callerOwnedResultType ?: "")
-}
-
-internal enum class KotlinProjectionAbiCodecRole {
-    TO_ABI,
-    FROM_ABI,
-    FROM_BORROWED_ABI,
-    CREATE_MARSHALER,
-    COPY_TO_ABI,
-    COPY_FROM_ABI,
-    DISPOSE_ABI,
-    FROM_REFERENCE_VALUE,
-    INVOKE_OWNED_GETTER,
-    INVOKE_BORROWED_SETTER,
-}
-
-internal enum class KotlinProjectionAbiTypeKind {
-    ENUM,
-    STRUCT,
-    COM_REFERENCE,
-    ARRAY,
-}
-
-internal enum class KotlinProjectionAbiCarrier {
-    ADDRESS,
-    INT8,
-    INT16,
-    INT32,
-    INT64,
-    FLOAT32,
-    FLOAT64,
-}
-
-internal enum class KotlinProjectionAbiValueTransform {
-    IDENTITY,
-    BOOLEAN,
-    UNSIGNED,
-    CHAR16,
-}
-
-internal enum class KotlinProjectionAbiReferenceKind {
-    NONE,
-    UNKNOWN,
-    INSPECTABLE,
-}
+// Exclude caller expressions and parameter names. Each use binds its own arguments.
+private data class PreparedCallSiteKey(
+    val result: KotlinProjectionAbiTypeBinding,
+    val parameters: List<Pair<KotlinProjectionAbiTypeBinding, WinRTMetadataParameterCategory>>,
+    val suppressHResult: Boolean,
+    val hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
+    val callerOwnedResultType: TypeName?,
+)
 
 internal data class KotlinProjectionAbiTypeMetadata(
     val abiTypeName: String,
-    val kind: KotlinProjectionAbiTypeKind,
-    val carrier: KotlinProjectionAbiCarrier = KotlinProjectionAbiCarrier.ADDRESS,
-    val transform: KotlinProjectionAbiValueTransform = KotlinProjectionAbiValueTransform.IDENTITY,
+    val kind: WinRTProjectionCallSiteAbiTypeKind,
+    val carrier: WinRTProjectionCallSiteAbiCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
+    val transform: WinRTProjectionCallSiteValueTransform = WinRTProjectionCallSiteValueTransform.IDENTITY,
     val size: Int = 0,
     val alignment: Int = 0,
-    val reference: KotlinProjectionAbiReferenceKind = KotlinProjectionAbiReferenceKind.NONE,
+    val reference: WinRTProjectionCallSiteAbiReferenceKind = WinRTProjectionCallSiteAbiReferenceKind.NONE,
 )
 
 internal fun KotlinProjectionAbiTypeMetadata.annotationSpec(): AnnotationSpec =
@@ -881,14 +831,14 @@ internal fun KotlinProjectionAbiTypeMetadata.annotationSpec(): AnnotationSpec =
         .apply {
             if (size > 0) addMember("size = %L", size)
             if (alignment > 0) addMember("alignment = %L", alignment)
-            if (transform != KotlinProjectionAbiValueTransform.IDENTITY) {
+            if (transform != WinRTProjectionCallSiteValueTransform.IDENTITY) {
                 addMember(
                     "transform = %T.%L",
                     WINRT_PROJECTION_ABI_VALUE_TRANSFORM_CLASS_NAME,
                     transform.name,
                 )
             }
-            if (reference != KotlinProjectionAbiReferenceKind.NONE) {
+            if (reference != WinRTProjectionCallSiteAbiReferenceKind.NONE) {
                 addMember(
                     "reference = %T.%L",
                     WINRT_PROJECTION_ABI_REFERENCE_KIND_CLASS_NAME,

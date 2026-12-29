@@ -60,11 +60,8 @@ internal fun retainRecentWinRTCacheEntries(store: Path, current: Path, retainedE
 /** Eviction is a cache miss, not a missing task input or a partial source copy. */
 internal fun materializeCachedPreparedSources(sourceRoot: Path, generatedRoot: Path): Boolean =
     withPreparedSourceStoreLock(sourceRoot.parent.parent) {
-        if (!isPreparedStaticSourceValid(sourceRoot)) {
-            false
-        } else {
-            materializePreparedStaticSources(sourceRoot, generatedRoot)
-            Files.setLastModifiedTime(sourceRoot.parent, FileTime.fromMillis(System.currentTimeMillis()))
-            true
-        }
+        val inventory = validatedPreparedInventory(sourceRoot) ?: return@withPreparedSourceStoreLock false
+        materializePreparedStaticSources(sourceRoot, generatedRoot, inventory)
+        Files.setLastModifiedTime(sourceRoot.parent, FileTime.fromMillis(System.currentTimeMillis()))
+        true
     }

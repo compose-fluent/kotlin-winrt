@@ -58,6 +58,109 @@ Ownership follows `.cswinrt/src/WinRT.Runtime/ComWrappersSupport.cs` (`GetInterf
 
 `XamlConnectorIdentityTest` verifies same outer IUnknown, same managed receiver, per-instance dispatch, borrowed target ownership and null connector output using a synthetic connector-shaped interface (its GUID is not the WinUI IID). `EventRuntimeInfrastructureCommonTest` verifies existing token/handler ownership. Native execution and real WinUI loading remain separate integration gates.
 
+## Exclusive content ownership
+
+`WinUIXamlContentHost` manages a slot whose previous contents are permanently discarded.
+Create it on the UI thread and close it on that thread when the window closes. For a WinUI
+Frame the host can be set up with the projected types from the application.
+
+```kotlin
+val pages = WinUIXamlContentHost<UIElement>(
+    readContent = { frame.content },
+    install = { frame.content = it },
+    enqueue = { action -> queue.tryEnqueue { action() } },
+    rendering = CompositionTarget.rendering,
+    observeUnload = { element, signal ->
+        val root = element.asWinRT<FrameworkElement>()
+        if (!root.isLoaded) null else {
+            val event = root.unloaded
+            val token = event.addUnscoped { _, _ -> signal() }
+            AutoCloseable { event.remove(token) }
+        }
+    },
+)
+window.closed.add { _, _ -> pages.close() }
+pages.replace { DetailPage() }
+```
+
+The factory runs synchronously inside a fresh `WinRTLifetime`. It covers nested constructors
+and XAML load, including children created before their parent loads. Failed construction
+releases what was already registered. If the setter throws, the host uses the mounted
+instance to determine which lifetime to keep. Check `pages.content` when updating history.
+Before replacing a loaded root, the host observes its Unloaded event. Only a committed
+replacement can retire that root. XAML can deliver descendant Unloaded events in later
+dispatcher callbacks. A one-shot rendering listener batches detached generations before
+posting releases on the UI queue. Each root must have detached before that frame.
+A failed attempt disarms its observer. A root that never loaded can skip observation.
+If the application omits these hooks, its dispatcher must provide the same ordering.
+Closing cancels any pending listener and drains even roots whose event hasn't arrived.
+
+Generated components register typed event and binding state. Reconnecting a template slot
+uses both the connection ID and the publisher instance. Template references held by the
+parent are weak. Temporary Unloaded, StopTracking and template recycling preserve the
+ability to reattach. A cache that reuses instances should keep a separate `WinRTLifetime`
+per entry, call `capture` for construction and close the lifetime on eviction.
+
+If a publisher throws during a temporary disconnect, the connection keeps the original
+error as the cause of a rejected reconnect. Permanent close releases that error and
+drains the remaining slots. A removal that closes the component and then throws still
+reports its error to the caller. It cannot reopen the component.
+
+In a capture, `element.click.add(handler)` and `+=` on projected XAML instance events
+automatically register a removal. Explicit `addClick` tokens, static events and non-XAML
+events remain caller-owned. For shared resources use `WinRTLifetime.withoutCapture`.
+Removing a captured subscription explicitly by its token or matching handler
+also releases the lifetime's removal action. The lifetime still owns any other
+subscriptions, including further registrations of the same handler.
+For other resources use `own` or `onClose` for an explicit transfer. Jobs and application
+callbacks do not inherit the thread-local owner. Enter the lifetime again explicitly for
+late work. Cleanup runs once in reverse order and reports subsequent failures as suppressed
+exceptions. Ordinary COM references, borrowed inputs and other subscribers retain their
+usual ownership.
+
+Generated bindings keep a weak handle to the original owner. Binding updates and deferred
+assignments re-enter it on the UI thread while it is open. Each managed template realization
+has a separate lifetime for components created during these callbacks. Recycling an item
+invalidates its old write-back callbacks before disconnecting subscriptions. The realized
+controls can accept another item. Closing the realization ends its lifetime.
+Refreshing a phase revokes the copied listeners for that phase before the first
+native unsubscribe can reenter managed code. Other phases keep their listeners.
+A full update, stop or close revokes every phase. A callback rechecks its
+generation after resolving the weak receiver.
+
+## Cross-heap ownership and release
+
+The generated `DependencyObject` projection joins eligible owned results to the XAML
+reference tracker during capture. A late typed connection can enroll an existing
+wrapper before publishing the connection. Enrollment never gives a mount permission
+to close that wrapper. A caller holding a separate COM reference can continue using it
+after retirement. An independent raw reference outside the protocol can keep a native
+subtree reachable until its owner releases it.
+
+For a composed object, the instance reference and a separately retained tracker reference
+each require a tracker-source notification. A borrowed pointer carries no release obligation
+of its own. Aggregated interfaces share the nondelegating inner lifetime. A managed alias
+keeps the discovered targets of its COM identity reachable while the alias is live.
+Neither its cleaner nor the registry holds that graph strongly. Closing one alias unlinks
+only that source.
+
+The runtime services XAML tracking requests on both targets. After an asynchronous content
+retirement it can also request one walk when both the number of registrations and the
+net increase in outstanding identities and targets pass their thresholds. An early,
+successful host walk can extend the next registration budget by at most half. Unused
+allowances never accumulate. These thresholds are internal scheduling decisions.
+Synchronous dispatch, a rejected enqueue and host shutdown skip this extra work. During a
+walk the runtime publishes managed edges before removing global pins and restores the pins
+before XAML unlocks the graph. The JVM requests a collection. Kotlin/Native waits for its
+collection and cleaners. COM returns delayed by the walk resume after the graph unlocks.
+The application does not need to traverse controls or force a collection.
+
+A final call lease can delay a close without changing who requested it. A successful
+explicit disconnect leaves the last return available to the XAML host. A cleaner can
+complete its own registration even if the host never flushes. A synchronous flush and
+the normal return path claim the same registration at most once. These boundaries do
+not guarantee any particular collection time or rendering interval.
+
 ## Authored XAML types
 
 `WinUIXamlTypeDefinition` and `WinUIXamlMemberDefinition` correspond to the
@@ -103,6 +206,10 @@ Template connector construction prepares the data root without updating child
 targets. DataTemplate updates run through the SDK's processing/context callbacks;
 ControlTemplate initialization waits for the template's completion connection,
 as in `CSharpPagePass2.GetBindingConnector` and `Connect`.
+The temporary DataContext listener holds the connector weakly. Phase zero of
+`ProcessBindings` disconnects it before applying the item. If the SDK reenters
+processing or closes the realization during the add operation, removal waits
+for the returned token. A copied handler cannot reinitialize the previous item.
 ControlTemplate scopes use the SDK's `Microsoft.UI.Xaml.Controls.ControlTemplate`
 identity. Their data source is the templated parent, while deferred element
 lookups use the realized template visual root's namescope.

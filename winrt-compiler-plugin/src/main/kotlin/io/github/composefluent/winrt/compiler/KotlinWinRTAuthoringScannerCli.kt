@@ -34,12 +34,15 @@ import io.github.composefluent.winrt.metadata.WinUIXamlApplicationTypeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTCollectionInterfaceKind
 import io.github.composefluent.winrt.compiler.xaml.writeXamlBindingSupportSource
 import io.github.composefluent.winrt.compiler.xaml.loadXamlReferenceTypeAssemblyNames
+import io.github.composefluent.winrt.compiler.xaml.isXamlValueType
+import io.github.composefluent.winrt.compiler.xaml.xamlValueTypeNames
 import io.github.composefluent.winrt.compiler.xaml.xamlKotlinTypeArguments
 import io.github.composefluent.winrt.compiler.xaml.xamlPropertyRegistrationSource
 import io.github.composefluent.winrt.compiler.xaml.xamlAttachedRegistrationSources
 import io.github.composefluent.winrt.compiler.xaml.xamlCollectionRegistrationSources
 import io.github.composefluent.winrt.compiler.xaml.xamlCreateFromStringMethodSource
 import io.github.composefluent.winrt.compiler.xaml.XamlStaticAccessor
+import io.github.composefluent.winrt.compiler.xaml.writeXamlProguardRules
 import io.github.composefluent.winrt.compiler.xaml.writeXamlProjectedTypeRegistrationSource
 import io.github.composefluent.winrt.compiler.xaml.writeXamlVisualInspectorSource
 import io.github.composefluent.winrt.compiler.xaml.xamlDevelopmentConfigurationSource
@@ -76,18 +79,22 @@ object KotlinWinRTAuthoringScannerCli {
     fun main(args: Array<String>) {
         val options = CliOptions.parse(args)
         val index = readAuthoringMetadataIndex(options.metadataIndex)
+        val sources = scan(options, index)
         if (options.xamlHeader) {
-            writeXamlHeader(options, index)
+            writeXamlHeader(options, index, sources)
             return
         }
-        val sourceTypeNames = mutableSetOf<String>()
-        val scanned = scan(options.sourceRoots, index, options.sourceRootOwners, sourceTypeNames)
-        val pages = options.xamlDeclarations.flatMap {
-            val declarations = WinUIXamlDeclarations.parse(it.readText())
-            require(declarations.framework == options.xamlFramework) { "XAML scanner framework does not match declarations: $it" }
+        // Targets often share the entire declaration document. Validate every distinct input,
+        // even if another compilation has already supplied the same page class.
+        val parsed = mutableListOf<Path>()
+        val pages = options.xamlDeclarations.flatMap { path ->
+            if (parsed.any { Files.mismatch(it, path) == -1L }) return@flatMap emptyList()
+            parsed.add(path)
+            val declarations = WinUIXamlDeclarations.parse(path.readText())
+            require(declarations.framework == options.xamlFramework) { "XAML scanner framework does not match declarations: $path" }
             declarations.pages
-        }.distinctBy { it.className }
-        val byName = scanned.associateBy { it.sourceTypeName }
+        }
+        val byName = sources.candidates.associateBy { it.sourceTypeName }
         val connectors = options.xamlFramework.xamlComponentInterfaceNames
         if (pages.isNotEmpty()) {
             connectors.forEach { connector -> require(index[connector]?.kind == "Interface") { "XAML authoring requires $connector in the metadata index." } }
@@ -98,12 +105,12 @@ object KotlinWinRTAuthoringScannerCli {
             }
             // Application bases are checked against Kotlin's direct superclass by
             // semantic compilation; the authored ABI candidate owns the SDK base.
-            require(page.baseTypeName in sourceTypeNames || candidate.winRTBaseClassName == page.baseTypeName) {
+            require(page.baseTypeName in sources.typeNames || candidate.winRTBaseClassName == page.baseTypeName) {
                 "XAML class ${page.className} requires base ${page.baseTypeName}, found ${candidate.winRTBaseClassName}."
             }
         }
         val pageNames = pages.map { it.className }.toSet()
-        val candidates = scanned.map { candidate ->
+        val candidates = sources.candidates.map { candidate ->
             if (candidate.sourceTypeName in pageNames) candidate.copy(
                 winRTInterfaceNames = (candidate.winRTInterfaceNames + connectors).distinct().sorted(),
             ) else candidate
@@ -112,22 +119,10 @@ object KotlinWinRTAuthoringScannerCli {
     }
 
     /** Source declarations precede XamlCompiler pass 1; Kotlin IR checks them in the semantic pass. */
-    private fun writeXamlHeader(options: CliOptions, index: Map<String, IndexedWinRTType>) {
-        val sources = options.sourceRoots.flatMap(::kotlinSourceFiles).distinct().sorted()
-        val candidates = scan(options.sourceRoots, index, options.sourceRootOwners).associateBy { it.sourceTypeName }
-        val declarations = sources.flatMap { path ->
-            val source = parseSource(path)
-            source.classes().filter { !source.isNestedClass(it) && source.isEffectivelyAuthorableClass(it) &&
-                (source.isRuntimeClassDeclaration(it) || source.isObjectDeclaration(it)) && !source.hasTypeParameters(it) }.mapNotNull { klass ->
-                // An object expression in a top-level property or function is an unnamed
-                // node outside every class. It declares no type that markup could name.
-                val simpleName = source.className(klass) ?: return@mapNotNull null
-                val name = listOf(source.packageName(), simpleName).filter(String::isNotBlank).joinToString(".")
-                XamlHeaderClass(source, klass, name, candidates[name], sourceSetName = sourceSetForPath(path, options.sourceRootOwners))
-            }
-        }.associateBy { it.name }
+    private fun writeXamlHeader(options: CliOptions, index: Map<String, IndexedWinRTType>, sources: SourceScan) {
+        val declarations = sources.xamlClasses
         val classes = declarations.mapValues { (_, type) ->
-            val imports = parseImports(type.source)
+            val imports = type.source.imports
             if (type.source.enumEntries(type.klass) != null) return@mapValues type.copy(schemaBaseName = "System.Enum")
             val base = type.source.superTypeNames(type.klass).firstNotNullOfOrNull { name ->
                 val local = resolveApplicationTypeName(name, type.packageName, imports, declarations.keys)
@@ -136,19 +131,23 @@ object KotlinWinRTAuthoringScannerCli {
             }
             type.copy(schemaBaseName = base)
         }
-        val pageSources = sources.filter { Files.isRegularFile(it.resolveSibling("${it.name.removeSuffix(".kt")}.xaml")) }
-            .associate { path ->
-                val simpleName = path.name.removeSuffix(".kt")
-                val source = parseSource(path)
-                val name = listOf(source.packageName(), simpleName).filter(String::isNotBlank).joinToString(".")
-                val type = requireNotNull(classes[name]) { "XAML $path requires one top-level Kotlin class $name" }
-                require(type.candidate?.winRTBaseClassName != null) {
-                    "XAML $name requires a WinRT base"
-                }
-                name to path.resolveSibling("${simpleName}.xaml").toAbsolutePath().normalize()
+        val pageSources = sources.adjacentPages.entries.associate { (path, name) ->
+            val simpleName = path.name.removeSuffix(".kt")
+            val type = requireNotNull(classes[name]) { "XAML $path requires one top-level Kotlin class $name" }
+            require(type.candidate?.winRTBaseClassName != null) {
+                "XAML $name requires a WinRT base"
             }
+            name to path.resolveSibling("${simpleName}.xaml").toAbsolutePath().normalize()
+        }
         val pageNames = pageSources.keys
-        val selected = (pageNames + referencedXamlTypes(options.sourceRoots, classes.keys, options.xamlFramework)).toMutableSet()
+        val selected = pageNames.toMutableSet()
+        val referenced = linkedSetOf<String>()
+        val projected = linkedSetOf<String>()
+        forEachXamlTypeReference(options.sourceRoots, options.xamlFramework) { candidates ->
+            referenced.addAll(candidates)
+            candidates.firstOrNull(classes::containsKey)?.let(selected::add)
+            if (options.xamlHeaderSources != null) candidates.firstOrNull(index::containsKey)?.let(projected::add)
+        }
         // Dependency application schemas retain Kotlin names; they are not projected
         // SDK types and must never enter component authoring/projection generation.
         val dependencyTypes = options.references.filter { it.name.endsWith(".KotlinXaml.winmd") }
@@ -159,7 +158,7 @@ object KotlinWinRTAuthoringScannerCli {
         val superInterfaces = mutableMapOf<String, List<Pair<WinRTTypeRef, String>>>()
         fun interfaces(name: String) = superInterfaces.getOrPut(name) {
             val type = classes.getValue(name)
-            val imports = parseImports(type.source)
+            val imports = type.source.imports
             val resolve = type.source.xamlTypeResolver(applicationNames, index, enumNames)
             type.source.superTypes(type.klass).mapNotNull { raw ->
                 val base = raw.substringBefore('<').trim()
@@ -226,8 +225,7 @@ object KotlinWinRTAuthoringScannerCli {
         WinRTPortableExecutableMetadataWriter.writeXamlSchemaWinmd(
             options.xamlAssemblyName?.let { "$it.KotlinXaml" } ?: "KotlinXaml", descriptors, members, options.output,
             loadXamlReferenceTypeAssemblyNames(options.references),
-            index.values.filter { it.kind == WinRTTypeKind.Enum.name || it.kind == WinRTTypeKind.Struct.name }
-                .mapTo(mutableSetOf()) { it.qualifiedName },
+            index.xamlValueTypeNames(),
             framework = options.xamlFramework,
         )
         options.xamlApplicationItems?.let { output ->
@@ -239,8 +237,17 @@ object KotlinWinRTAuthoringScannerCli {
                 classes.getValue(name).candidate?.winRTBaseClassName == options.xamlFramework.xamlTypeName("Application")
             }.values.map(Path::toString).sorted().joinToString("\n"))
         }
-        options.xamlHeaderSources?.let { writeXamlRegistrationSources(it, applicationClasses, schemas, superInterfaces, options.xamlAssemblyName,
-            options.references, referencedXamlTypes(options.sourceRoots, index.keys, options.xamlFramework), options.xamlPreviewHost, options.xamlPreviewRegistrars, options.xamlFramework) }
+        options.xamlHeaderSources?.let { root ->
+            val authored = selected + sources.candidates.map { it.sourceTypeName } +
+                dependencyTypes.map { it.qualifiedName }.filter { it in referenced }
+            val factories = members.values.mapNotNull { it.createFromStringMethod?.substringBeforeLast('.', "") }
+                .filter(String::isNotBlank)
+            val projectedTypes = projected + applicationClasses.mapNotNull { it.schemaBaseName }.filter(index::containsKey) +
+                factories.filter(index::containsKey)
+            writeXamlProguardRules(root, projectedTypes, authored + factories.filterNot(index::containsKey))
+            writeXamlRegistrationSources(root, applicationClasses, schemas, superInterfaces, options.xamlAssemblyName,
+                options.references, projected, options.xamlPreviewHost, options.xamlPreviewRegistrars, options.xamlFramework)
+        }
     }
 
     private data class XamlHeaderClass(val source: KotlinLightSource, val klass: LighterASTNode,
@@ -252,15 +259,13 @@ object KotlinWinRTAuthoringScannerCli {
     }
 
     /** Namespace discovery only; XamlCompiler remains responsible for parsing XAML and binding paths. */
-    private fun referencedXamlTypes(roots: List<Path>, names: Set<String>, framework: XamlFramework): Set<String> = buildSet {
+    private fun forEachXamlTypeReference(roots: List<Path>, framework: XamlFramework, visit: (List<String>) -> Unit) {
         roots.flatMap { root ->
             if (Files.isDirectory(root)) Files.walk(root).use { stream ->
                 stream.filter { Files.isRegularFile(it) && it.extension.equals("xaml", true) }.toList()
             } else emptyList()
         }.distinct().sorted().forEach { path ->
-            WinUIXamlNamespaces.typeReferences(path, framework).forEach { candidates ->
-                candidates.firstOrNull { it in names }?.let(::add)
-            }
+            WinUIXamlNamespaces.typeReferences(path, framework).forEach(visit)
         }
     }
 
@@ -311,7 +316,7 @@ object KotlinWinRTAuthoringScannerCli {
             val code = buildString {
                 appendLine("@file:OptIn(kotlin.ExperimentalUnsignedTypes::class, io.github.composefluent.winrt.runtime.InternalWinRTApi::class)")
                 if (candidate.packageName.isNotBlank()) appendLine("package ${candidate.packageName}")
-                source.imports().forEach { appendLine("import $it") }
+                source.importLines.forEach { appendLine("import $it") }
                 appendLine()
                 appendLine("internal fun $registerName() {")
                 if (source.enumEntries(klass) != null) {
@@ -406,13 +411,15 @@ object KotlinWinRTAuthoringScannerCli {
         writeXamlBindingSupportSource(supportRoot, assemblyName, framework)
     }
 
-    private fun scan(
-        sourceRoots: Iterable<Path>,
-        winRTTypes: Map<String, IndexedWinRTType>,
-        sourceRootOwners: Map<Path, String> = emptyMap(),
-        sourceTypeNames: MutableSet<String>? = null,
-    ): List<KotlinWinRTAuthoredTypeCandidate> {
-        val sourceFiles = sourceRoots
+    private class SourceScan(
+        val candidates: List<KotlinWinRTAuthoredTypeCandidate>,
+        val typeNames: Set<String>,
+        val xamlClasses: Map<String, XamlHeaderClass>,
+        val adjacentPages: Map<Path, String>,
+    )
+
+    private fun scan(options: CliOptions, winRTTypes: Map<String, IndexedWinRTType>): SourceScan {
+        val sourceFiles = options.sourceRoots
             .onEach { root ->
                 require(Files.exists(root)) {
                     "kotlin-winrt authoring scanner source root $root does not exist."
@@ -421,24 +428,30 @@ object KotlinWinRTAuthoringScannerCli {
             .flatMap(::kotlinSourceFiles)
             .distinct()
             .sorted()
-        val sources = sourceFiles.map { parseSource(it) to sourceSetForPath(it, sourceRootOwners) }
-        val sourceClasses = sources.flatMap { source ->
-            val (declarationSource, owner) = source
-            val packageName = declarationSource.packageName()
-            val imports = parseImports(declarationSource)
+        val adjacentPages = linkedMapOf<Path, String>()
+        val sourceClasses = sourceFiles.flatMap { path ->
+            val declarationSource = parseSource(path)
+            val owner = sourceSetForPath(path, options.sourceRootOwners)
+            val packageName = declarationSource.packageName
+            if (options.xamlHeader) {
+                val simpleName = path.name.removeSuffix(".kt")
+                if (Files.isRegularFile(path.resolveSibling("$simpleName.xaml"))) {
+                    adjacentPages[path] = listOf(packageName, simpleName).filter(String::isNotBlank).joinToString(".")
+                }
+            }
             declarationSource.classes().mapNotNull { klass ->
+                // Anonymous objects have no type name that markup could reference.
                 val className = declarationSource.className(klass) ?: return@mapNotNull null
                 val sourceTypeName = if (packageName.isBlank()) className else "$packageName.$className"
-                SourceClass(declarationSource, klass, packageName, imports, className, sourceTypeName, owner)
+                SourceClass(declarationSource, klass, className, sourceTypeName, owner)
             }
         }
         val sourceClassIndex = sourceClasses.associateBy(SourceClass::sourceTypeName)
-        sourceTypeNames?.addAll(sourceClassIndex.keys)
         val sourceSubtypedNames = sourceClasses
             .flatMap { sourceClass ->
                 sourceClass.source.superTypeNames(sourceClass.klass)
                     .mapNotNull { superType ->
-                        resolveSourceTypeName(superType, sourceClass.packageName, sourceClass.imports, sourceClassIndex)
+                        resolveSourceTypeName(superType, sourceClass.source.packageName, sourceClass.source.imports, sourceClassIndex)
                     }
             }
             .toSet()
@@ -453,7 +466,20 @@ object KotlinWinRTAuthoringScannerCli {
             "kotlin-winrt authoring scanner found duplicate authored type candidates: " +
                 duplicateTypeNames.joinToString()
         }
-        return candidates.sortedBy(KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
+        // Only XAML-visible declarations need their light trees after inheritance resolution.
+        // Copy type names out of the index so an ordinary scan retains no syntax trees.
+        val ordered = candidates.sortedBy(KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
+        if (!options.xamlHeader) return SourceScan(ordered, sourceClassIndex.keys.toSet(), emptyMap(), emptyMap())
+        val byName = ordered.associateBy { it.sourceTypeName }
+        val declarations = sourceClasses.mapNotNull { type ->
+            val source = type.source
+            val klass = type.klass
+            if (source.isNestedClass(klass) || !source.isEffectivelyAuthorableClass(klass) ||
+                !(source.isRuntimeClassDeclaration(klass) || source.isObjectDeclaration(klass)) ||
+                source.hasTypeParameters(klass)) return@mapNotNull null
+            XamlHeaderClass(source, klass, type.sourceTypeName, byName[type.sourceTypeName], sourceSetName = type.sourceSetName)
+        }.associateBy { it.name }
+        return SourceScan(ordered, emptySet(), declarations, adjacentPages)
     }
 
     private fun scanSourceClass(
@@ -464,8 +490,8 @@ object KotlinWinRTAuthoringScannerCli {
     ): KotlinWinRTAuthoredTypeCandidate? {
         val source = sourceClass.source
         val klass = sourceClass.klass
-        val packageName = sourceClass.packageName
-        val imports = sourceClass.imports
+        val packageName = source.packageName
+        val imports = source.imports
         val className = sourceClass.className
         val sourceTypeName = sourceClass.sourceTypeName
         if (!source.isEffectivelyAuthorableClass(klass)) {
@@ -575,12 +601,12 @@ object KotlinWinRTAuthoringScannerCli {
         visitedSourceTypes: MutableSet<String> = mutableSetOf(),
     ): List<IndexedWinRTType> =
         sourceClass.source.superTypeNames(sourceClass.klass).flatMap { superType ->
-            resolveIndexedWinRTType(superType, sourceClass.packageName, sourceClass.imports, winRTTypes)
+            resolveIndexedWinRTType(superType, sourceClass.source.packageName, sourceClass.source.imports, winRTTypes)
                 ?.let { return@flatMap listOf(it) }
             val resolvedSourceTypeName = resolveSourceTypeName(
                 superType,
-                sourceClass.packageName,
-                sourceClass.imports,
+                sourceClass.source.packageName,
+                sourceClass.source.imports,
                 sourceClassIndex,
             ) ?: return@flatMap emptyList()
             if (!visitedSourceTypes.add(resolvedSourceTypeName)) {
@@ -617,8 +643,6 @@ object KotlinWinRTAuthoringScannerCli {
     private data class SourceClass(
         val source: KotlinLightSource,
         val klass: LighterASTNode,
-        val packageName: String,
-        val imports: KotlinImports,
         val className: String,
         val sourceTypeName: String,
         val sourceSetName: String? = null,
@@ -683,10 +707,10 @@ object KotlinWinRTAuthoringScannerCli {
         }
     }
 
-    private fun parseImports(file: KotlinLightSource): KotlinImports {
+    private fun parseImports(imports: List<String>): KotlinImports {
         val explicit = linkedMapOf<String, String>()
         val wildcards = mutableListOf<String>()
-        file.imports().forEach { imported ->
+        imports.forEach { imported ->
             // Backticks escape Kotlin tokens; they are not part of metadata identity.
             val path = imported.substringBefore(" as ").trim().split('.')
                 .joinToString(".") { it.removeSurrounding("`") }
@@ -812,30 +836,35 @@ object KotlinWinRTAuthoringScannerCli {
         val text: String,
         val tree: FlyweightCapableTreeStructure<LighterASTNode>,
     ) {
-        fun packageName(): String =
-            tree.root.descendantsOfType(KtNodeTypes.PACKAGE_DIRECTIVE)
-                .firstOrNull()
+        val packageName: String =
+            tree.root.descendants().firstOrNull { it.tokenType == KtNodeTypes.PACKAGE_DIRECTIVE }
                 ?.let(::nodeText)
                 ?.substringAfter("package", missingDelimiterValue = "")
                 ?.trim()
                 .orEmpty()
 
-        fun imports(): List<String> =
+        val importLines: List<String> =
             Regex("""(?m)^\s*import\s+([^\r\n]+)""")
                 .findAll(text)
                 .map { match -> match.groupValues[1].trim() }
                 .toList()
+        val imports = parseImports(importLines)
 
-        fun classes(): List<LighterASTNode> =
-            tree.root.descendantsOfType(KtNodeTypes.CLASS) + tree.root.descendantsOfType(KtNodeTypes.OBJECT_DECLARATION)
+        fun classes(): List<LighterASTNode> = buildList {
+            // Keep the scanner's declaration order even when objects precede classes.
+            val objects = mutableListOf<LighterASTNode>()
+            for (node in tree.root.descendants()) when (node.tokenType) {
+                KtNodeTypes.CLASS -> add(node)
+                KtNodeTypes.OBJECT_DECLARATION -> objects += node
+            }
+            addAll(objects)
+        }
 
         fun xamlTypeResolver(
             applicationNames: Set<String>,
             indexedTypes: Map<String, IndexedWinRTType>,
             applicationEnumNames: Set<String> = emptySet(),
         ): (String) -> WinRTTypeRef {
-            val packageName = packageName()
-            val imports = parseImports(this)
             fun resolve(raw: String): WinRTTypeRef {
                 val nullable = raw.trim().endsWith('?')
                 val parsed = WinRTTypeRef.fromDisplayName(raw.trim().removeSuffix("?"))
@@ -867,7 +896,7 @@ object KotlinWinRTAuthoringScannerCli {
                 }
                 val result = WinRTTypeRef.named(metadataName, arguments)
                 val isValue = primitive?.isWinRTValueType == true ||
-                    indexed?.kind in setOf(WinRTTypeKind.Enum.name, WinRTTypeKind.Struct.name) || local in applicationEnumNames
+                    indexed?.isXamlValueType == true || local in applicationEnumNames
                 return if (nullable && isValue)
                     WinRTTypeRef.named("Windows.Foundation.IReference`1", listOf(result)) else result
             }
@@ -929,7 +958,7 @@ object KotlinWinRTAuthoringScannerCli {
             val contentProperty = xamlStringAnnotation(classNode, "WinUIXamlContentProperty", "name")
             val parser = xamlStringAnnotation(classNode, "WinUIXamlCreateFromString", "methodName")?.let { value ->
                 if ('.' !in value) value else {
-                    val owner = resolveApplicationTypeName(value.substringBeforeLast('.'), packageName(), parseImports(this), applicationNames)
+                    val owner = resolveApplicationTypeName(value.substringBeforeLast('.'), packageName, imports, applicationNames)
                     (owner ?: value.substringBeforeLast('.')) + "." + value.substringAfterLast('.')
                 }
             }
@@ -986,10 +1015,9 @@ object KotlinWinRTAuthoringScannerCli {
         private fun xamlStringAnnotation(classNode: LighterASTNode, name: String, argumentName: String): String? {
             val modifier = classNode.children().firstOrNull { it.tokenType == KtNodeTypes.MODIFIER_LIST }?.let(::nodeText).orEmpty()
             val qualified = "io.github.composefluent.winrt.runtime.$name"
-            val imports = parseImports(this)
             val names = linkedSetOf(qualified)
             imports.explicit.filterValues { it == qualified }.keys.forEach(names::add)
-            if (qualified.substringBeforeLast('.') in imports.wildcards || packageName() == qualified.substringBeforeLast('.')) names += name
+            if (qualified.substringBeforeLast('.') in imports.wildcards || packageName == qualified.substringBeforeLast('.')) names += name
             val annotation = names.firstNotNullOfOrNull { annotationTextForName(modifier, it) } ?: return null
             return annotationStringArgument(annotation, argumentName).ifEmpty {
                 annotationPositionalArguments(annotation).firstOrNull().stringLiteralArgument()
@@ -1191,11 +1219,16 @@ object KotlinWinRTAuthoringScannerCli {
                 }
                 ?.tokenType
 
-        private fun LighterASTNode.descendants(): Sequence<LighterASTNode> =
-            sequence {
-                yield(this@descendants)
-                children().forEach { child -> yieldAll(child.descendants()) }
+        private fun LighterASTNode.descendants(): Sequence<LighterASTNode> = sequence {
+            val pending = ArrayDeque<LighterASTNode>()
+            pending.addLast(this@descendants)
+            while (pending.isNotEmpty()) {
+                val node = pending.removeLast()
+                yield(node)
+                val children = node.children()
+                for (index in children.indices.reversed()) pending.addLast(children[index])
             }
+        }
 
         private fun LighterASTNode.descendantsOfType(type: IElementType): List<LighterASTNode> =
             descendants().filter { node -> node.tokenType == type }.toList()

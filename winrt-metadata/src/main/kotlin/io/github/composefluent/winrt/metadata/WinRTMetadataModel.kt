@@ -898,6 +898,21 @@ data class WinRTMetadataModel(
     @kotlinx.serialization.Transient
     private var normalizedSnapshot: Boolean = false
 
+    @kotlinx.serialization.Transient
+    private val normalizedTypeIndex = lazy { indexTypes() }
+
+    /**
+     * Read-only lookup in namespace and declaration order. The last definition of a qualified
+     * name wins. An immutable normalized snapshot shares one index across readers. Raw models
+     * and data-class copies reflect the current input lists on every access.
+     */
+    val typesByQualifiedName: Map<String, WinRTTypeDefinition>
+        get() = if (normalizedSnapshot) normalizedTypeIndex.value else indexTypes()
+
+    private fun indexTypes(): Map<String, WinRTTypeDefinition> = buildMap(namespaces.sumOf { it.types.size }) {
+        for (namespace in namespaces) for (type in namespace.types) put(type.qualifiedName, type)
+    }
+
     fun normalized(): WinRTMetadataModel =
         if (normalizedSnapshot) this else copy(
             namespaces = namespaces
@@ -916,12 +931,33 @@ data class WinRTMetadataModel(
                     )
                 }
                 .sortedBy(WinRTNamespace::name),
-            windowsSdkSelections = windowsSdkSelections
-                .map(WinRTWindowsSdkSelection::normalized)
-                .distinct()
-                .sortedWith { left, right -> compareWindowsSdkVersions(left.version, right.version) },
-        ).withResolvedAbiLayouts().also { it.normalizedSnapshot = true }
+            windowsSdkSelections = windowsSdkSelections.normalizedSelections(),
+        ).resolveNormalizedLayouts()
+
+    internal fun selectProjectionTypes(includedNames: Set<String>): WinRTMetadataModel {
+        val subset = WinRTMetadataModel(namespaces.mapNotNull { namespace ->
+            val selected = namespace.types.filter { it.qualifiedName in includedNames }
+            if (selected.isEmpty()) null else WinRTNamespace(namespace.name, selected)
+        })
+        // Removing entire types preserves normalized signatures and order, but may change
+        // which definition an unqualified field type resolves to. Recompute ABI layouts.
+        return if (normalizedSnapshot) subset.resolveNormalizedLayouts() else subset.normalized()
+    }
+
+    private fun resolveNormalizedLayouts(): WinRTMetadataModel =
+        withResolvedAbiLayouts().also { it.normalizedSnapshot = true }
+
+    /** SDK contract selection changes projection policy, while layouts depend only on the merged namespaces. */
+    fun withWindowsSdkSelections(selections: List<WinRTWindowsSdkSelection>): WinRTMetadataModel {
+        if (!normalizedSnapshot) return copy(windowsSdkSelections = selections).normalized()
+        if (selections == windowsSdkSelections) return this
+        return copy(windowsSdkSelections = selections.normalizedSelections()).also { it.normalizedSnapshot = true }
+    }
 }
+
+private fun List<WinRTWindowsSdkSelection>.normalizedSelections() =
+    map(WinRTWindowsSdkSelection::normalized).distinct()
+        .sortedWith { left, right -> compareWindowsSdkVersions(left.version, right.version) }
 
 private const val WINDOWS_FOUNDATION_UNIVERSAL_API_CONTRACT = "Windows.Foundation.UniversalApiContract"
 

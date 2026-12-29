@@ -352,8 +352,9 @@ object WinRTComInteropAdapters {
             return emptyList()
         }
         val namespaceSet = projectedNamespaces.toSet()
+        val additionFilter = context.additionFilter
         val candidateAdapters = all.filter { adapter ->
-            adapter.namespace in namespaceSet && context.additionFilter.includes(adapter.activationTypeName)
+            adapter.namespace in namespaceSet && additionFilter.includes(adapter.activationTypeName)
         }
         if (candidateAdapters.isEmpty()) {
             return emptyList()
@@ -363,9 +364,7 @@ object WinRTComInteropAdapters {
                 "The declared Windows SDK does not contain Windows.Foundation.UniversalApiContract in Platform.xml; " +
                     "Windows COM interop helpers cannot be selected.",
             )
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
 
         return candidateAdapters.mapNotNull { adapter ->
             if (universalApiContract < adapter.minimumUniversalApiContract) {

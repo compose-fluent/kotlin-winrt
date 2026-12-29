@@ -27,7 +27,7 @@ class WinRTPrebuiltProjectionConventionPluginTest {
 
     @Test
     fun native_publication_retains_app_sdk_overlays_before_their_sources_are_generated() {
-        verifyNativePublication(withBusinessSources = false, expectedKlibs = 2, generatedOverlayProject = "windows-app-sdk")
+        verifyNativePublication(withBusinessSources = false, expectedKlibs = 2, generatedOverlayProject = "windows-app-sdk-interactive-experiences")
     }
 
     private fun verifyNativePublication(

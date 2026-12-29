@@ -1,14 +1,16 @@
 package io.github.composefluent.winrt.runtime
 
 internal const val managedComAddRefFastPathMinimumCount = 2
-internal const val managedComReleaseFastPathMinimumCount = 3
 internal const val managedComRootTransitionCount = -1L
 @PublishedApi
 internal const val managedComBorrowReadyReferenceFlag = 1L shl 62
+internal const val managedComBorrowReadyBaseline = managedComBorrowReadyReferenceFlag or 1L
+// Copies of a tracker control interface can outlive its unpegged target.
+// Signed minimum checks in both ABI stubs send every such owner to Kotlin.
+internal const val managedComTrackerControlFlag = Long.MIN_VALUE
 internal const val managedComReferenceCountMask = Int.MAX_VALUE.toLong()
 
-// Native batches private slot writes to avoid per-record Kotlin root frames;
-// JVM keeps its existing single-pass initialization.
+// Only Native appends a shared vtable array to reuse its bulk initialization leaf.
 internal expect val useBulkManagedComInterfaceAttachment: Boolean
 
 /** Initializes unpublished, shape-sized dispatch records from immutable native type data. */
@@ -20,6 +22,25 @@ internal expect fun initializeManagedComInterfaceRecords(
     counterPointer: RawAddress,
     tablePointer: RawAddress,
 )
+
+// The host is unpublished. Fill all four slots together, with one set of
+// binding, counter and query table addresses for the entire allocation.
+internal inline fun initializeManagedComInterfaceRecords(
+    storage: OwnedNativeAllocation,
+    count: Int,
+    bindingPointer: RawAddress,
+    counterPointer: RawAddress,
+    tablePointer: RawAddress,
+    vtableAt: (Int) -> RawAddress,
+) {
+    for (index in 0 until count) {
+        val offset = index * managedComInterfaceObjectSizeBytes
+        storage.writePointer(offset, vtableAt(index))
+        storage.writePointer(offset + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer)
+        storage.writePointer(offset + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer)
+        storage.writePointer(offset + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer)
+    }
+}
 
 // ComWrappers keeps the count in its native wrapper. Native can store that
 // cell's address directly in ManagedComHostState; JVM needs its FFM owner/view.

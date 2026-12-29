@@ -3,9 +3,12 @@
 package io.github.composefluent.winrt.benchmarks.abi
 
 import benchmarkcomponent.ClassWithMarshalingRoutines
+import benchmarkcomponent.ProvideInt
 import io.github.composefluent.winrt.benchmarks.main as projectedMain
 import io.github.composefluent.winrt.benchmarks.NativeNonAgileObjectPerf
+import io.github.composefluent.winrt.benchmarks.closedPublisherEventScenarios
 import io.github.composefluent.winrt.benchmarks.createPreparedNonAgileObjectPerf
+import io.github.composefluent.winrt.benchmarks.newIntEventScenario
 import io.github.composefluent.winrt.benchmarks.nonAgileObjectScenarios
 import io.github.composefluent.winrt.benchmarks.referenceValueScenario
 import io.github.composefluent.winrt.benchmarks.runBenchmarkSuite
@@ -25,6 +28,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_int32_at_slot
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_scalar_array_result
 import kotlinx.cinterop.CFunction
@@ -43,14 +47,20 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.set
 import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.value
 import windows.foundation.EventHandler
 
 fun main(args: Array<String>) {
-    if ("--prepared-transfer-control" in args) {
+    val control = args.firstOrNull { it == "--prepared-transfer-control" || it == "--closed-publisher-control" }
+    if (control != null) {
         RuntimeScope.initializeMultithreaded().use {
             WinRTProjectionSupportIntrinsic.ensureInitialized()
-            runBenchmarkSuite(args.filterNot { it == "--prepared-transfer-control" }.toTypedArray(),
-                nonAgileObjectScenarios(::createPreparedNonAgileObjectPerf), runner = "kotlin-native-prepared")
+            val options = args.filterNot { it == control }.toTypedArray()
+            if (control == "--closed-publisher-control") {
+                runBenchmarkSuite(options, closedPublisherEventScenarios(), runner = "kotlin-native-closed")
+            } else {
+                runBenchmarkSuite(options, nonAgileObjectScenarios(::createPreparedNonAgileObjectPerf), runner = "kotlin-native-prepared")
+            }
         }
         return
     }
@@ -65,6 +75,10 @@ fun main(args: Array<String>) {
                 invoke = AbiFirstCall::read, checksum = Int::toLong, cleanup = AbiFirstCall::close, expectedSingleChecksum = 1L,
             ),
             referenceValueScenario(
+                "QueryInterfacePerf.ConstructAndQueryNonDefaultInterfaceFirstCall", { AbiFirstCall(false) },
+                invoke = AbiFirstCall::readSecondary, checksum = Int::toLong, cleanup = AbiFirstCall::close, expectedSingleChecksum = 1L,
+            ),
+            referenceValueScenario(
                 "QueryInterfacePerf.ConstructAndQueryFastAbiDerivedBaseDefaultInterfaceFirstCall", { AbiFirstCall(true) },
                 invoke = AbiFirstCall::read, checksum = Int::toLong, cleanup = AbiFirstCall::close, expectedSingleChecksum = 1L,
             ),
@@ -76,8 +90,20 @@ fun main(args: Array<String>) {
                 "ProjectionEventPerf.RaiseThreeIntHandlers", { Unit },
                 invoke = { registerAndRaise(true) }, checksum = Int::toLong, expectedSingleChecksum = 273L,
             ),
+            newIntEventScenario("AddIntEventToNewEventSource") { instance, handler ->
+                withRegistration(instance.nativeObject.pointer.value, 32, handler) {}
+            },
+            newIntEventScenario("AddAndRemoveIntEventOnNewEventSource") { instance, handler ->
+                val receiver = instance.nativeObject.pointer.value
+                withRegistration(receiver, 32, handler) { token ->
+                    val table = receiver.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+                    checkHr(table[33].toCPointer<CFunction<(Long, Long) -> Int>>()!!(receiver, token))
+                }
+            },
             control("ReflectionPerf.GetNewIntDelegate", 1) { observe(NEW_DELEGATE) },
             control("ReflectionPerf.GetExistingIntDelegate", 1) { observe(EXISTING_DELEGATE) },
+            delegateInput("PassFreshCapture", 1) { passFreshCapture() },
+            delegateInput("PassHeldNative", 4) { passHeldNative() },
             control("ProjectionDelegatePerf.ObserveFreshResult", 1) { observe(NEW_DELEGATE) },
             control("ProjectionDelegatePerf.InvokeFreshResult", 4) { invokeFresh() },
             control("ProjectionDelegatePerf.RetainFreshResult", 1, retained = true) { retainFresh() },
@@ -111,6 +137,11 @@ private inline fun control(name: String, expected: Long, retained: Boolean = fal
     referenceValueScenario(name, ::AbiCalls, invoke = { it.op() }, checksum = Int::toLong,
         cleanup = { it.close(retained) }, expectedSingleChecksum = expected)
 
+private inline fun delegateInput(name: String, expected: Long, crossinline op: AbiCalls.() -> Int) =
+    referenceValueScenario("ProjectionDelegatePerf.$name", ::AbiCalls, setup = { it.prepareDelegateInput() },
+        invoke = { it.op() }, checksum = Int::toLong, cleanup = { it.close(retained = false) },
+        expectedSingleChecksum = expected)
+
 // IClassWithMarshalingRoutines, pinned BenchmarkComponent.0.h, following IInspectable's six slots.
 private const val EXISTING_NULLABLE = 16
 private const val EXISTING_ARRAY = 18
@@ -143,9 +174,8 @@ private class AbiDictionary {
     }
 
     private fun lookupOwned(dictionary: Long): Long {
-        // IMap::HasKey (8) precedes IMap::Lookup (6). Only E_BOUNDS from Lookup
-        // means the key disappeared between these calls.
-        val result = kotlin_winrt_hstring_map_try_lookup(dictionary.toULong(), 8, 6, characters, 1u)
+        // Lookup first, keeping the owned result for the ABI control's explicit Release.
+        val result = kotlin_winrt_hstring_map_try_lookup(dictionary.toULong(), 8, 6, characters, 1u, 0u, 0uL)
         val value = result.getLongAt(0)
         val hr = result.getIntAt(2)
         if (hr < 0) {
@@ -224,7 +254,8 @@ private class AbiCalls {
     // Only setup uses the generated receiver. Keep its default interface open through cleanup.
     private val owner = ClassWithMarshalingRoutines().nativeObject
     private val receiver = owner.pointer.value.toULong()
-    private var previous = 0L
+    private var heldDelegate = 0L
+    private var next = 0
 
     private fun get(slot: Int): Long = kotlin_winrt_pointer_result(receiver, slot).checkedOwnedPointer()
 
@@ -273,6 +304,45 @@ private class AbiCalls {
         }
     }
 
+    // Match DelegateInputPerf. Both controls own one NewIntDelegate through
+    // the loop. CallForInt borrows its argument only through the call.
+    fun prepareDelegateInput() {
+        try {
+            heldDelegate = get(NEW_DELEGATE)
+            check(heldDelegate != 0L)
+        } catch (failure: Throwable) {
+            owner.close()
+            throw failure
+        }
+    }
+
+    fun passFreshCapture(): Int {
+        next = (next + 1) and 255
+        val value = 1000 + next
+        ProvideInt { value }.createWinRTDelegateHandle().use { handle ->
+            handle.createReference().use { callForInt(it.pointer.value) }
+        }
+        check(readIntProperty() == value)
+        return 1
+    }
+
+    fun passHeldNative(): Int {
+        callForInt(heldDelegate)
+        return readIntProperty()
+    }
+
+    private fun callForInt(pointer: Long) {
+        val address = receiver.toLong()
+        val table = address.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+        checkHr(table[38].toCPointer<CFunction<(Long, Long) -> Int>>()!!(address, pointer))
+    }
+
+    private fun readIntProperty(): Int {
+        val value = kotlin_winrt_packed_result_no_args(receiver, 30)
+        checkHr((value shr 32).toInt())
+        return value.toInt()
+    }
+
     fun observe(slot: Int): Int {
         val pointer = kotlin_winrt_consume_pointer_result(receiver, slot).checkedOwnedPointer()
         return if (pointer == 0L) 0 else 1
@@ -288,9 +358,9 @@ private class AbiCalls {
 
     fun retainFresh(): Int {
         val fresh = get(NEW_DELEGATE)
-        val distinct = fresh != 0L && fresh != previous
-        if (previous != 0L) WinRTPlatformApi.releaseRaw(RawAddress(previous))
-        previous = fresh
+        val distinct = fresh != 0L && fresh != heldDelegate
+        if (heldDelegate != 0L) WinRTPlatformApi.releaseRaw(RawAddress(heldDelegate))
+        heldDelegate = fresh
         return if (distinct) 1 else 0
     }
 
@@ -327,13 +397,13 @@ private class AbiCalls {
     fun close(retained: Boolean) {
         try {
             if (retained) {
-                check(previous != 0L)
-                val value = kotlin_winrt_packed_result_no_args(previous.toULong(), 3)
+                check(heldDelegate != 0L)
+                val value = kotlin_winrt_packed_result_no_args(heldDelegate.toULong(), 3)
                 checkHr((value shr 32).toInt())
                 check(value.toInt() == 4)
             }
         } finally {
-            if (previous != 0L) WinRTPlatformApi.releaseRaw(RawAddress(previous))
+            if (heldDelegate != 0L) WinRTPlatformApi.releaseRaw(RawAddress(heldDelegate))
             owner.close()
         }
     }
@@ -341,18 +411,22 @@ private class AbiCalls {
 
 // IClassWithMarshalingRoutines slots in the pinned BenchmarkComponent.0.h.
 // Keep each delegate alive through dispatch, including failure unwinding.
-private inline fun <T> withRegistration(
+private inline fun <T, R> withRegistration(
     receiver: Long,
     slot: Int,
     handler: EventHandler<T>,
-    block: () -> Int,
-): Int = handler.createWinRTDelegateHandle().use { handle ->
-    handle.createReference().use { reference ->
+    block: (token: Long) -> R,
+): R = handler.createWinRTDelegateHandle().use { handle ->
+    val token = handle.createReference().use { reference ->
         val table = receiver.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
         val add = table[slot].toCPointer<CFunction<(Long, Long, CPointer<LongVar>) -> Int>>()!!
-        memScoped { checkHr(add(receiver, reference.pointer.value, alloc<LongVar>().ptr)) }
+        memScoped {
+            val result = alloc<LongVar>()
+            checkHr(add(receiver, reference.pointer.value, result.ptr))
+            result.value
+        }
     }
-    block()
+    block(token)
 }
 
 private fun registerAndRaise(triple: Boolean): Int =
@@ -380,6 +454,8 @@ private fun registerAndRaise(triple: Boolean): Int =
         }
     }
 
+private val intPropertiesIid = guidOf("B2E7A9D3-F8A4-5E8B-B14B-5762921E1593")
+
 // Keep the factory on the benchmark thread and release each fresh object there.
 private class AbiFirstCall(private val derived: Boolean) : AutoCloseable {
     private val iid = guidOf(
@@ -389,27 +465,44 @@ private class AbiFirstCall(private val derived: Boolean) : AutoCloseable {
         if (derived) "BenchmarkComponent.ClassWithFastAbiDerived" else "BenchmarkComponent.ClassWithMultipleInterfaces",
     )
 
-    fun read(): Int {
+    fun read(): Int = withInstance { instance ->
+        // ClassWithFastAbiDerived.g.h returns get_abi of its base at slot 7.
+        // The borrowed pointer stays inside the derived owner's lifetime.
+        val receiver = if (derived) {
+            val table = instance.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+            table[7].toCPointer<CFunction<(Long) -> Long>>()!!(instance).also { check(it != 0L) }
+        } else instance
+        val result = kotlin_winrt_packed_result_no_args(receiver.toULong(), 6)
+        checkHr((result shr 32).toInt())
+        result.toInt()
+    }
+
+    fun readSecondary(): Int = withInstance { instance ->
+        // IIntProperties::get_IntProperty. Successful reads release the queried interface in the thunk.
+        val secondary = intPropertiesIid
+        val result = kotlin_winrt_queried_int32_getter(
+            instance.toULong(), secondary.abiLowBits.toULong(), secondary.abiHighBits.toULong(), 6,
+        )
+        if (result.getIntAt(2) < 0) result.checkedOwnedPointer()
+        result.getIntAt(0)
+    }
+
+    private inline fun withInstance(block: (Long) -> Int): Int {
         val inspectable = kotlin_winrt_pointer_result(factory.pointer.value.toULong(), 6).checkedOwnedPointer()
         check(inspectable != 0L)
         val instance = try {
-            kotlin_winrt_interface_result_at_slot(
+            val query = kotlin_winrt_interface_result_at_slot(
                 inspectable.toULong(), 0u, iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
-            ).checkedOwnedPointer()
+            )
+            // A failed QueryInterface never transfers its out pointer.
+            checkHr(query.getIntAt(2))
+            query.getLongAt(0)
         } finally {
             WinRTPlatformApi.releaseRaw(RawAddress(inspectable))
         }
         check(instance != 0L)
-        try {
-            // ClassWithFastAbiDerived.g.h returns get_abi of its base at slot 7.
-            // The borrowed pointer stays inside the derived owner's lifetime.
-            val receiver = if (derived) {
-                val table = instance.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
-                table[7].toCPointer<CFunction<(Long) -> Long>>()!!(instance).also { check(it != 0L) }
-            } else instance
-            val result = kotlin_winrt_packed_result_no_args(receiver.toULong(), 6)
-            checkHr((result shr 32).toInt())
-            return result.toInt()
+        return try {
+            block(instance)
         } finally {
             WinRTPlatformApi.releaseRaw(RawAddress(instance))
         }

@@ -32,20 +32,35 @@ private class VectorGetterFixture(override val nativeObject: ComObjectReference)
 }
 
 class TemporaryVectorSizeTest {
+    private val sourceId = Guid("43a55209-46e9-44af-88bd-65706e03f380")
+
+    private fun viewDefinition(onRead: () -> Unit): WinRTInspectableInterfaceDefinition {
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int32_Ptr) { error("wrong slot") }
+        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            onRead()
+            PlatformAbi.writeInt32(args.single() as RawAddress, 12)
+            KnownHResults.S_OK.value
+        }
+        return WinRTInspectableInterfaceDefinition(IntVectorFixtureMetadata.viewId, listOf(unused, size))
+    }
+
+    @Test
+    fun failed_disconnect_after_vector_getter_releases_the_unread_view() {
+        var reads = 0
+        val view = viewDefinition { reads++ }
+        checkOwnedResultOnDisconnect(sourceId, { IUnknownReference(it.asRawComPtr(), sourceId) }, result = view) {
+            requireNotNull(VectorGetterFixture(it).view).size
+        }
+        assertEquals(0, reads)
+    }
+
     @Test
     fun read_only_size_uses_the_same_cached_owner_as_the_generated_reader() {
         var releasedResults = 0
         var releasedSources = 0
         val viewId = IntVectorFixtureMetadata.viewId
-        val sourceId = Guid("43a55209-46e9-44af-88bd-65706e03f380")
         var observe: () -> Unit = {}
-        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { error("wrong slot") }
-        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
-            observe()
-            PlatformAbi.writeInt32(args.single() as RawAddress, 12)
-            KnownHResults.S_OK.value
-        }
-        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(viewId, listOf(unused, size)))).use { view ->
+        WinRTInspectableComObject(listOf(viewDefinition { observe() })).use { view ->
             view.addCleanupAction { releasedResults++ }
             val get = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
                 PlatformAbi.writePointer(args.single() as RawAddress, checkNotNull(view.tryCreateDetachedReference(viewId)))
@@ -81,7 +96,6 @@ class TemporaryVectorSizeTest {
         var releasedResults = 0
         var releasedSources = 0
         val iid = Guid(intVectorIid)
-        val sourceIid = Guid("43a55209-46e9-44af-88bd-65706e03f380")
         var count = 8
         var hasVector = true
         var getHr = KnownHResults.S_OK.value
@@ -104,14 +118,17 @@ class TemporaryVectorSizeTest {
                 PlatformAbi.writePointer(arguments.single() as RawAddress, value)
                 getHr
             }
-            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(sourceIid, listOf(get)))).use { source ->
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(sourceId, listOf(get)))).use { source ->
                 source.addCleanupAction { releasedSources++ }
-                source.createReference(sourceIid).use { owner ->
+                source.createReference(sourceId).use { owner ->
                     val fixture = VectorGetterFixture(owner)
                     val initial = vector.currentReferenceCount()
                     assertEquals(8, requireNotNull(fixture.items).size)
                     assertEquals(8, checkNotNull(fixture.items).size)
                     assertEquals(1, requireNotNull(fixture.legacyItems).size)
+                    assertEquals(1, fixture.items!!.size)
+                    assertEquals(1, fixture.items?.size)
+                    assertEquals(1, checkNotNull(fixture.items) { "custom message" }.size)
                     val escaped = fixture.items
                     assertEquals(1, requireNotNull(escaped).size)
                     assertEquals(1, requireNotNull(fixture.items) { "custom message" }.size)

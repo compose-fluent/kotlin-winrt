@@ -2,30 +2,12 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.io.files.Path
 
-enum class WinAppPackageIdentity {
-    Packaged,
-    Unpackaged,
-}
-
-/** Application activation/lifetime model, independent of the package format. */
-enum class WinAppApplicationModel {
-    Desktop,
-    UWP,
-}
-
 internal val WinAppPackageIdentity.mddBootstrapInitializeOptions: Int
     get() = if (this == WinAppPackageIdentity.Packaged) {
         mddBootstrapInitializeOptionsOnPackageIdentityNoop
     } else {
         mddBootstrapInitializeOptionsNone
     }
-
-enum class WindowsAppSdkDeploymentMode {
-    None,
-    FrameworkDependent,
-    SelfContained,
-    ExternallyInitialized,
-}
 
 data class WindowsAppSdkVersion(
     val majorMinorVersion: Int,
@@ -46,6 +28,7 @@ data class WindowsAppSdkDeploymentConfiguration(
 )
 
 /** Configuration shared by generated and custom application hosts. */
+@OptIn(InternalWinRTApi::class)
 data class WinAppHostConfiguration(
     val packageIdentity: WinAppPackageIdentity,
     val windowsAppSdkDeployment: WindowsAppSdkDeploymentMode,
@@ -55,26 +38,14 @@ data class WinAppHostConfiguration(
     val xamlFramework: XamlFramework = XamlFramework.WinUI,
 ) {
     init {
-        if (applicationModel == WinAppApplicationModel.UWP) {
-            require(packageIdentity == WinAppPackageIdentity.Packaged) {
-                "UWP applications require package identity and AppContainer activation."
-            }
-            require(windowsAppSdkDeployment == WindowsAppSdkDeploymentMode.None) {
-                "UWP applications use system XAML and must not bootstrap the Windows App SDK."
-            }
-            require(xamlFramework == XamlFramework.UWP) {
-                "UWP applications require the Windows.UI.Xaml projection framework."
-            }
-        }
+        WinAppHostStaging.validate(packageIdentity, windowsAppSdkDeployment, applicationModel, xamlFramework)
     }
 
-    /** Deployment metadata, kept outside the executable so packaging can reuse a linked host. */
     fun toStagedProperties(): String =
-        "schemaVersion=1\npackageIdentity=${packageIdentity.name}\nwindowsAppSdkDeployment=${windowsAppSdkDeployment.name}\n" +
-            "applicationModel=${applicationModel.name}\nxamlFramework=${xamlFramework.name}\n"
+        WinAppHostStaging.properties(packageIdentity, windowsAppSdkDeployment, applicationModel, xamlFramework)
 
     companion object {
-        const val STAGED_CONFIGURATION_FILE_NAME: String = "kotlin-winrt-host.properties"
+        const val STAGED_CONFIGURATION_FILE_NAME: String = WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME
 
         /**
          * Kotlin's staged application-host boundary, including hosts without Windows App SDK.

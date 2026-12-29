@@ -20,19 +20,18 @@ internal fun ComObjectReference.tryGetWeakReference(): WeakReferenceReference? {
 // CsWinRT's IWeakReferenceSourceMethods.GetWeakReference projects the owned out pointer
 // through MarshalInterface<IWeakReference>.FromAbi and the existing RCW identity cache.
 // IWeakReference is IUnknown-based; this must not use the untyped IInspectable path.
-private val projectedWeakReferenceType = WinRTTypeHandle(
+internal val projectedWeakReferenceType = WinRTTypeHandle(
     projectedTypeName = "WinRT.Interop.IWeakReference",
     interfaceId = IID.IWeakReference,
 )
 
-internal fun ComObjectReference.tryGetProjectedWeakReference(): IWinRTObject? =
-    ComWrappersSupport.createRcwForOwnedComObject<IWinRTObject>(
-        pointer = readWeakReferencePointer(),
-        staticallyDeterminedType = projectedWeakReferenceType,
-        factory = { reference, type -> SingleInterfaceOptimizedObject(type, reference) },
-    )
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun ComObjectReference.tryGetProjectedWeakReference(): IWinRTObject? =
+    ComWrappersSupport.projectOwnedWeakReference(readWeakReferencePointer(), projectedWeakReferenceType)
 
-private fun ComObjectReference.readWeakReferencePointer(): RawAddress =
+internal expect fun ComObjectReference.readWeakReferencePointer(): RawAddress
+
+internal fun ComObjectReference.readWeakReferenceViaQuery(): RawAddress =
     readQueriedOwnedInterfaceGetter(IID.IWeakReferenceSource, WeakReferenceSourceVftblSlots.GetWeakReference,
         "IWeakReferenceSource.GetWeakReference") { RawAddress.Null }
 
@@ -43,48 +42,50 @@ internal inline fun <T> IWinRTObject.withResolvedProjectedWeakReference(
     try {
         // A cached RCW may hold another primary interface. Retrieve its IWeakReference
         // reference before calling slot 3, as CsWinRT's typed interface method does.
-        getObjectReferenceForType(projectedWeakReferenceType).withResolvedWeakReference(interfaceId, consumeOwned)
+        val weak = getObjectReferenceForType(projectedWeakReferenceType)
+        weak.withResolvedWeakReference(interfaceId, weak.beginResolveCall(), consumeOwned)
     } finally {
         // Keep the shared RCW reachable through the ABI call, including cache reentrancy.
         winRTKeepAlive(this)
     }
 
-internal class WeakReferenceReference internal constructor(
-    comPtr: ComPtr,
-) : IUnknownReference(comPtr) {
+internal open class WeakReferenceReference : IUnknownReference {
+    internal constructor(comPtr: ComPtr) : super(comPtr)
+    internal constructor(cacheOwnedWeak: RawComPtr) : super(cacheOwnedWeak, cacheOwned = true)
     constructor(
         pointer: RawAddress,
         interfaceId: Guid = IID.IWeakReference,
     ) : this(ComPtr.create(pointer.asRawComPtr(), interfaceId))
 
-    fun resolve(interfaceId: Guid): IUnknownReference? = resolveWeakReference(interfaceId)
+    fun resolve(interfaceId: Guid): IUnknownReference? = resolve(interfaceId, beginResolveCall())
 
-    // CsWinRT 3 EventSourceCache resolves IUnknown only to test liveness and immediately
-    // releases the owned ABI output. No RCW or apartment context is needed for that probe.
-    fun isTargetAlive(): Boolean = withResolvedWeakReference(IID.IUnknown) { pointer ->
-        if (PlatformAbi.isNull(pointer)) {
-            false
-        } else {
-            disposeComAbi(pointer)
-            true
+    fun resolve(interfaceId: Guid, lease: RawComObjectReferenceSupport?): IUnknownReference? =
+        withResolvedWeakReference(interfaceId, lease) { pointer ->
+            if (PlatformAbi.isNull(pointer)) null else {
+                createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
+            }
         }
-    }
+
+    fun isTargetAlive(): Boolean = isTargetAlive(beginResolveCall())
+
+    // No RCW or apartment context is needed to consume the probe's owned IUnknown.
+    fun isTargetAlive(lease: RawComObjectReferenceSupport?): Boolean =
+        withResolvedWeakReference(IID.IUnknown, lease) { pointer ->
+            if (PlatformAbi.isNull(pointer)) false else {
+                disposeComAbi(pointer)
+                true
+            }
+        }
 }
 
-private fun ComObjectReference.resolveWeakReference(interfaceId: Guid): IUnknownReference? =
-    withResolvedWeakReference(interfaceId) { pointer ->
-        if (PlatformAbi.isNull(pointer)) null else {
-            createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
-        }
-    }
-
 // consumeOwned must consume the successful owned output, including on exceptional paths.
-private inline fun <T> ComObjectReference.withResolvedWeakReference(
+internal inline fun <T> ComObjectReference.withResolvedWeakReference(
     interfaceId: Guid,
+    lease: RawComObjectReferenceSupport?,
     consumeOwned: (RawAddress) -> T,
 ): T =
     try {
-        consumeOwned(resolveOwnedInterface(interfaceId, "IWeakReference.Resolve"))
+        consumeOwned(resolveReservedOwnedInterface(interfaceId, "IWeakReference.Resolve", lease))
     } finally {
         // This reference owns the COM pointer even when the shared RCW has another primary type.
         winRTKeepAlive(this)

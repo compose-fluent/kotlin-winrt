@@ -20,6 +20,12 @@ class WinRTTemplatesTest {
             assertTrue(settings.contains("kotlin(\"$plugin\") version \"${WinRTBundledToolchain.KOTLIN_VERSION}\""))
         }
         assertFalse(settings.contains("includeBuild"))
+        assertFalse(settings.contains("google {"))
+        val repositories = files.getValue("build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(repositories.contains("exclusiveContent {"))
+        assertFalse(repositories.contains("google {"))
+        assertFalse(repositories.contains("androidx.collection"))
+        assertFalse(repositories.contains("androidx.annotation"))
         assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version"))
         assertTrue(files.keys.any { it.contains("winrt-runtime-jvm/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
         listOf("winrt-compiler-plugin", "callsite-lowering").forEach { module ->
@@ -31,6 +37,7 @@ class WinRTTemplatesTest {
             assertTrue(files.keys.any { it.contains("$module-mingwx64/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".klib") })
         }
         assertTrue(files.keys.none { it.endsWith(".java") })
+        assertTrue(files.keys.none { "/winrt-projections-" in it })
     }
 
     @Test fun applicationTemplatesPreserveQualifiedIconsAndManifestReferences() {
@@ -126,6 +133,10 @@ class WinRTTemplatesTest {
                 val script = project.getValue("$module/build.gradle.kts").toString(Charsets.UTF_8)
                 assertEquals(mingw, script.contains("mingwX64"))
                 assertEquals(jvm, script.contains("jvmToolchain"))
+                val ownsSdk = module == "winrt-projections"
+                assertTrue(script.contains("generateProjection = $ownsSdk"))
+                assertFalse(script.contains("io.github.compose-fluent:winrt-projections-"))
+                if (!ownsSdk) assertTrue(script.contains("project(\":winrt-projections\")"))
             }
             assertTrue(project.getValue("settings.gradle.kts").toString(Charsets.UTF_8).contains("kotlin(\"multiplatform\") version"))
             val sourceSet = if (mingw) "winuiMain" else "main"

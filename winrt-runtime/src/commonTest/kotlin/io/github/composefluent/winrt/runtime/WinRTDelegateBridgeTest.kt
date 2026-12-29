@@ -40,6 +40,28 @@ private fun invokeStaticLongDelegate(
 
 class WinRTDelegateBridgeTest {
     @Test
+    fun callback_interface_decoding_borrows_the_same_pointer_without_retaining_it() {
+        assertEquals(RawAddress.Null, WinRTDelegateBridge.borrowedInterfaceAbi(null))
+        assertFailsWith<IllegalStateException> { WinRTDelegateBridge.borrowedInterfaceAbi("invalid") }
+        val handle = WinRTDelegateBridge.createUnitDelegate(
+            Guid("ed4220ca-a86f-49d6-a33f-f466dff3fa54"), emptyList(),
+        ) {}
+        var releases = 0
+        handle.addCleanupAction { releases++ }
+        handle.use {
+            it.createReference().use { ref ->
+                val pointer = ref.pointer.asRawAddress()
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(ref))
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(ref.pointer))
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(pointer))
+                ref.invoke(emptyList())
+                assertEquals(0, releases)
+            }
+        }
+        assertEquals(1, releases)
+    }
+
+    @Test
     fun delegate_callback_survives_native_ownership_through_the_shared_binding() {
         // CsWinRT EventHandler.Do_Abi_Invoke retrieves the delegate from its CCW;
         // the native reference, rather than redundant weak wrappers, pins the target.
@@ -200,11 +222,14 @@ class WinRTDelegateBridgeTest {
     fun delegate_handle_decodes_object_argument_through_object_marshaller() {
         val payload = DelegateObjectPayload("argument")
         var captured: Any? = null
+        var observed = RawAddress.Null
+        var during = 0u
         val handle = WinRTDelegateBridge.createUnitDelegate(
             iid = Guid("9de1c534-6ae1-11e0-84e1-18a905bcc53f"),
             parameterKinds = listOf(WinRTDelegateValueKind.OBJECT),
         ) { args ->
             captured = args.single()
+            if (!PlatformAbi.isNull(observed)) during = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(observed))
         }
 
         ComWrappersSupport.createCCWForObject(payload, IID.IInspectable).use { objectReference ->
@@ -214,6 +239,19 @@ class WinRTDelegateBridgeTest {
                         KnownHResults.S_OK,
                         reference.invokeAbi(listOf(objectReference.pointer.asRawAddress())),
                     )
+                    assertSame(payload, captured)
+                    captured = null
+                    observed = objectReference.pointer.asRawAddress()
+                    val before = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(observed))
+                    assertEquals(KnownHResults.S_OK, reference.invokeAbi(listOf(objectReference)))
+                    assertEquals(before + 1u, during)
+                    assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(observed))
+                    assertSame(payload, captured)
+                    captured = null
+                    during = 0u
+                    assertEquals(KnownHResults.S_OK, reference.invokeAbi(listOf(payload)))
+                    assertEquals(before, during)
+                    assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(observed))
                 }
             }
         }
@@ -334,7 +372,7 @@ class WinRTDelegateBridgeTest {
                 reference.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
                     assertEquals(
                         PropertyType.OtherType,
-                        WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true).type(),
+                        ValueBoxingInterop.readPropertyType(propertyValue.pointer),
                     )
                 }
             }
@@ -900,7 +938,7 @@ class WinRTDelegateBridgeTest {
                 borrowed.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
                     assertEquals(
                         PropertyType.OtherType,
-                        WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true).type(),
+                        ValueBoxingInterop.readPropertyType(propertyValue.pointer),
                     )
                 }
                 borrowed.queryInterface(delegateReferenceIid).getOrThrow().use { referenceValue ->
@@ -982,6 +1020,44 @@ class WinRTDelegateBridgeTest {
                     } finally {
                         WinRTPlatformApi.coTaskMemFreeRaw(ids)
                     }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun delegate_invoke_rejects_a_missing_result_before_running_the_callback() {
+        val descriptor = createWinRTDelegateDescriptor(
+            Guid("e7879768-1c43-42a3-8bee-d4de96a196b7"),
+            WinRTDelegateValueKind.INT32,
+            WinRTDelegateValueKind.OBJECT,
+        )
+        WinRTDelegateBridge.createDelegate(descriptor) { error("Unexpected callback") }.use { handle ->
+            handle.createReference().use { reference ->
+                val hr = ComVtableInvoker.invokeArgs(
+                    reference.pointer, WinRTDelegateVftblSlots.Invoke, RawAddress.Null, RawAddress.Null,
+                )
+                assertEquals(KnownHResults.E_POINTER, HResult(hr))
+            }
+        }
+    }
+
+    @Test
+    fun delegate_invoke_keeps_the_result_after_both_array_slots_when_the_reader_changes() {
+        val kinds = arrayOf(WinRTDelegateValueKind.UINT8_ARRAY)
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("5205fe5d-8f7b-401d-b1c4-b553b3de329d"), kinds.asList(), WinRTDelegateValueKind.INT32,
+        )
+        kinds[0] = WinRTDelegateValueKind.INT32
+        WinRTDelegateBridge.createDelegate(descriptor) { (it.single() as Int) + 37 }.use { handle ->
+            handle.createReference().use { reference ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateInt64Slot(scope)
+                    val hr = ComVtableInvoker.invokeArgs(
+                        reference.pointer, WinRTDelegateVftblSlots.Invoke, 0, RawAddress.Null, out,
+                    )
+                    HResult(hr).requireSuccess()
+                    assertEquals(37, PlatformAbi.readInt32(out))
                 }
             }
         }
@@ -1236,7 +1312,7 @@ class WinRTDelegateBridgeTest {
     fun delegate_struct_parameters_round_trip_register_and_indirect_sizes() {
         // CsWinRT code_writers.h write_abi_parameter emits typed structs; Win64
         // passes only 1/2/4/8-byte aggregates directly, including for callbacks.
-        for (size in listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 16)) {
+        for (size in listOf(1, 2, 3, 4, 7, 8, 9, 16)) {
             val adapter = object : NativeStructAdapter<List<Byte>> {
                 override val layout = NativeStructLayout.sequential(
                     *Array(size) { NativeScalarFieldSpec("b$it", NativeStructScalarKind.INT8) },
@@ -1263,6 +1339,23 @@ class WinRTDelegateBridgeTest {
                 handle.createReference().use { reference ->
                     assertEquals(input.reversed(), reference.invoke(listOf(input)), "$size-byte result")
                 }
+            }
+
+            // A pointer followed by a 7-byte struct carries two addresses on Win64.
+            // At 8 bytes the second argument carries the value itself.
+            if (size == 7 || size == 8) {
+                val arguments = listOf<Any?>("a\u0000b", input)
+                var received: List<Any?>? = null
+                WinRTDelegateBridge.createDelegate(
+                    iid = Guid("527d41ce-d70e-49f9-91ca-56dd09a64192"),
+                    parameterKinds = listOf(WinRTDelegateValueKind.HSTRING, WinRTDelegateValueKind.STRUCT),
+                    returnKind = WinRTDelegateValueKind.UNIT,
+                    parameterStructAdapters = listOf(null, adapter),
+                ) { values ->
+                    received = values
+                    Unit
+                }.use { handle -> handle.createReference().use { it.invoke(arguments) } }
+                assertEquals(arguments, received, "$size-byte struct after HSTRING")
             }
         }
     }

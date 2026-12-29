@@ -3,6 +3,8 @@ package io.github.composefluent.winrt.runtime
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import java.lang.foreign.Arena
+import java.lang.foreign.ValueLayout
 import java.lang.ref.Cleaner
 import java.lang.ref.PhantomReference
 import java.lang.ref.Reference
@@ -10,19 +12,46 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
-internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
-    private class Entry(val type: KClass<*>?)
-    private val missing = Entry(null)
-    private val entries = ConcurrentCacheMap<String, Entry>()
+internal actual class EventIndexTable<V : Any> : HashMap<Int, V>() {
+    actual operator fun set(key: Int, value: V) { put(key, value) }
+}
 
-    actual fun get(name: String): KClass<*>? = entries.computeIfAbsent(name) { resolve(it)?.let(::Entry) ?: missing }.type
+internal actual fun <V : Any> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
 
-    actual fun getAbiName(handle: RawAddress): KClass<*>? {
-        val name = NativeStringMarshaller.fromAbi(handle)
-        return if (name.isBlank()) null else get(name)
+internal actual fun <V : Any> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
+    remove(index)
+    return isEmpty()
+}
+
+internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference> = EventIndexTable()
+
+internal actual class EventPublisherTable actual constructor() {
+    private var entries: PrimitiveLongObjectMap<EventSourceCache.CacheEntry>? = null
+
+    actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries?.get(key)
+
+    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? {
+        val table = entries ?: PrimitiveLongObjectMap<EventSourceCache.CacheEntry>().also { entries = it }
+        return table.put(key, value)
     }
 
-    actual fun clear() = entries.clear()
+    actual fun afterPublication() = Unit
+
+    actual fun remove(key: Long): EventSourceCache.CacheEntry? {
+        val table = entries ?: return null
+        val removed = table.remove(key)
+        // Keep small tables for repeated subscribe/remove. Once a burst has
+        // drained, drop the arrays without scanning them under the cache lock.
+        if (table.capacity > 4096 && table.isEmpty()) entries = null
+        return removed
+    }
+
+    actual fun drain(): List<EventSourceCache.CacheEntry> {
+        val table = entries ?: return emptyList()
+        val snapshot = buildList(table.size) { table.forEachValue { add(it) } }
+        entries = null
+        return snapshot
+    }
 }
 
 actual class ConcurrentCacheMap<K, V> {
@@ -134,6 +163,26 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
         }
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
+    internal actual fun publishIfAbsent(
+        key: K, candidate: V, publication: AtomicReference<WeakValueCacheReference<K, V>?>,
+    ): V? {
+        drainClearedValues()
+        val entry = WeakValueCacheEntry(key, candidate, referenceQueue)
+        while (true) {
+            val existing = delegate.putIfAbsent(key, entry)
+            if (existing == null) {
+                publication.store(entry)
+                return null
+            }
+            existing.get()?.let {
+                publication.store(existing)
+                return it
+            }
+            delegate.remove(key, existing)
+        }
+    }
+
     internal actual fun removeIfSame(key: K, expected: V): Boolean {
         drainClearedValues()
         val entry = delegate[key] ?: return false
@@ -181,8 +230,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     private val lock = Any()
     private val referenceQueue = ReferenceQueue<K>()
     private var reclamationOwner: WeakReference<WeakKeyStateMap<K, V>>? = null
-    private var reclaiming = false
-    private var finalizerEviction: V? = null
     private val core = WeakKeyStateMapCore<K, V>(
         entryFactory = object : WeakKeyStateEntryFactory<K, V> {
             override fun create(
@@ -195,9 +242,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                 return JvmWeakKeyStateEntry(key, value, identityHashCode, queue, reclamationOwner)
             }
         },
-        onValueEvicted = { value ->
-            if (reclaiming) finalizerEviction = value else onValueEvicted(value)
-        },
     )
 
     internal actual fun enableGcReclamation() = synchronized(lock) {
@@ -205,62 +249,52 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     }
 
     internal fun reclaim(entry: WeakKeyStateEntry<K, V>) {
-        // One queue entry can evict at most one value. CLR ComWrappers performs
-        // this identity cleanup internally; our queue must not allocate a list
-        // and backing array for every collected CCW, especially under pressure.
-        val evicted = synchronized(lock) {
-            try {
-                reclaiming = true
-                core.sweep(entry)
-                finalizerEviction
-            } finally {
-                finalizerEviction = null
-                reclaiming = false
+        mutate { core.sweep(entry) }
+    }
+
+    private inline fun <T> mutate(action: () -> T): T {
+        var evicted: WeakKeyStateEntry<K, V>? = null
+        var primary: Throwable? = null
+        try {
+            return synchronized(lock) {
+                try { action() } finally { evicted = core.takeEvictions() }
             }
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            evicted?.releaseEvictedValues(onValueEvicted, primary)
         }
-        evicted?.let(onValueEvicted)
     }
 
     actual operator fun get(key: K): V? {
-        val identityHashCode = System.identityHashCode(key)
-        core.fastValue(key, identityHashCode)?.let { return it }
-        return synchronized(lock) {
-            drainClearedKeys()
-            core.value(key, identityHashCode)
-        }
+        val hash = System.identityHashCode(key)
+        return core.fastValue(key, hash) ?: slowValue(key, hash, null)
     }
 
-    actual fun getOrPut(
-        key: K,
-        defaultValue: () -> V,
-    ): V {
-        val identityHashCode = System.identityHashCode(key)
-        core.fastValue(key, identityHashCode)?.let { return it }
-        return synchronized(lock) {
-            drainClearedKeys()
-            core.getOrPut(key, identityHashCode, defaultValue)
-        }
+    actual fun getOrPut(key: K, defaultValue: () -> V): V {
+        val hash = System.identityHashCode(key)
+        return core.fastValue(key, hash) ?: slowValue(key, hash, defaultValue)!!
     }
 
-    actual fun remove(key: K): V? =
-        synchronized(lock) {
+    private fun slowValue(key: K, hash: Int, defaultValue: (() -> V)?): V? =
+        mutate {
             drainClearedKeys()
-            val identityHashCode = System.identityHashCode(key)
-            core.remove(key, identityHashCode)
+            core.value(key, hash, defaultValue)
         }
 
-    actual fun remove(
-        key: K,
-        value: V,
-    ): Boolean =
-        synchronized(lock) {
+    actual fun remove(key: K): V? = removeValue(key, null)
+
+    actual fun remove(key: K, value: V): Boolean = removeValue(key, value) != null
+
+    private fun removeValue(key: K, expected: V?): V? =
+        mutate {
             drainClearedKeys()
-            val identityHashCode = System.identityHashCode(key)
-            core.remove(key, identityHashCode, value) != null
+            core.removeEntry(key, System.identityHashCode(key), expected)?.value
         }
 
     actual fun clear() {
-        synchronized(lock) {
+        mutate {
             core.clear()
             while (referenceQueue.poll() != null) {
                 // Drain stale queue entries so they cannot accumulate across test/runtime resets.
@@ -293,13 +327,17 @@ private class JvmWeakKeyStateEntry<K : Any, V : Any>(
     }
 }
 
-private interface JvmReclaimableReference {
+internal interface JvmReclaimableReference {
     fun reclaim()
 }
 
-// CLR ComWrappers owns identity reclamation. CCW weak keys and RCW phantom
-// registrations share one queue; neither needs a thread per cache or shard.
-private object JvmReferenceReclaimer {
+internal interface JvmBatchedReclaimableReference : JvmReclaimableReference {
+    fun unlinkOwnedPointer(): Long
+}
+
+// RCW identity entries, CCW weak keys and COM pointer registrations share
+// one queue. Idle maps do not depend on a later write to retire stale entries.
+internal object JvmReferenceReclaimer {
     val queue = ReferenceQueue<Any>()
     private val workerLimit = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
     @Volatile private var helpersStarted = false
@@ -308,16 +346,94 @@ private object JvmReferenceReclaimer {
         startWorker("KotlinWinRT-ReferenceReclaimer")
     }
 
+    private class ReleaseBatch {
+        private val buffer = Arena.ofAuto().allocate(64L * Long.SIZE_BYTES, 8)
+        private var count = 0
+
+        fun flush() {
+            if (count == 0) return
+            val size = count
+            count = 0 // Never retry a partially completed Release loop.
+            try {
+                JvmNativeBridge.releaseBatch(buffer.address(), size)
+            } finally {
+                Reference.reachabilityFence(buffer)
+            }
+        }
+
+        fun reclaimOwnedPointer(pointer: Long) {
+            if (pointer == 0L) return
+            if (WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
+                flush()
+                return
+            }
+            buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), pointer)
+            if (++count == 64) flush()
+        }
+
+        fun reclaim(registration: JvmComPtrRegistration) {
+            if (registration is JvmAgilePointerRegistration) {
+                reclaimOwnedPointer(registration.takePointer())
+                return
+            }
+            val support = registration.takeSupport() ?: return
+            // Only plain owners have no custom release hooks. A tracked owner, context
+            // dispatch or active lease must finish through the normal lifecycle.
+            if (support.javaClass != RawComObjectReferenceSupport::class.java ||
+                !support.canFinalizeOwnedPointer || support.loadLifetime() != 0
+            ) {
+                flush()
+                closeComPtrSupportFromFinalizer(support)
+                return
+            }
+            if (ReferenceTrackerManager.deferFinalizerRelease(support) || WaitedFinalizerReleases.defer(support)) {
+                flush()
+                return
+            }
+            val closing = Int.MIN_VALUE or RawComObjectReferenceSupport.FINALIZER_CLOSE
+            if (!support.compareAndSetLifetime(0, closing)) {
+                flush()
+                support.close(ComReleaseOrigin.Finalizer)
+                return
+            }
+            if (ReferenceTrackerManager.deferOwnerRelease(support, ComReleaseOrigin.Finalizer)) {
+                flush()
+                return
+            }
+            buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), support.pointer.value)
+            if (++count == 64) flush()
+        }
+    }
+
     private fun startWorker(name: String) {
         Thread({
             var consecutive = 0
+            var batch: ReleaseBatch? = null
             while (true) {
                 try {
                     val reference = queue.poll() ?: run {
+                        batch?.flush()
                         consecutive = 0
                         queue.remove()
                     }
-                    (reference as JvmReclaimableReference).reclaim()
+                    if (JvmNativeBridge.isAvailable) {
+                        when (reference) {
+                            is JvmComPtrRegistration -> {
+                                val active = batch ?: ReleaseBatch().also { batch = it }
+                                active.reclaim(reference)
+                            }
+                            is JvmBatchedReclaimableReference -> {
+                                val active = batch ?: ReleaseBatch().also { batch = it }
+                                active.reclaimOwnedPointer(reference.unlinkOwnedPointer())
+                            }
+                            else -> {
+                                batch?.flush()
+                                (reference as JvmReclaimableReference).reclaim()
+                            }
+                        }
+                    } else {
+                        (reference as JvmReclaimableReference).reclaim()
+                    }
                     if (++consecutive == 1024) startHelpers()
                 } catch (failure: Throwable) {
                     val thread = Thread.currentThread()
@@ -376,11 +492,59 @@ internal actual fun createComPtrFinalizationRegistration(
     support: RawComObjectReferenceSupport,
 ): Any = JvmComPtrRegistration(target, support)
 
-private class JvmComPtrRegistration(
+internal class JvmTrackerTargets(registration: Any) : ReferenceTrackerSource() {
+    val weakTargets: WeakReference<ReferenceTrackerSource> =
+        JvmTrackerLink(this, registration as JvmComPtrRegistration)
+}
+
+// This edge points to a phantom, never to its referent. System.gc() can clear
+// phantoms before the queue worker has had a chance to claim them.
+private class JvmTrackerLink(source: ReferenceTrackerSource, val owner: JvmComPtrRegistration) :
+    WeakReference<ReferenceTrackerSource>(source)
+
+internal actual fun enqueueCollectedTrackerOwners(
+    entry: ReferenceTrackerGraph.Entry,
+    releases: FinalizerReleaseBatch,
+) {
+    entry.forEachRegistration { registration ->
+        val owner = (registration.source as? JvmTrackerLink)?.owner ?: return@forEachRegistration
+        // Weak source loss alone is insufficient. Only this exact owner's cleared
+        // phantom permits the walk to compete with explicit close and the worker.
+        if (!owner.refersTo(null)) return@forEachRegistration
+        val support = owner.takeSupport() ?: return@forEachRegistration
+        releases.add(support)
+    }
+}
+
+internal actual fun registerEmbeddedPointer(target: Any, raw: RawAddress): Any =
+    JvmAgilePointerRegistration(target, raw.value).also { Reference.reachabilityFence(target) }
+
+internal actual fun disarmEmbeddedPointer(registration: Any) {
+    check((registration as JvmAgilePointerRegistration).takePointer() != 0L)
+}
+
+private class JvmAgilePointerRegistration(target: Any, private var pointer: Long) :
+    JvmComPtrRegistration(target, null) {
+    fun takePointer(): Long = synchronized(bucket) {
+        val raw = pointer
+        if (raw != 0L) {
+            pointer = 0
+            unlink()
+        }
+        raw
+    }
+
+    override fun reclaim() {
+        val raw = takePointer()
+        if (raw != 0L) WaitedFinalizerReleases.releaseAgilePointer(RawAddress(raw))
+    }
+}
+
+private open class JvmComPtrRegistration(
     target: Any,
     private var support: RawComObjectReferenceSupport?,
 ) : PhantomReference<Any>(target, JvmReferenceReclaimer.queue), JvmReclaimableReference {
-    private val bucket = JvmComPtrRegistrations.forTarget(target)
+    protected val bucket = JvmComPtrRegistrations.forTarget(target)
     private var previous: JvmComPtrRegistration? = null
     private var next: JvmComPtrRegistration? = null
 
@@ -393,20 +557,31 @@ private class JvmComPtrRegistration(
         Reference.reachabilityFence(target)
     }
 
-    override fun reclaim() {
+    override fun reclaim() = release(fromFinalizer = true)
+
+    protected fun unlink() {
+        if (previous == null) bucket.head = next else previous!!.next = next
+        next?.previous = previous
+        previous = null
+        next = null
+        clear()
+    }
+
+    fun takeSupport(): RawComObjectReferenceSupport? {
         val released = synchronized(bucket) {
-            val owned = support ?: return
-            if (previous == null) bucket.head = next else previous!!.next = next
-            next?.previous = previous
-            previous = null
-            next = null
+            val owned = support ?: return null
+            unlink()
             support = null
             owned
         }
-        clear()
-        // Dispose/finalization share the same once-only transition, like CsWinRT
-        // Dispose + SuppressFinalize. Never run COM or user callbacks under a bucket lock.
-        closeComPtrSupport(released)
+        return released
+    }
+
+    fun release(fromFinalizer: Boolean) {
+        val released = takeSupport() ?: return
+        // The bucket selects the winner once. Preserve its origin for apartment dispatch
+        // and tracker completion. Never run COM or user callbacks under the bucket lock.
+        if (fromFinalizer) closeComPtrSupportFromFinalizer(released) else closeComPtrSupport(released)
     }
 }
 
@@ -427,7 +602,7 @@ internal actual fun closeComPtrFinalizationRegistration(
     registration: Any,
     @Suppress("UNUSED_PARAMETER") support: RawComObjectReferenceSupport,
 ) {
-    (registration as JvmComPtrRegistration).reclaim()
+    (registration as JvmComPtrRegistration).release(fromFinalizer = false)
 }
 
 // Pure COM-reference workloads use the existing queue consumer and do not need
@@ -435,9 +610,69 @@ internal actual fun closeComPtrFinalizationRegistration(
 private val runtimeCleaner: Cleaner by lazy { Cleaner.create() }
 
 
+// A CCW cleanup can follow each RCW in the same GC cycle. Keeping them
+// off the pointer queue lets the COM workers batch adjacent Releases.
+private object ProjectionCleanupQueue {
+    val queue = ReferenceQueue<Any>()
+    val finalizable = ConcurrentHashMap.newKeySet<FinalizableProjection>()
+
+    init {
+        Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false)
+            .name("KotlinWinRT-ProjectionCleanup").start {
+                while (true) {
+                    try {
+                        when (val node = queue.remove()) {
+                            is ManagedProjectionCcwCleanup -> node.invoke()
+                            is FinalizableProjection -> {
+                                finalizable.remove(node)
+                                node.cleanup.get()?.invoke()
+                            }
+                            else -> error("Unexpected projection reference")
+                        }
+                    } catch (_: InterruptedException) {
+                        // Process-wide service, like the reference reclaimer.
+                    }
+                }
+            }
+    }
+}
+
+// The intrusive registry already roots each cleanup until reset or reclamation.
+// Share its weak referent with the compact slot. A resurrectable owner must
+// instead wait for phantom reachability before dropping its native baseline.
+private class FinalizableProjection(target: Any, val cleanup: WeakReference<ManagedProjectionCcwCleanup>) :
+    PhantomReference<Any>(target, ProjectionCleanupQueue.queue)
+
+internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?) :
+    WeakReference<Any>(target, if (target == null || hasFinalizer.get(target.javaClass)) null else ProjectionCleanupQueue.queue) {
+    init {
+        if (target != null && hasFinalizer.get(target.javaClass)) {
+            // The registry roots the cleanup until unlink. A reset can drop it early.
+            ProjectionCleanupQueue.finalizable.add(FinalizableProjection(target, WeakReference(this as ManagedProjectionCcwCleanup)))
+        }
+    }
+}
+
 internal actual fun createManagedProjectionCcwFinalizationRegistration(
     target: Any,
     resource: ManagedProjectionCcwCleanup,
-): Any = runtimeCleaner.register(target) { finalizeManagedProjectionCcw(resource) }
+): Any = resource.also { Reference.reachabilityFence(target) }
+
+@InternalWinRTApi
+fun winRTManagedBindingHandle(owner: KClass<*>): java.lang.invoke.VarHandle =
+    java.lang.invoke.MethodHandles.privateLookupIn(owner.java, java.lang.invoke.MethodHandles.lookup())
+        .findVarHandle(owner.java, "__kotlinWinRTManagedProjectionBinding", Any::class.java)
+
+@InternalWinRTApi
+fun winRTCompareManagedBinding(handle: java.lang.invoke.VarHandle, owner: Any, expected: Any?, update: Any?): Boolean =
+    handle.compareAndSet(owner, expected, update)
 
 internal actual fun armCompactCcwCollection(registration: Any?): Boolean = false
+
+// Reflection.getOrCreateKotlinClass allocates a ClassReference per call
+// without kotlin-reflect. Cache only the type, never registration results.
+private object CcwImplementationTypes : ClassValue<KClass<*>>() {
+    override fun computeValue(type: Class<*>): KClass<*> = type.kotlin
+}
+
+internal actual fun ccwImplementationType(value: Any): KClass<*>? = CcwImplementationTypes.get(value.javaClass)

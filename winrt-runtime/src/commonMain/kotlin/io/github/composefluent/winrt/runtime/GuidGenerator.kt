@@ -6,6 +6,7 @@ import kotlin.reflect.KClass
  * Shared signature/GUID lookup corresponding to `.cswinrt/src/WinRT.Runtime/GuidGenerator.cs`.
  */
 object GuidGenerator {
+    @WinRTProjectionLookup
     fun getGuid(
         type: KClass<*>,
     ): Guid {
@@ -17,6 +18,7 @@ object GuidGenerator {
         throw IllegalStateException("Unable to determine WinRT GUID for '${type.typeDisplayName()}'.")
     }
 
+    @WinRTProjectionLookup
     fun getIID(
         type: KClass<*>,
     ): Guid {
@@ -24,6 +26,7 @@ object GuidGenerator {
         return getGuid(type)
     }
 
+    @WinRTProjectionLookup
     fun getSignature(
         type: KClass<*>,
     ): String {
@@ -62,6 +65,7 @@ object GuidGenerator {
         return WinRTTypeSignature.guid(getGuid(type)).render()
     }
 
+    @WinRTProjectionLookup
     fun createIID(
         type: KClass<*>,
     ): Guid {
@@ -77,6 +81,7 @@ object GuidGenerator {
      * Kotlin [KClass] does not retain closed generic arguments, so callers provide the WinRT generic
      * interface definition and its projected argument classes separately.
      */
+    @WinRTProjectionLookup
     fun createIID(
         genericInterface: Guid,
         vararg typeArguments: KClass<*>,

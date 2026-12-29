@@ -26,6 +26,7 @@ import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.builders.irVararg
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
@@ -107,6 +108,8 @@ internal class WinRTDirectCallBackend private constructor(
             ownerFunction = ownerFunction,
             instance = instance,
             slot = slot,
+            // Fixed ABI stubs implement ComVtableInvoker itself, the bridge-off fallback.
+            allowBridge = false,
             inputs = carriers.zip(values) { carrier, value ->
                 WinRTDirectCallInput(
                     carrier = carrier,
@@ -124,6 +127,7 @@ internal class WinRTDirectCallBackend private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
+        allowBridge: Boolean = true,
     ): IrExpression? {
         val canonicalInputs = inputs.map { input ->
             canonicalInput(builder, input) ?: return null
@@ -136,8 +140,8 @@ internal class WinRTDirectCallBackend private constructor(
                 ownerFunction,
                 instance,
                 slot,
-                canonicalInputs.map(WinRTDirectCallInput::carrier),
-                canonicalInputs.map { input -> input.words.single() },
+                canonicalInputs,
+                allowBridge,
             )
         }
         native?.let { symbols ->
@@ -334,8 +338,13 @@ internal class WinRTDirectCallBackend private constructor(
 }
 
 private class JvmFfmSymbols private constructor(
+    private val bridgeCalls: Map<WinRTProjectionCallSiteAbiCarrier?, IrSimpleFunctionSymbol?>,
     private val memoryLayoutType: IrType,
     private val memorySegmentOfAddress: IrSimpleFunctionSymbol,
+    private val allMemory: IrField?,
+    private val memorySegmentGetLong: IrSimpleFunctionSymbol,
+    private val longPlus: IrSimpleFunctionSymbol,
+    private val longShl: IrSimpleFunctionSymbol,
     private val memorySegmentReinterpret: IrSimpleFunctionSymbol,
     private val memorySegmentGetAddress: IrSimpleFunctionSymbol,
     private val memorySegmentGetAtIndexAddress: IrSimpleFunctionSymbol,
@@ -350,7 +359,6 @@ private class JvmFfmSymbols private constructor(
 ) {
     private val supportFiles = WinRTAbiSupportFiles()
     private val calls = WinRTAbiCallFunctions()
-    private val exactHandleFields = mutableMapOf<Pair<IrFile, List<WinRTProjectionCallSiteAbiCarrier>>, IrField>()
 
     fun emit(
         builder: DeclarationIrBuilder,
@@ -358,14 +366,48 @@ private class JvmFfmSymbols private constructor(
         ownerFunction: IrSimpleFunction,
         instance: IrExpression,
         slot: IrExpression,
-        carriers: List<WinRTProjectionCallSiteAbiCarrier>,
-        values: List<IrExpression>,
-    ): IrExpression = calls.call(
-        builder, pluginContext, ownerFunction, supportFiles,
-        "jvm-hresult|" + carriers.joinToString("|"),
-        listOf(instance, slot) + values, pluginContext.irBuiltIns.intType,
-    ) { bodyBuilder, function, operands ->
-        emitBody(bodyBuilder, pluginContext, function, operands[0], operands[1], carriers, operands.drop(2))
+        inputs: List<WinRTDirectCallInput>,
+        allowBridge: Boolean,
+    ): IrExpression {
+        if (allowBridge && inputs.size <= 1) {
+            val input = inputs.singleOrNull()
+            bridgeCalls[input?.carrier]?.let { symbol ->
+                return builder.irCall(symbol).apply {
+                    arguments[0] = instance
+                    arguments[1] = slot
+                    if (input != null) arguments[2] = carrier(builder, input.carrier, input.words.single())
+                }
+            }
+        }
+        // Published calls must retain the historical Kotlin parameter types and mangled names.
+        // RawAddress and Long both use JAVA_LONG. Ordinary callers and their synthetic
+        // owners are regenerated together on a compiler plugin upgrade.
+        val published = ownerFunction.inInlineBody()
+        val carriers = inputs.map {
+            if (!published && it.carrier == WinRTProjectionCallSiteAbiCarrier.ADDRESS) {
+                WinRTProjectionCallSiteAbiCarrier.INT64
+            } else it.carrier
+        }
+        val arguments = buildList(inputs.size + 2) {
+            add(instance)
+            add(slot)
+            inputs.mapTo(this) { input ->
+                val value = input.words.single()
+                if (published) value else carrier(builder, input.carrier, value)
+            }
+        }
+        return calls.call(
+            builder, pluginContext, ownerFunction, supportFiles, published,
+            "jvm-hresult|" + carriers.joinToString("|"), arguments, pluginContext.irBuiltIns.intType,
+        ) { bodyBuilder, function, operands ->
+            emitBody(bodyBuilder, pluginContext, function, operands[0], operands[1], carriers, operands.drop(2))
+        }
+    }
+
+    private tailrec fun IrDeclaration.inInlineBody(): Boolean {
+        if (this is IrSimpleFunction && isInline) return true
+        val outer = parent as? IrDeclaration ?: return false
+        return outer.inInlineBody()
     }
 
     private fun emitBody(
@@ -383,14 +425,8 @@ private class JvmFfmSymbols private constructor(
             isMutable = false,
             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
         )
-        val instanceSegment = irTemporary(
-            segmentFromAddressBits(builder, builder.irGet(instanceBits)),
-            nameHint = "instanceSegment",
-            isMutable = false,
-            origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-        )
         val function = irTemporary(
-            vtableEntry(builder, builder.irGet(instanceSegment), slot),
+            vtableEntry(builder, builder.irGet(instanceBits), slot),
             nameHint = "function",
             isMutable = false,
             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
@@ -418,9 +454,27 @@ private class JvmFfmSymbols private constructor(
 
     private fun vtableEntry(
         builder: DeclarationIrBuilder,
-        instanceSegment: IrExpression,
+        instanceBits: IrExpression,
         slot: IrExpression,
     ): IrExpression {
+        if (allMemory != null) {
+            fun readWord(offset: IrExpression) = builder.irCall(memorySegmentGetLong).apply {
+                arguments[0] = builder.irGetField(null, allMemory)
+                arguments[1] = carrierLayouts.getValue(WinRTProjectionCallSiteAbiCarrier.INT64).get(builder)
+                arguments[2] = offset
+            }
+            val address = builder.irCall(longPlus).apply {
+                arguments[0] = readWord(instanceBits)
+                arguments[1] = builder.irCall(longShl).apply {
+                    arguments[0] = builder.irCall(intToLong).apply { arguments[0] = slot }
+                    arguments[1] = builder.irInt(3)
+                }
+            }
+            return segmentFromAddressBits(builder, readWord(address))
+        }
+
+        // Older runtime jars have no global address space field.
+        val instanceSegment = segmentFromAddressBits(builder, instanceBits)
         val objectMemory = builder.irCall(memorySegmentReinterpret).apply {
             arguments[0] = instanceSegment
             arguments[1] = builder.irLong(8L)
@@ -446,47 +500,36 @@ private class JvmFfmSymbols private constructor(
         ownerFunction: IrSimpleFunction,
         carriers: List<WinRTProjectionCallSiteAbiCarrier>,
     ): IrExpression {
-        val source = ownerFunction.abiContainingFile()
+        val file = ownerFunction.abiContainingFile()
             ?: error("kotlin-winrt could not locate the JVM call site's file owner.")
-        val file = supportFiles.file(source, "jvm-hresult|" + carriers.joinToString("|"))
-        val key = file to carriers.toList()
-        val field = exactHandleFields.getOrPut(key) {
-            val fieldName = Name.identifier(
+        // The shared function and its private handle are created together once per JVM file.
+        val field = pluginContext.irFactory.buildField {
+            startOffset = ownerFunction.startOffset
+            endOffset = ownerFunction.endOffset
+            origin = IrDeclarationOrigin.DEFINED
+            name = Name.identifier(
                 "kotlinWinRTExactHResultHandle_" +
-                    carriers.joinToString("_") { carrier -> carrier.name.lowercase() }.ifEmpty { "no_args" },
+                    carriers.joinToString("_") { it.name.lowercase() }.ifEmpty { "no_args" },
             )
-            file.declarations.filterIsInstance<IrField>().singleOrNull { candidate -> candidate.name == fieldName }
-                ?: pluginContext.irFactory.buildField {
-                    startOffset = ownerFunction.startOffset
-                    endOffset = ownerFunction.endOffset
-                    origin = IrDeclarationOrigin.DEFINED
-                    name = fieldName
-                    visibility = DescriptorVisibilities.PUBLIC
-                    type = createExactHResultHandle.owner.returnType
-                    isFinal = true
-                    isStatic = true
-                }.also { created ->
-                    created.parent = file
-                    val initializerBuilder = DeclarationIrBuilder(
-                        pluginContext,
-                        created.symbol,
-                        ownerFunction.startOffset,
-                        ownerFunction.endOffset,
-                    )
-                    val layouts = carriers.map { carrier ->
-                        requireNotNull(carrierLayouts[carrier]) {
-                            "No exact JVM FFM layout exists for closed carrier $carrier."
-                        }.get(initializerBuilder)
-                    }
-                    created.initializer = pluginContext.irFactory.createExpressionBody(
-                        initializerBuilder.irCall(createExactHResultHandle).apply {
-                            arguments[0] = initializerBuilder.irGetObject(handlesOwner)
-                            arguments[1] = initializerBuilder.irVararg(memoryLayoutType, layouts)
-                        },
-                    )
-                    file.declarations += created
-                }
+            visibility = DescriptorVisibilities.PRIVATE
+            type = createExactHResultHandle.owner.returnType
+            isFinal = true
+            isStatic = true
         }
+        field.parent = file
+        val initializer = DeclarationIrBuilder(pluginContext, field.symbol, ownerFunction.startOffset, ownerFunction.endOffset)
+        val layouts = carriers.map { carrier ->
+            requireNotNull(carrierLayouts[carrier]) {
+                "No exact JVM FFM layout exists for closed carrier $carrier."
+            }.get(initializer)
+        }
+        field.initializer = pluginContext.irFactory.createExpressionBody(
+            initializer.irCall(createExactHResultHandle).apply {
+                arguments[0] = initializer.irGetObject(handlesOwner)
+                arguments[1] = initializer.irVararg(memoryLayoutType, layouts)
+            },
+        )
+        file.declarations += field
         return builder.irGetField(null, field)
     }
 
@@ -542,16 +585,6 @@ private class JvmFfmSymbols private constructor(
             field?.let { builder.irGetField(null, it) } ?: builder.irCall(requireNotNull(getter))
     }
 
-    private class StaticObjectValue(
-        private val owner: IrClassSymbol,
-        private val field: IrField?,
-        private val getter: IrSimpleFunctionSymbol?,
-    ) {
-        fun get(builder: DeclarationIrBuilder): IrExpression =
-            field?.let { builder.irGetField(null, it) }
-                ?: builder.irCall(requireNotNull(getter)).apply { dispatchReceiver = builder.irGetObject(owner) }
-    }
-
     companion object {
         fun create(
             pluginContext: IrPluginContext,
@@ -564,7 +597,11 @@ private class JvmFfmSymbols private constructor(
             val methodHandle = pluginContext.findDirectClass(JAVA_METHOD_HANDLE_CLASS_ID, fromFile) ?: return null
             val valueLayout = pluginContext.findDirectClass(JAVA_VALUE_LAYOUT_CLASS_ID, fromFile) ?: return null
             val addressLayout = pluginContext.findDirectClass(JAVA_ADDRESS_LAYOUT_CLASS_ID, fromFile) ?: return null
-            val handles = pluginContext.findDirectClass(WINRT_JVM_FFM_HANDLES_CLASS_ID, fromFile) ?: return null
+            val segmentHandles = pluginContext.findDirectClass(WINRT_JVM_FFM_HANDLES_CLASS_ID, fromFile) ?: return null
+            // The nested word factory has its own JVM initialization boundary. Older
+            // runtimes expose the same entry on the object that owns the segment handles.
+            val handles = segmentHandles.owner.declarations.filterIsInstance<IrClass>()
+                .singleOrNull { it.name.asString() == "Words" }?.symbol ?: segmentHandles
             val exactHandle = handles.directFunction("createExactHResultWordHandle", listOf("kotlin.Array<out java.lang.foreign.MemoryLayout>"), "java.lang.invoke.MethodHandle") ?: return null
             fun staticLayoutValue(classId: ClassId, owner: IrClassSymbol, name: String): StaticValue? {
                 val property = owner.owner.declarations.filterIsInstance<IrProperty>()
@@ -587,18 +624,39 @@ private class JvmFfmSymbols private constructor(
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_SHORT") ?: return null),
                 WinRTProjectionCallSiteAbiCarrier.INT32 to
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_INT") ?: return null),
-                WinRTProjectionCallSiteAbiCarrier.INT64 to
-                    (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_LONG") ?: return null),
+                WinRTProjectionCallSiteAbiCarrier.INT64 to long,
                 WinRTProjectionCallSiteAbiCarrier.FLOAT32 to
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_FLOAT") ?: return null),
                 WinRTProjectionCallSiteAbiCarrier.FLOAT64 to
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_DOUBLE") ?: return null),
             )
             val intToLong = pluginContext.irBuiltIns.intClass.directFunction("toLong", emptyList(), "kotlin.Long") ?: return null
+            fun bridge(name: String, vararg arguments: String): IrSimpleFunctionSymbol? =
+                pluginContext.findDirectFunctions(
+                    CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier(name)), fromFile,
+                ).singleOrNull {
+                    it.owner.matchesCallSiteSignature(
+                        listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int", *arguments), "kotlin.Int",
+                    )
+                }
             return JvmFfmSymbols(
+                bridgeCalls = mapOf(
+                    null to bridge("winRTJvmInvokeVoid"),
+                    WinRTProjectionCallSiteAbiCarrier.INT32 to bridge("winRTJvmInvokeI32", "kotlin.Int"),
+                    WinRTProjectionCallSiteAbiCarrier.INT64 to bridge("winRTJvmInvokeI64", "kotlin.Long"),
+                    WinRTProjectionCallSiteAbiCarrier.ADDRESS to bridge("winRTJvmInvokePtr", "kotlin.Long"),
+                ),
                 memoryLayoutType = memoryLayout.owner.defaultType,
                 // Java platform types use nullable upper bounds in Kotlin IR.
                 memorySegmentOfAddress = memorySegment.directFunction("ofAddress", listOf("kotlin.Long"), "java.lang.foreign.MemorySegment?") ?: return null,
+                allMemory = segmentHandles.directField("ALL_MEMORY")
+                    ?: segmentHandles.owner.declarations.filterIsInstance<IrProperty>()
+                        .singleOrNull { it.name.asString() == "ALL_MEMORY" }?.backingField,
+                memorySegmentGetLong = memorySegment.directFunction(
+                    "get", listOf("java.lang.foreign.ValueLayout.OfLong?", "kotlin.Long"), "kotlin.Long",
+                ) ?: return null,
+                longPlus = pluginContext.irBuiltIns.longClass.directFunction("plus", listOf("kotlin.Long"), "kotlin.Long") ?: return null,
+                longShl = pluginContext.irBuiltIns.longClass.directFunction("shl", listOf("kotlin.Int"), "kotlin.Long") ?: return null,
                 memorySegmentReinterpret = memorySegment.directFunction("reinterpret", listOf("kotlin.Long"), "java.lang.foreign.MemorySegment?") ?: return null,
                 memorySegmentGetAddress = memorySegment.directFunction(
                     "get",
@@ -639,7 +697,9 @@ private class NativeCInteropSymbols private constructor(
     private val createPackedScalarResultThunk: IrSimpleFunctionSymbol,
     private val createScalarResultThunk: IrSimpleFunctionSymbol,
     private val createWideScalarResultThunk: IrSimpleFunctionSymbol,
+    private val wordHelpers: NativeWordHelpers<IrSimpleFunctionSymbol>,
     private val wideResultNoArgs: IrSimpleFunctionSymbol?,
+    private val hResultNoArgs: IrSimpleFunctionSymbol?,
     private val packedResultNoArgs: IrSimpleFunctionSymbol?,
     private val createReferenceScalarResultThunk: IrSimpleFunctionSymbol,
     private val scalarResultRecord: IrSimpleFunctionSymbol,
@@ -650,9 +710,8 @@ private class NativeCInteropSymbols private constructor(
     private val floatToRawBits: IrSimpleFunctionSymbol,
     private val doubleToRawBits: IrSimpleFunctionSymbol,
 ) {
-    private val supportFiles = WinRTAbiSupportFiles(useExistingFile = true)
-    private val calls = WinRTAbiCallFunctions(inline = true)
-    private val exactThunkFields = mutableMapOf<NativeThunkFieldKey, NativeThunkStorage>()
+    private val supportFiles = WinRTAbiSupportFiles()
+    private val thunkAccessors = mutableMapOf<NativeThunkFieldKey, IrSimpleFunctionSymbol>()
     fun emit(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
@@ -697,44 +756,6 @@ private class NativeCInteropSymbols private constructor(
         resultType = pluginContext.irBuiltIns.intType,
     )
 
-    private fun emitDirect(
-        builder: DeclarationIrBuilder,
-        pluginContext: IrPluginContext,
-        ownerFunction: IrSimpleFunction,
-        transport: NativeThunkTransport,
-        instance: IrExpression,
-        slot: IrExpression,
-        inputs: List<WinRTDirectCallInput>,
-        trailingWords: List<IrExpression> = emptyList(),
-        resultType: IrType,
-    ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
-        return emitThunkInvocation(
-            builder = builder,
-            pluginContext = pluginContext,
-            ownerFunction = ownerFunction,
-            transport = transport,
-            instance = instance,
-            slot = slot,
-            inputs = inputs,
-            words = words,
-            trailingWords = trailingWords,
-            resultType = resultType,
-        )
-    }
-
     fun emitScalarResult(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
@@ -767,19 +788,6 @@ private class NativeCInteropSymbols private constructor(
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
     ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
         return builder.irBlock(resultType = WINRT_RAW_ADDRESS_IR_TYPE(pluginContext)) {
             val record = irTemporary(
                 builder.irCall(scalarResultRecord),
@@ -788,7 +796,7 @@ private class NativeCInteropSymbols private constructor(
                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
             )
             val recordWord = builder.irCall(rawAddressToLong).apply { arguments[0] = builder.irGet(record) }
-            +(emitThunkInvocation(
+            +(emitDirect(
                 builder = builder,
                 pluginContext = pluginContext,
                 ownerFunction = ownerFunction,
@@ -796,8 +804,7 @@ private class NativeCInteropSymbols private constructor(
                 instance = instance,
                 slot = slot,
                 inputs = inputs,
-                words = words,
-                trailingWords = listOf(recordWord),
+                resultRecord = recordWord,
                 resultType = pluginContext.irBuiltIns.longType,
             ) ?: return null)
             +builder.irGet(record)
@@ -884,32 +891,16 @@ private class NativeCInteropSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
-    ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
-        return emitThunkInvocation(
-            builder = builder,
-            pluginContext = pluginContext,
-            ownerFunction = ownerFunction,
-            transport = NativeThunkTransport.PACKED_SCALAR_RESULT,
-            instance = instance,
-            slot = slot,
-            inputs = inputs,
-            words = words,
-            resultType = pluginContext.irBuiltIns.longType,
-        )
-    }
+    ): IrExpression? = emitDirect(
+        builder = builder,
+        pluginContext = pluginContext,
+        ownerFunction = ownerFunction,
+        transport = NativeThunkTransport.PACKED_SCALAR_RESULT,
+        instance = instance,
+        slot = slot,
+        inputs = inputs,
+        resultType = pluginContext.irBuiltIns.longType,
+    )
 
     private fun scalarWord(
         builder: DeclarationIrBuilder,
@@ -936,7 +927,7 @@ private class NativeCInteropSymbols private constructor(
 
     fun canInvokeWords(wordCount: Int): Boolean = invokesByArity.containsKey(wordCount + 2)
 
-    private fun emitThunkInvocation(
+    private fun emitDirect(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
         ownerFunction: IrSimpleFunction,
@@ -944,13 +935,13 @@ private class NativeCInteropSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
-        words: List<IrExpression>,
-        trailingWords: List<IrExpression> = emptyList(),
+        resultRecord: IrExpression? = null,
         resultType: IrType,
     ): IrExpression? {
         if (inputs.isEmpty()) {
             val getter = when (transport) {
                 NativeThunkTransport.WIDE_SCALAR_RESULT -> wideResultNoArgs
+                NativeThunkTransport.HRESULT -> hResultNoArgs
                 NativeThunkTransport.PACKED_SCALAR_RESULT -> packedResultNoArgs
                 else -> null
             }
@@ -961,31 +952,52 @@ private class NativeCInteropSymbols private constructor(
                 }
             }
         }
-        if (inputs.size > MAX_NATIVE_RECIPE_THUNK_INPUT_COUNT) return null
-        val invokeArguments = listOf(
-            builder.irCall(rawComPtrValueGetter).apply { arguments[0] = instance },
-            builder.irCall(intToLong).apply { arguments[0] = slot },
-        ) + words + trailingWords
-        val invoke = invokesByArity[invokeArguments.size] ?: return null
-        return calls.call(
-            builder, pluginContext, ownerFunction, supportFiles,
-            "native|" + transport.name + "|" + inputs.joinToString("|") { it.shape.fieldNameComponent },
-            invokeArguments, resultType,
-        ) { bodyBuilder, function, operands ->
-            val pointer = functionPointer(
-                builder = bodyBuilder,
-                pluginContext = pluginContext,
-                address = thunkField(bodyBuilder, pluginContext, function, transport, inputs),
-                parameterTypes = operands.map(IrExpression::type),
-                resultType = resultType,
-            )
-            bodyBuilder.irCall(invoke, resultType).apply {
-                (operands.map(IrExpression::type) + resultType).forEachIndexed { index, type ->
-                    typeArguments[index] = type
-                }
-                this.arguments[0] = pointer
-                operands.forEachIndexed { index, argument -> this.arguments[index + 1] = argument }
+        val input = inputs.singleOrNull()
+        if (input?.kind == WinRTDirectCallInputKind.INTEGER_OR_ADDRESS) {
+            val helper = when (transport) {
+                NativeThunkTransport.HRESULT -> wordHelpers.hResult
+                NativeThunkTransport.WIDE_SCALAR_RESULT -> wordHelpers.wideResult
+                else -> null
             }
+            if (helper != null) {
+                val word = scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null
+                return builder.irCall(helper).apply {
+                    arguments[0] = instance
+                    arguments[1] = slot
+                    arguments[2] = word
+                }
+            }
+        }
+        if (inputs.size > MAX_NATIVE_RECIPE_THUNK_INPUT_COUNT) return null
+        val invokeArguments = ArrayList<IrExpression>(inputs.size + 3)
+        invokeArguments += builder.irCall(rawComPtrValueGetter).apply { arguments[0] = instance }
+        invokeArguments += builder.irCall(intToLong).apply { arguments[0] = slot }
+        for (input in inputs) {
+            // An HSTRING occupies one ABI position, but its pinned view needs two transport words.
+            if (input.kind == WinRTDirectCallInputKind.HSTRING) {
+                invokeArguments += scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
+                    ?: return null
+                invokeArguments += scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
+                    ?: return null
+            } else {
+                invokeArguments += scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null
+            }
+        }
+        if (resultRecord != null) invokeArguments += resultRecord
+        val invoke = invokesByArity[invokeArguments.size] ?: return null
+        // Native serializes the inlined pointer call in each body. Emit that IR directly
+        // and share only the thunk address. A body-only call shape must not add a public
+        // inline function to the KLIB declarations seen by downstream modules.
+        val parameterTypes = invokeArguments.map(IrExpression::type)
+        val pointer = functionPointer(
+            builder, pluginContext, thunkField(builder, pluginContext, ownerFunction, transport, inputs),
+            parameterTypes, resultType,
+        )
+        return builder.irCall(invoke, resultType).apply {
+            parameterTypes.forEachIndexed { index, type -> typeArguments[index] = type }
+            typeArguments[parameterTypes.size] = resultType
+            arguments[0] = pointer
+            invokeArguments.forEachIndexed { index, argument -> arguments[index + 1] = argument }
         }
     }
 
@@ -998,16 +1010,15 @@ private class NativeCInteropSymbols private constructor(
     ): IrExpression {
         val source = ownerFunction.abiContainingFile()
             ?: error("kotlin-winrt could not locate the Native call site's file owner.")
-        val file = supportFiles.file(source, "native|" + transport.name + "|" +
-            inputs.joinToString("|") { it.shape.fieldNameComponent })
-        val key = NativeThunkFieldKey(file, transport, inputs.map { input -> input.shape })
-        val storage = exactThunkFields.getOrPut(key) {
+        val file = supportFiles.nativeFile(source)
+        val key = NativeThunkFieldKey(file, transport, inputs.size, inputs.encodedKinds())
+        val accessor = thunkAccessors.getOrPut(key) {
             val ownerName = file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
             val ownerIdentity = supportFiles.identity(file, "native-owner|${file.packageFqName}|$ownerName")
 
             val fieldName = Name.identifier(
                 "kotlinWinRT${transport.fieldNameComponent}Thunk_" +
-                    inputs.joinToString("_") { input -> input.shape.fieldNameComponent }.ifEmpty { "no_args" } +
+                    inputs.joinToString("_") { input -> input.kind.name.lowercase() }.ifEmpty { "no_args" } +
                     "_" + ownerIdentity,
             )
             val accessorName = Name.identifier(fieldName.asString() + "Address")
@@ -1016,7 +1027,7 @@ private class NativeCInteropSymbols private constructor(
             val existingAccessor = file.declarations.filterIsInstance<IrSimpleFunction>()
                 .singleOrNull { candidate -> candidate.name == accessorName }
             if (existingField != null && existingAccessor != null) {
-                NativeThunkStorage(existingField, existingAccessor)
+                existingAccessor.symbol
             } else {
                 val createdField = pluginContext.irFactory.buildField {
                     startOffset = ownerFunction.startOffset
@@ -1044,7 +1055,7 @@ private class NativeCInteropSymbols private constructor(
                     endOffset = ownerFunction.endOffset
                     origin = IrDeclarationOrigin.DEFINED
                     name = accessorName
-                    visibility = DescriptorVisibilities.PUBLIC
+                    visibility = DescriptorVisibilities.INTERNAL
                     returnType = pluginContext.irBuiltIns.longType
                 }.also { created ->
                     created.parent = file
@@ -1073,8 +1084,8 @@ private class NativeCInteropSymbols private constructor(
                                     val createdAddress = irTemporary(
                                         accessorBuilder.irCall(rawAddressValueGetter).apply {
                                             arguments[0] = accessorBuilder.irCall(factory(transport)).apply {
-                                                arguments[0] = accessorBuilder.irInt(inputs.size)
-                                                arguments[1] = accessorBuilder.irLong(inputs.floatingPointKinds())
+                                                arguments[0] = accessorBuilder.irInt(key.inputCount)
+                                                arguments[1] = accessorBuilder.irLong(key.encodedKinds)
                                             }
                                         },
                                         nameHint = "createdThunkAddress",
@@ -1094,10 +1105,10 @@ private class NativeCInteropSymbols private constructor(
                 }
                 file.declarations += createdField
                 file.declarations += createdAccessor
-                NativeThunkStorage(createdField, createdAccessor)
+                createdAccessor.symbol
             }
         }
-        return builder.irCall(storage.accessor.symbol)
+        return builder.irCall(accessor)
     }
 
     private fun factory(transport: NativeThunkTransport): IrSimpleFunctionSymbol = when (transport) {
@@ -1279,7 +1290,13 @@ private class NativeCInteropSymbols private constructor(
                 createPackedScalarResultThunk,
                 createScalarResultThunk,
                 createWideScalarResultThunk,
+                resolveNativeWordHelpers { name, parameters, result ->
+                    pluginContext.findDirectFunctions(
+                        CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier(name)), fromFile,
+                    ).singleOrNull { it.owner.matchesCallSiteSignature(parameters, result) }
+                },
                 noInputGetter("winRTWideResultNoArgs", KOTLINX_CINTEROP_VECTOR128_FQ_NAME),
+                noInputGetter("winRTNativeHResultNoArgs", KOTLIN_INT_FQ_NAME),
                 noInputGetter("winRTPackedResultNoArgs", KOTLIN_LONG_FQ_NAME),
                 createReferenceScalarResultThunk,
                 scalarResultRecord,
@@ -1307,23 +1324,10 @@ private enum class NativeThunkTransport(
 private data class NativeThunkFieldKey(
     val file: IrFile,
     val transport: NativeThunkTransport,
-    val inputs: List<NativeThunkInputShape>,
+    // The factory uses two bits per input. Count distinguishes trailing integer or address words.
+    val inputCount: Int,
+    val encodedKinds: Long,
 )
-
-private data class NativeThunkStorage(
-    val field: IrField,
-    val accessor: IrSimpleFunction,
-)
-
-private data class NativeThunkInputShape(
-    val kind: WinRTDirectCallInputKind,
-) {
-    val fieldNameComponent: String
-        get() = kind.name.lowercase()
-}
-
-private val WinRTDirectCallInput.shape: NativeThunkInputShape
-    get() = NativeThunkInputShape(kind)
 
 private val WinRTProjectionCallSiteAbiCarrier.directInputKind: WinRTDirectCallInputKind
     get() = when (this) {
@@ -1332,7 +1336,7 @@ private val WinRTProjectionCallSiteAbiCarrier.directInputKind: WinRTDirectCallIn
         else -> WinRTDirectCallInputKind.INTEGER_OR_ADDRESS
     }
 
-private fun List<WinRTDirectCallInput>.floatingPointKinds(): Long =
+private fun List<WinRTDirectCallInput>.encodedKinds(): Long =
     foldIndexed(0L) { index, encoded, input ->
         val bits = when (input.kind) {
             WinRTDirectCallInputKind.FLOAT32 -> 1L
@@ -1443,23 +1447,17 @@ private fun IrClassSymbol.directField(name: String): IrField? =
     owner.declarations.filterIsInstance<IrField>().singleOrNull { it.name.asString() == name }
 
 private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
-private val WINRT_COM_VTABLE_INVOKER_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("ComVtableInvoker"))
 private val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")
 private val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
 private val WINRT_RAW_COM_PTR_CLASS_ID = ClassId.topLevel(WINRT_RAW_COM_PTR_FQ_NAME)
 private val WINRT_RAW_ADDRESS_CLASS_ID = ClassId.topLevel(WINRT_RAW_ADDRESS_FQ_NAME)
-private val WINRT_PLATFORM_ABI_CLASS_ID = ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("PlatformAbi"))
 private val WINRT_JVM_FFM_HANDLES_CLASS_ID =
     ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("WinRTJvmFfmDowncallHandles"))
-private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeScalarScratchFrame"))
 private val JAVA_FOREIGN_PACKAGE_FQ_NAME = FqName("java.lang.foreign")
 private val JAVA_MEMORY_SEGMENT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("MemorySegment"))
 private val JAVA_MEMORY_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("MemoryLayout"))
 private val JAVA_VALUE_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("ValueLayout"))
 private val JAVA_ADDRESS_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("AddressLayout"))
-private val JAVA_ADDRESS_LAYOUT_FQ_NAME = FqName("java.lang.foreign.AddressLayout")
 private val JAVA_METHOD_HANDLE_CLASS_ID = ClassId(FqName("java.lang.invoke"), Name.identifier("MethodHandle"))
 private val KOTLINX_CINTEROP_PACKAGE_FQ_NAME = FqName("kotlinx.cinterop")
 private val KOTLINX_CINTEROP_CPOINTER_CLASS_ID =
@@ -1468,8 +1466,6 @@ private val KOTLINX_CINTEROP_CFUNCTION_CLASS_ID =
     ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("CFunction"))
 private val KOTLINX_CINTEROP_VECTOR128_FQ_NAME = FqName("kotlinx.cinterop.Vector128")
 private val KOTLINX_CINTEROP_VECTOR128_CLASS_ID = ClassId.topLevel(KOTLINX_CINTEROP_VECTOR128_FQ_NAME)
-private val KOTLINX_CINTEROP_COPAQUE_CLASS_ID =
-    ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("COpaque"))
 private val KOTLIN_NATIVE_INTERNAL_PACKAGE_FQ_NAME = FqName("kotlin.native.internal")
 private val KOTLIN_NATIVE_PTR_CLASS_ID =
     ClassId(KOTLIN_NATIVE_INTERNAL_PACKAGE_FQ_NAME, Name.identifier("NativePtr"))
@@ -1487,3 +1483,13 @@ private val KOTLIN_ULONG_CLASS_ID = ClassId.topLevel(KOTLIN_ULONG_FQ_NAME)
 private val KOTLIN_BYTE_CLASS_ID = ClassId.topLevel(KOTLIN_BYTE_FQ_NAME)
 private val KOTLIN_SHORT_CLASS_ID = ClassId.topLevel(KOTLIN_SHORT_FQ_NAME)
 private val KOTLIN_INT_CLASS_ID = ClassId.topLevel(KOTLIN_INT_FQ_NAME)
+
+internal class NativeWordHelpers<T>(val hResult: T?, val wideResult: T?)
+
+internal fun <T> resolveNativeWordHelpers(resolve: (String, List<String>, String) -> T?): NativeWordHelpers<T> {
+    val parameters = listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int", "kotlin.Long")
+    return NativeWordHelpers(
+        resolve("winRTNativeHResultWord", parameters, "kotlin.Int"),
+        resolve("winRTNativeWideResultWord", parameters, "kotlinx.cinterop.Vector128"),
+    )
+}

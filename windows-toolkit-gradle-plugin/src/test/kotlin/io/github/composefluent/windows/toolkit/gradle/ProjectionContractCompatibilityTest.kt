@@ -15,6 +15,33 @@ import org.junit.rules.TemporaryFolder
 class ProjectionContractCompatibilityTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun each_worker_reads_each_dependency_once_and_does_not_retain_it_for_the_next_worker() {
+        val file = currentIdentity("""{"projectionShapeVersion":1,
+            "projectedTypes":["$HIDDEN_QUERY_INTERFACE"], "internalProjectedTypes":["$HIDDEN_QUERY_INTERFACE"],
+            "sourceAdditions":["Example.Extension"], "authoredTypes":["Example.Model"],
+            "authoringMetadataIndexRows":["Example.Model\tRuntimeClass\t\t"],
+            "nugetPackages":["Example@1.0"], "authoredMetadataRecords":[{"fileName":"Example.winmd","contentBase64":"YQ=="}],
+            "authoredHostManifestRecords":[{"assemblyName":"Example","activatableClassTargets":{"Example.Host":"app"}}]}""")
+        var reads = 0
+        val dependencies = ProjectionDependencyInputs(listOf(file, file)) {
+            reads++
+            readProjectionIdentityDocument(it)
+        }
+        file.writeText("invalid")
+        dependencies.validateOwnership()
+        assertEquals(listOf("Example@1.0"), dependencies.nugetPackages)
+        assertEquals("Example.winmd", dependencies.authoredMetadata.single().fileName)
+        assertEquals(setOf("Example.Extension"), dependencies.sourceAdditions)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE, "Example.Model"), dependencies.surfaceTypes.toSet())
+        val model = projectionVisibilityModel()
+        assertTrue(dependencies.metadataIndex(model).any { it.qualifiedName == "Example.Model" })
+        val (projected, internal) = dependencies.projectedTypes(model)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE, "Example.Model", "Example.Host"), projected)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE), internal)
+        assertEquals(1, reads)
+        assertThrows(IllegalStateException::class.java) { ProjectionDependencyInputs(listOf(file)) }
+    }
+
     @Test fun linked_component_payload_does_not_change_the_projection_contract_owner() {
         // CsWinRT's compiled-reference handoff must keep matching the published
         // contract after an implementation binary is added for component hosting.
@@ -56,6 +83,16 @@ class ProjectionContractCompatibilityTest {
         }
     }
 
+    @Test fun runtime_abi_1_dependencies_keep_their_ownership_under_abi_2() {
+        val old = identity("""{
+            "schemaVersion":1,"projectionShapeVersion":$CURRENT_PROJECTION_SHAPE_VERSION,
+            "projectionOwner":"test:legacy","projectionOwnerVersion":"1",
+            "projectionRuntimeAbiVersion":1,"projectionCompilerProtocolVersion":$WINRT_PROJECTION_COMPILER_PROTOCOL_VERSION,
+            "projectedTypes":["Example.Button"]
+        }""")
+        assertEquals(listOf("Example.Button"), readProjectionSurfaceIdentity(old).currentShapeProjectedTypes())
+    }
+
     @Test fun invalid_and_partial_versions_are_not_accepted_as_legacy() {
         for (value in listOf("null", "-1", "0", "1.5", "\"1\"", "{}", "true")) {
             val file = identity("""{"projectionShapeVersion":$value}""")
@@ -83,6 +120,33 @@ class ProjectionContractCompatibilityTest {
         assertEquals(listOf("Example.Button"), readProjectionSurfaceIdentity(file).currentShapeProjectedTypes())
         val nestedOnly = currentIdentity("""{"projectionShapeVersion":1,"extension":{"projectedTypes":["Nested.Wrong"]}}""")
         assertEquals(emptyList<String>(), readProjectionSurfaceIdentity(nestedOnly).currentShapeProjectedTypes())
+    }
+
+    @Test fun packaging_and_compilation_use_top_level_records_and_keep_valid_rows_in_order() {
+        val file = currentIdentity("""{"projectionShapeVersion":1,
+            "extension":{"compilerSupportFileRecords":[],"runtimeAssetRecords":[]},
+            "runtimeAssetRecords":[null,{},{"fileName":"\u0041.dll","contentBase64":"YQ=="}],
+            "xamlSchemaRecords":[{"fileName":"Example.winmd","contentBase64":"Yg=="}],
+            "compilerSupportFileRecords":[
+              {"group":"g","fileName":"compiler-support.tsv","content":"kind\tclassName\tsourceFile\tentries\nxaml-type-registrar\tExample.Widget\txaml-type-registrars.tsv\t2\n"},
+              {"group":"g","fileName":"xaml-type-registrars.tsv","content":"className\nExample.\u0042eta\nExample.Alpha\n"},
+              {"fileName":"xaml-type-registrars.tsv","content":"className\nIgnored.MissingGroup\n"}
+            ]}""")
+        val project = ProjectBuilder.builder().withProjectDir(temporary.newFolder()).build()
+        val task = project.tasks.create("mergeSupport", MergeWinRTCompilerSupportTask::class.java)
+        task.dependencyIdentityFiles.from(file)
+        task.outputDirectory.set(project.layout.buildDirectory.dir("merged"))
+        task.merge()
+        assertEquals(listOf("className", "Example.Beta", "Example.Alpha"),
+            task.outputDirectory.file("xaml-type-registrars.tsv").get().asFile.readLines())
+        assertEquals("A.dll", readDependencyRuntimeAssetRecords(file).single().fileName)
+        val (schemas, names) = readDependencyXamlInputs(listOf(file), preview = true)
+        assertEquals("Example.winmd", schemas.single().fileName)
+        assertEquals(listOf("Example.Alpha", "Example.Beta"), names)
+        assertTrue(readDependencyXamlInputs(listOf(file), preview = false).second.isEmpty())
+        file.writeText("{")
+        assertThrows(IllegalStateException::class.java) { task.merge() }
+        assertThrows(IllegalStateException::class.java) { readDependencyXamlInputs(listOf(file), preview = true) }
     }
 
     @Test fun malformed_ownership_lists_never_silently_drop_dependencies() {

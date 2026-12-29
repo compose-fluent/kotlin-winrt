@@ -154,8 +154,16 @@ tasks.matching { task -> task.name == "mingwX64MainKlibrary" || task.name == "mi
     dependsOn(verifyMingwX64ProjectionThunkAccessors)
 }
 
-tasks.named("check") {
+val verifyLocalProjectionAbi by tasks.registering {
+    group = "verification"
+    description = "Checks locally generated JVM and Native bindings without publishing prebuilt SDKs."
     dependsOn(auditGeneratedWinRTProjectionOutput)
+    dependsOn(verifyMingwX64ProjectionCallSiteDirectLowering)
+    dependsOn(verifyMingwX64ProjectionThunkAccessors)
+}
+
+tasks.named("check") {
+    dependsOn(verifyLocalProjectionAbi)
 }
 
 windows {

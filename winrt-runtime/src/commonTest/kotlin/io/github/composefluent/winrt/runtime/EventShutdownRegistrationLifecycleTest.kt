@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import windows.foundation.EventRegistrationToken
 
 class EventShutdownRegistrationLifecycleTest {
@@ -27,9 +28,12 @@ class EventShutdownRegistrationLifecycleTest {
                 try {
                     owner.queryInterface(owner.interfaceId).getOrThrow().use { original ->
                         assertEquals(pointer, original.pointer.asRawAddress())
+                        // Reuse the very first record at the new publisher too. Its
+                        // identity must not authorize the displaced registration.
+                        if (retirePublisher) EventSourceCache.create(original, 41, current.getWeakReferenceForCache())
                         EventSourceCache.create(original, 41, old.getWeakReferenceForCache())
                         EventSourceShutdownRegistry.registerCallback(
-                            original, old.getWeakReferenceForCache(), EventRegistrationToken(1), remove,
+                            original, old, EventRegistrationToken(1), remove,
                         )
                     }
                     // Force the same address and index without relying on allocator reuse.
@@ -65,7 +69,7 @@ class EventShutdownRegistrationLifecycleTest {
                 val removed = mutableListOf<Long>()
                 lateinit var remove: (ComObjectReference, EventRegistrationToken) -> Unit
                 fun register(index: Int): AutoCloseable = EventSourceShutdownRegistry.registerCallback(
-                    owner, states[index].getWeakReferenceForCache(), EventRegistrationToken((index + 1).toLong()), remove,
+                    owner, states[index], EventRegistrationToken((index + 1).toLong()), remove,
                 )
                 remove = { _, token ->
                     removed += token.value
@@ -105,21 +109,22 @@ class EventShutdownRegistrationLifecycleTest {
             host.createPrimaryReference().use { owner ->
                 val oldState = State(owner.pointer.asRawAddress(), 600)
                 val newState = State(owner.pointer.asRawAddress(), 601)
-                val removed = mutableListOf<Long>()
-                val remove: (ComObjectReference, EventRegistrationToken) -> Unit = { _, token -> removed += token.value }
+                val expected = EventRegistrationToken(2)
+                val removed = mutableListOf<EventRegistrationToken>()
+                val remove: (ComObjectReference, EventRegistrationToken) -> Unit = { _, token -> removed += token }
                 val old = EventSourceShutdownRegistry.registerCallback(
-                    owner, oldState.getWeakReferenceForCache(), EventRegistrationToken(1), remove,
+                    owner, oldState, EventRegistrationToken(1), remove,
                 )
                 try {
                     EventSourceShutdownRegistry.clearForTests()
                     val current = EventSourceShutdownRegistry.registerCallback(
-                        owner, newState.getWeakReferenceForCache(), EventRegistrationToken(2), remove,
+                        owner, newState, expected, remove,
                     )
                     try {
                         old.close()
                         old.close()
                         EventSourceShutdownRegistry.closeAllForTests()
-                        assertEquals(listOf(2L), removed)
+                        assertSame(expected, removed.single())
                     } finally {
                         current.close()
                     }

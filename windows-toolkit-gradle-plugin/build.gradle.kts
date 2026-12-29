@@ -64,8 +64,8 @@ val mingwPackageTestRuntime by configurations.creating {
 }
 val toolProjects = listOf(
     projects.ideModel,
-    projects.winrtAuthoring, projects.winrtRuntime, projects.winrtRuntime.contracts,
-    projects.winrtMetadata, projects.winrtGenerator,
+    projects.winrtRuntime.contracts,
+    projects.winrtMetadata,
     projects.winrtCompilerPlugin, projects.winrtCompilerPlugin.callsiteContract,
     projects.winrtCompilerPlugin.callsiteLowering,
 )
@@ -76,6 +76,12 @@ listOf("compileClasspath", "testCompileClasspath", "testRuntimeClasspath").forEa
 dependencies {
     compileOnly(gradleApi())
     mingwPackageTestRuntime(projects.winrtRuntime)
+    // Preview hosts and TestKit need the actual runtime. Plugin sources only use contracts.
+    compileOnly(project(path = ":winrt-generator", configuration = "generatorCompileClasses"))
+    listOf(projects.winrtAuthoring, projects.winrtRuntime, projects.winrtGenerator).forEach { tool ->
+        embeddedTools(tool)
+        testImplementation(tool)
+    }
     toolProjects.forEach { tool ->
         compileOnly(tool)
         embeddedTools(tool)
@@ -170,14 +176,14 @@ tasks.named<ProcessResources>("processResources") {
 // Resolve the real published plugin graph: TestKit's injected classloader otherwise
 // pins KGP or cannot see the consumer's KGP. Keep every publication under build/.
 val compilerCompatibilityRepository = layout.buildDirectory.dir("compiler-compatibility-repository")
+val toolchainLibraries = listOf(project(":winrt-metadata"), project(":winrt-generator")) +
+    project(":winrt-compiler-plugin").allprojects
+tasks.register("publishToolchainLibrariesToIdeToolchainRepository") {
+    dependsOn(toolchainLibraries.map { "${it.path}:publishMavenPublicationToIdeToolchainRepository" })
+}
 val compilerCompatibilityProjects = listOf(
-    project,
-    project(":winrt-runtime:contracts"), project(":winrt-runtime"), project(":winrt-authoring"), project(":winrt-metadata"), project(":winrt-generator"),
-    project(":winrt-compiler-plugin"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-0"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-20"),
-    project(":winrt-compiler-plugin:callsite-contract"), project(":winrt-compiler-plugin:callsite-lowering"),
-    project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0"),
-    project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20"),
-)
+    project, project(":winrt-runtime:contracts"), project(":winrt-runtime"), project(":winrt-authoring"),
+) + toolchainLibraries
 compilerCompatibilityProjects.forEach { library ->
     library.pluginManager.withPlugin("maven-publish") {
         library.extensions.configure<PublishingExtension> {
@@ -208,7 +214,9 @@ tasks.register<Test>("compilerCompatibilityTest") {
 
 tasks.named<Test>("test") {
     exclude("**/KotlinCompilerCompatibilityTest.class")
-    val packageRuntime = mingwPackageTestRuntime
+    systemProperty("winrt.test.offline", gradle.startParameter.isOffline)
+    // Keep the dependency lazy without capturing a Configuration in the test action.
+    val packageRuntime = files(mingwPackageTestRuntime)
     inputs.files(packageRuntime).withPropertyName("mingwPackageTestRuntime").withNormalizer(ClasspathNormalizer::class)
     doFirst { systemProperty("winrt.test.mingwRuntime", packageRuntime.asPath) }
 }

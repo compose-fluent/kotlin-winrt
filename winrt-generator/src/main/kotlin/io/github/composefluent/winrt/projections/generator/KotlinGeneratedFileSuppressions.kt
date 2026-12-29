@@ -4,18 +4,12 @@ import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 
-internal fun FileSpec.Builder.addGeneratedProjectionSuppressions(): FileSpec.Builder =
-    addAnnotation(generatedProjectionSuppressAnnotation())
-
-internal fun FileSpec.Builder.addGeneratedProjectionAtomicOptIn(): FileSpec.Builder =
-    addAnnotation(
-        AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
-            .addMember(
-                "%T::class",
-                ClassName("kotlin.concurrent.atomics", "ExperimentalAtomicApi"),
-            )
-            .build(),
-    )
+internal fun FileSpec.Builder.addGeneratedProjectionSuppressions(atomic: Boolean = false): FileSpec.Builder {
+    val optIn = AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+        .addMember("%T::class", ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi"))
+    if (atomic) optIn.addMember("%T::class", ClassName("kotlin.concurrent.atomics", "ExperimentalAtomicApi"))
+    return addAnnotation(generatedProjectionSuppressAnnotation()).addAnnotation(optIn.build())
+}
 
 internal fun generatedProjectionSuppressAnnotation(): AnnotationSpec =
     AnnotationSpec.builder(Suppress::class)

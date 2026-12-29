@@ -51,11 +51,14 @@ Gradle builds running on JDK 21 can declare the Windows toolkit with `apply fals
 
 ## Dependency setup
 
+Follow the [repository configuration](QUICKSTART.md#1-resolve-the-gradle-plugin) in the quick start.
+
 `type` and `namespace` are optional projection filters. An explicit local WinMD input
 without either filter keeps its complete projection surface, including when other libraries
 already own dependency types. Dependency and authoring roots expand an explicit filter;
-they never turn an unfiltered input into a dependency-only selection. Reuse published SDK
-projections for routine consumers; generating an entire SDK locally still has an initial cost.
+they never turn an unfiltered input into a dependency-only selection. Start with the types your
+project uses and share their generated declarations in one library. Generating the entire SDK
+increases the cost of the first build.
 With explicit filters, authored base types, interfaces, overrides and activation/static factories
 are additional roots for both reference and implementation declarations. Their metadata signature
 closure is retained. Types reached only through dynamic names must be included explicitly (or
@@ -89,6 +92,12 @@ and `projectionCompilerProtocolVersion` for compiler support descriptors. SDK an
 versions are separate. The toolkit rejects unsupported explicit versions before using a
 dependency's type ownership or merging its compiler support; it cannot safely regenerate
 types already defined by an incompatible library.
+
+New projections require runtime ABI 2 for shared call cleanup, type registration and
+dispatcher support. Use matching versions of the toolkit, runtime and runtime contracts
+at compile time and at deployment. The ABI 2 toolkit accepts dependencies built for
+runtime ABI 1 when the projection shape and compiler protocol still match. Replacing
+the runtime with an older binary after compilation can fail during a COM call.
 
 Ownership lists are read from top-level JSON arrays and malformed lists are rejected.
 Identities declare `projectionOwner` (group and archive name) and `projectionOwnerVersion`.
@@ -126,37 +135,33 @@ libraries, rejecting missing or incompatible markers. Overriding the runtime dep
 therefore cannot bypass validation by keeping a newer toolkit installed.
 Kotlin compiler/KLIB compatibility and shared publication ownership are separate checks.
 
-Local JVM projection compilations produce a separate reference class directory using the
-matching Kotlin compiler's `jvm-abi-gen` plugin. Business compilations use that reference
-directory (including Kotlin metadata and inline bodies), while archives and execution use
-the implementation classes. Changes to ordinary projection method bodies therefore do not
-change the business compiler's projection input. Reference classes are compile-only and
-must never replace implementation classes on the runtime classpath.
+Local JVM builds compile the projection once. Even a compile-only request for business
+code requires the implementation compilation on a cold build. In the same invocation,
+the matching Kotlin compiler's `jvm-abi-gen` plugin emits a separate ABI directory.
+Business compilation uses that directory for both its classpath and Kotlin friend paths.
+It contains Kotlin metadata and required inline bodies. Ordinary method bodies stay in
+the implementation classes used for packaging and execution. Reference classes are
+compile-only and must never replace implementation classes on the runtime classpath.
 
 `generateWinRTReferenceProjections` derives declarations from the same KotlinPoet tree as
-the implementation. `compileKotlinWinRTProjectionJvmReference` compiles them independently;
-business compilation does not require the full projection compilation. Inline bodies,
-default expressions, constants, delegation metadata and inbound compiler recipes are retained.
-Support sources without a structured declaration tree currently retain their original bodies.
+the implementation. IDE import, prebuilt SDK projections and Native compilation still use
+those declarations. `compileKotlinWinRTProjectionJvmReference` remains available to compile
+them independently. This path plans the complete selected surface and retains inline bodies,
+default expressions, constants, delegation metadata and inbound compiler recipes.
+Support sources without a structured declaration tree retain their original bodies.
 The CLI exposes the same generation mode as `--reference`.
-
-Reference generation still plans the complete selected declaration surface. It is not FIR
-declaration injection or method-level reachability compilation. A producer's first build may
-compile both reference and implementation artifacts, so the split does not promise a faster
-first source build. Reusing published SDK owners, avoiding implementation work during import,
-and keeping implementation-only changes out of consumer contracts are the intended savings.
 
 `verifyKotlinWinRTProjectionJvmReferenceAbi` compares the two compiler-produced ABI inventories,
 including Kotlin metadata and inline code, excluding debug locations and declaration-free file
 facades. Run it when changing generator rules. Other JVM target names use the corresponding
 task suffix.
 
-JVM API variants publish a `winrt-reference` JAR containing both the independent projection
-and the main compilation's Kotlin overlays, metadata and inline code. The main compilation
-remains incremental: unchanged reference files survive partial compilation and deleted types
+JVM API variants publish a `winrt-reference` JAR containing the same projection ABI used by
+the producer's business compilation plus its Kotlin overlays, metadata and inline code.
+During incremental business compilation, unchanged reference files survive and deleted types
 are pruned against the implementation output. Java overlays are included conservatively with
 their bodies. Runtime variants keep the implementation JAR. Gradle Module Metadata preserves
-this selection and transitive dependencies; Maven/POM-only consumers use the implementation
+this selection and transitive dependencies. Maven/POM-only consumers use the implementation
 JAR for both compilation and runtime. Never place the `winrt-reference` classifier on a runtime
 classpath. Project consumers selecting the classes variant receive the same complete surface.
 
@@ -245,17 +250,34 @@ Native CCW input discovery follows retained instance bindings and converges with
 type/inheritance demand closure. A required CCW retains its complete interface and discovers
 further parameter dependencies before emission. Unused instance signatures no longer root
 CCW factories and marshaling bodies. Static paths and unknown bindings remain conservative.
+After that analysis, the generator follows the remaining signatures a second time.
+Types and closed generic helpers reachable only through omitted members can drop out of
+the implementation KLIB. Declaration planning still uses every original signature to
+preserve overload names, delegate shapes and vtable slots. In `demand-report.txt`,
+`contract-types` counts the initial closure and `closure` counts the implementation
+closure. Each owner's line counts only the types supplied by that owner.
 Native usage manifests also distinguish construction from type references. Activation and
 composable factories, their constructors and marshaling call sites are emitted only for
 constructed types, exposed inheritance and name-based uses, including the required base chain.
-RCW wrapping, public reference contracts and original ABI slots remain unchanged. Producers
-with older usage manifests must be rebuilt so missing construction data cannot cause unsafe pruning.
+The mandatory Native usage format is v4. Rebuild producers that predate its construction records.
+Each current business producer pairs its `.winrt-uses` with an optional `.winrt-evidence` artifact.
+Both belong to the same Gradle component. The evidence digest covers the canonical v4 data and
+the evidence rows. A mismatched pair fails the build. Publication replaces resolved Kotlin call
+signatures with a conservative `projected-call` marker so private receiver types stay local.
+
+Only a final executable with complete evidence from every business compilation can omit
+dynamic RCW factory registrations. It must have a projected class literal and no projected
+values, calls, construction, external exposure or open boundary. This decision covers the
+whole link. A v4 dependency with no evidence, even an empty one, keeps factories. Shared
+libraries, components and incomplete compiler scans also retain them. Unused generated
+window interop objects have no eager initializer. Referencing one opens the boundary again.
+The implementation compiler checks any local `native-projection-identities.tsv` against its
+producer, registrar and actual companions. Older sources keep their strict layout checks.
 Business inheritance, ABI input interfaces, protected/overridable WinRT
 callbacks, generic and mapped adapters retain their required complete surfaces automatically.
-Factories, metadata and marshaling helpers remain conservative. Type signatures still participate
-in the full metadata closure; original ABI slots are never compacted or renumbered. Full reference
-contracts and published library identities remain unchanged: only the final local implementation
-KLIB is sliced, after merging the usage manifests from every business dependency. These private
+Type signatures still participate in the full metadata closure. ABI slots keep their original
+numbers. Full reference contracts and published library identities remain unchanged. Only
+the final local implementation KLIB is sliced after merging business demand. These private
 KLIBs must not be published as substitutes for the complete reference contracts/recipes.
 Implementation KLIBs compile in owner dependency order against the corresponding sliced dependency
 KLIBs, so cross-owner interface obligations agree at compilation and linking. Business compilations
@@ -263,9 +285,10 @@ continue to use complete references. Registration bookkeeping is injected after 
 so generated type-name literals do not accidentally retain an owner's entire member surface.
 Within one Gradle build, consumers with identical generated sources, support manifests,
 dependency contents, compiler/plugin inputs and compiler options reuse the successful implementation
-compilation. Concurrent consumers wait for that result; different demand inputs compile separately.
-This reuse requires no configuration and adds no persistent cache across builds. Normal Gradle
-up-to-date checks still apply to each consumer's outputs.
+compilation. Concurrent consumers wait for that result. Gradle build caching also permits
+content-verified local reuse across builds, scoped to the project and owner. Both
+`--no-build-cache` and `--rerun-tasks` disable that persistent reuse. A business-only change
+with the same merged v4 demand and factory decision can reuse the generated sources.
 Changing the selected members regenerates the implementation before linking. Stale usage manifests
 fail with a rebuild diagnostic; they are never interpreted as an empty instance demand set.
 An exclusive interface used only as a static factory's ABI retains its declarations, IID and
@@ -274,6 +297,28 @@ omits that proxy only when no business type/member reference, ordinary signature
 edge or non-static factory role requires the projected interface. The original metadata model
 remains intact for static call planning and cross-library contract identity.
 DLLs can still retain more of this bounded graph than executables.
+
+To inspect the decision for a Release executable, run the diagnostic task for its binary.
+
+```powershell
+.\gradlew.bat :winui-gallery:explainReleaseExecutableWinRTDemand --configuration-cache
+```
+
+The task reads the same recipes and business evidence as the implementation task. It writes
+to `build/kotlin-winrt/native-demand-reports/releaseExecutable` in the application module
+and has no dependency on the final linker. Other binaries use their own name, for example
+`explainReleaseSharedWinRTDemand` for a Release shared library.
+
+| File | What to check |
+| --- | --- |
+| `summary.txt` | The aggregate counts also found in the implementation's `demand-report.txt`. |
+| `types.tsv` | A row per retained type with producer, direct uses, shortest parent, root, RCW policy, construction and inbound requirements. A policy describes generation. [Compare it to KLIB references and linked symbols](../winrt-benchmarks/README.md#native-projection-retention). |
+| `edges.tsv` | Every retained dependency, including links between roots. Generic arguments of a default interface have their own edges. |
+| `slots.tsv` | Original interface slots, MethodDef rows and signatures. The final column indicates whether the dependency walk visits that member. |
+| `roots.tsv` | Types attributed once to the first shortest path. A root's count includes the root itself. |
+| `evidence.tsv` | Local call signatures, class literals, values, missing proofs and open boundaries. |
+| `type-name-index.tsv` | Each local projected TypeName lookup, its source offset and the entry count shared by the compilation. Standalone compiler invocations without business outputs use the JDK debug logger `io.github.composefluent.winrt.compiler.TypeName` for module scans. |
+
 The KMP WinUI sample links with `-Xpartial-linkage-loglevel=error` and checks both required
 and unused runtime type names. Missing KLIB symbols must fail validation instead of producing
 runtime traps that make an invalid executable appear smaller.
@@ -307,7 +352,7 @@ is recorded separately. WinMD versions and generator implementation fingerprints
 
 Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.1.0-SNAPSHOT`.
 
-The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Add runtime dependencies manually only when using the runtime without the plugin:
+The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Only projects using the runtime directly need to declare it themselves.
 
 ```kotlin
 dependencies {
@@ -332,7 +377,9 @@ kotlin {
 
 ## Projecting WinRT APIs
 
-For a `mingwX64` + JVM project:
+Generate bindings locally with the toolkit and runtime from the same build. Supply the Windows SDK or other WinMD inputs and the matching native components. The SDK declaration defaults to `generateProjection = false`, so enable generation explicitly. Start with `type("Windows.Data.Json.JsonObject")` for a small surface or use `namespace("Windows.Data.Json")` to include the namespace. The generator follows signature dependencies in either case.
+
+The following example targets both `mingwX64` and JVM.
 
 ```kotlin
 plugins {
@@ -390,9 +437,29 @@ fun readProfile(json: String): String =
     }
 ```
 
+### Sharing one projection across libraries
+
+Keep the SDK selection in one KMP module, for example `:bindings`. In each library that returns a generated type in its public API, use `api(project(":bindings"))` in `winuiMain`. Use `implementation` for private uses. The application can then depend on both libraries. This gives the Kotlin declarations, COM identity registration and Native implementation a single owner. The [consumer fixture](../windows-toolkit-gradle-plugin/local-projection-consumer-fixture) exercises this arrangement outside the source build.
+
+To migrate, remove the old `winrt-projections-*` coordinates, including any brought in by another library. Move the corresponding `windowsSdk`, NuGet and type selections to the shared module, then rebuild every consumer with the matching toolkit and runtime. Check the final binary with `-Xpartial-linkage-loglevel=error` and run the generated calls. A successful compilation alone can miss references to runtime symbols used by an older KLIB.
+
+If a library has no Kotlin types referenced by XAML, set `xaml { exportLibrarySchema = false }` inside its `windows` block. This avoids compiling dependencies for XAML schema export during a Native-only DLL build. Keep the export enabled for libraries that supply types to markup. In an entirely XAML-free build, the equivalent Gradle property is `kotlinWinRT.xaml.exportLibrarySchema=false`.
+
+### Native bridge contracts in source builds
+
+Read the binary `WinRTMetadataType` annotation from the generated declaration or a compiler symbol. Its `name` is the WinMD definition name, including the arity suffix on generic definitions. Its `kind` is `RuntimeClass`, `Interface`, `Delegate`, `Enum` or `Struct`. Use `WindowsRuntimeType.guidSignature` for IID composition. An interface signature can contain a GUID with no recoverable type name. Keep target language mappings in the bridge. For example, a .NET bridge can map `Windows.Foundation.Uri` to `System.Uri` and keep `Windows.Media.Core.MediaSource` unchanged.
+
+`nativeObject.acquireOwnedPointer()` adds one reference to the current interface in the calling apartment. The receiver must release that reference once or transfer ownership. The exported reference survives closing the wrapper. The deprecated `getRefPointer()` forwards to the same operation. The `pointer` property is borrowed.
+
+The stored IID can differ from the default IID. To export a specific interface, use `nativeObject.queryInterface(iid).getOrThrow().use { it.acquireOwnedPointer() }`. The temporary interface closes after the export. Calls on non-agile objects still need to respect apartment boundaries.
+
+This branch selects compiler plugins for Kotlin 2.4.0, 2.4.20 and 2.5.0 exactly. A project consuming older libraries on 2.4.10 must select a supported compiler before enabling the current toolkit.
+
 ## Prebuilt Projections
 
-For the default Windows SDK and one XAML family, prefer the prebuilt projection artifacts. Applications select the Windows SDK coordinate independently, then choose either the UWP `Windows.UI.Xaml` family or the Windows App SDK / WinUI 3 family:
+Existing builds can opt into prebuilt projection artifacts. Select the Windows SDK coordinate independently, then choose either the UWP `Windows.UI.Xaml` family or the Windows App SDK / WinUI 3 family. Leave local generation disabled for APIs supplied by those dependencies.
+
+The coordinates below illustrate the layout of older releases. Use them only with the corresponding toolchain and runtime. A Windows SDK version alone cannot establish binary compatibility. With Kotlin 2.5.0 and the runtime built from this branch, the published `winrt-projections-windows-sdk:10.0.19041.0` KLIB compiled but failed strict Native linking on missing call-site constructors, pointer conversions and event methods. The `10.0.26100.0` artifact failed earlier, during metadata validation, because its projection version information was incomplete. These are projection artifact versions. You can still [generate bindings from Windows SDK metadata](#sharing-one-projection-across-libraries) such as `windowsSdk("10.0.26100.0", generateProjection = true)`.
 
 ```kotlin
 dependencies {
@@ -438,7 +505,7 @@ The WebView2 Core projection is a separate artifact, matching the `Microsoft.Web
 
 Prebuilt projections are never selected implicitly from a Windows SDK or NuGet version declaration. Add the prebuilt projection artifact to `dependencies` when you want to use it. A `nugetPackage(...)` declaration defaults to local projection generation; set `generateProjection = false` only when the projection surface is supplied by an explicit dependency and the NuGet package is needed for runtime assets.
 
-When a project intentionally needs a local projection from a NuGet package, keep projection generation enabled:
+To generate a projection locally from a NuGet package, keep projection generation enabled.
 
 ```kotlin
 windows {
@@ -623,7 +690,7 @@ UWP uses package activation and a separate development runner; follow
 framework dependencies and launch options. UWP designer, Hot Reload and
 `--debug-output` are not implemented.
 
-Start with a `mingwX64` + JVM application and use the packaged AppX development runs (`runWinAppPackage...`) by default, as shown in the [README](../README.md#get-started). Direct host and executable commands below describe advanced launch options.
+Start with a `mingwX64` + JVM application and use the packaged AppX development runs (`runWinAppPackage...`) by default, as shown in the [Gallery quick start](../README.md#run-the-gallery). Direct host and executable commands below describe advanced launch options.
 
 Enable the application model only in the final executable app module:
 

@@ -1,6 +1,8 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
-import io.github.composefluent.winrt.runtime.WinAppHostConfiguration
+import io.github.composefluent.winrt.runtime.WinAppHostStaging
 import io.github.composefluent.winrt.runtime.XamlFramework
 import io.github.composefluent.winrt.runtime.WinAppPackageIdentity
 import io.github.composefluent.winrt.runtime.WindowsAppSdkDeploymentMode
@@ -9,15 +11,12 @@ import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.ListProperty
-import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
-import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
-import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
@@ -34,7 +33,7 @@ import kotlin.io.path.relativeTo
 import kotlin.streams.asSequence
 
 @CacheableTask
-abstract class StageWinAppPackageTask : DefaultTask() {
+abstract class StageWinAppPackageTask : DefaultTask(), ProjectPriInputs {
     @get:Input abstract val applicationModel: Property<WindowsApplicationModel>
     @get:Input abstract val xamlFramework: Property<XamlFramework>
     @get:Input
@@ -66,9 +65,6 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     abstract val resourceResolutionReport: org.gradle.api.file.RegularFileProperty
 
     @get:Input
-    abstract val generateProjectPri: Property<Boolean>
-
-    @get:Input
     abstract val developmentIdentity: Property<Boolean>
     @get:Input abstract val developmentIdentitySuffix: Property<String>
 
@@ -77,27 +73,6 @@ abstract class StageWinAppPackageTask : DefaultTask() {
 
     @get:Input
     abstract val maxVersionTested: Property<String>
-
-    @get:Input
-    abstract val projectPriIndexName: Property<String>
-
-    @get:Input
-    abstract val projectPriFallbackIndexName: Property<String>
-
-    @get:Input
-    abstract val projectPriInitialPath: Property<String>
-
-    @get:Input
-    abstract val projectPriDefaultLanguage: Property<String>
-
-    @get:Input
-    abstract val projectPriDefaultQualifiers: ListProperty<String>
-
-    @get:Input
-    abstract val enableDefaultProjectPriResources: Property<Boolean>
-
-    @get:Input
-    abstract val makePriExecutable: Property<String>
 
     @get:Nested
     abstract val winAppSdkTools: WinAppSdkTools
@@ -123,17 +98,6 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     @get:Input
     abstract val rewriteApplicationExecutable: Property<Boolean>
 
-    @get:Input
-    abstract val projectPriTargetPaths: MapProperty<String, String>
-
-    @get:Input
-    abstract val projectPriExcludedFromBuildPaths: SetProperty<String>
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val appxManifestFiles: ConfigurableFileCollection
-
     @get:InputFiles
     @get:Optional
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -143,26 +107,6 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     @get:Optional
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val winAppRestoreLockFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriResourceFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriLayoutFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriContentFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val projectPriEmbedFiles: ConfigurableFileCollection
 
     @get:InputFiles
     @get:Optional
@@ -193,36 +137,8 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     @get:Input
     abstract val reservedPackageDirectories: ListProperty<String>
 
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriResourceFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriLayoutFiles: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val defaultProjectPriContentFiles: ConfigurableFileCollection
-
-    @get:Internal
-    abstract val defaultProjectPriResourceRoot: DirectoryProperty
-
     @get:Input
     abstract val defaultAppxResourceRoots: ListProperty<String>
-
-    @Input
-    fun getDefaultProjectPriResourceRootPath(): String =
-        defaultProjectPriResourceRoot.orNull
-            ?.asFile
-            ?.toPath()
-            ?.toAbsolutePath()
-            ?.normalize()
-            ?.toString()
-            .orEmpty()
 
     @Input
     fun getDefaultAppxResourceRootsPath(): List<String> =
@@ -235,22 +151,13 @@ abstract class StageWinAppPackageTask : DefaultTask() {
         applicationModel.convention(WindowsApplicationModel.Desktop)
         xamlFramework.convention(XamlFramework.WinUI)
         jvmRuntimeJavaMajor.convention(25)
-        generateProjectPri.convention(true)
+        applyProjectPriConventions()
         developmentIdentity.convention(false)
         developmentIdentitySuffix.convention("dev")
         minWindowsVersion.convention("")
         maxVersionTested.convention(windowsSdkVersion)
-        projectPriIndexName.convention("")
-        projectPriFallbackIndexName.convention("Application")
-        projectPriInitialPath.convention("")
-        projectPriDefaultLanguage.convention("")
-        projectPriDefaultQualifiers.convention(listOf("scale-200", "contrast-standard"))
-        enableDefaultProjectPriResources.convention(true)
-        makePriExecutable.convention("")
         windowsSdkVersion.convention("")
         windowsSdkRegistryRoots.convention(emptyList())
-        projectPriTargetPaths.convention(emptyMap())
-        projectPriExcludedFromBuildPaths.convention(emptySet())
         deferredManifestPayloadPaths.convention(emptyList())
         reservedPackageFiles.convention(emptyList())
         reservedPackageDirectories.convention(emptyList())
@@ -389,9 +296,9 @@ abstract class StageWinAppPackageTask : DefaultTask() {
         }
         validateStagedManifestPayload(outputRoot)
         Files.writeString(
-            outputRoot.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME),
-            WinAppHostConfiguration(packageIdentity.get(), windowsAppSdkDeployment.get(),
-                applicationModel = applicationModel.get(), xamlFramework = xamlFramework.get()).toStagedProperties(),
+            outputRoot.resolve(WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME),
+            WinAppHostStaging.properties(packageIdentity.get(), windowsAppSdkDeployment.get(),
+                applicationModel = applicationModel.get(), xamlFramework = xamlFramework.get()),
         )
     }
 
@@ -440,7 +347,7 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     }
 
     private fun reservedPayloadPaths(): Set<Path> = buildSet {
-        add(Path.of(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME))
+        add(Path.of(WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME))
         add(Path.of("${executableBaseName.get()}.exe.manifest"))
         if (generateProjectPri.get()) add(Path.of("resources.pri"))
         val targetPaths = projectPriTargetPaths.get()
@@ -520,42 +427,14 @@ abstract class StageWinAppPackageTask : DefaultTask() {
         if (!generateProjectPri.get() || !isWindowsHost()) {
             return null
         }
-        val inputPris = Files.walk(outputRoot).use { stream ->
-            stream.asSequence()
-                .filter { it.isRegularFile() && it.name.endsWith(".pri", ignoreCase = true) }
-                .filterNot { it.name.equals("resources.pri", ignoreCase = true) }
-                .filterNot { it.name.startsWith("resources.language-", ignoreCase = true) }
-                .sorted()
-                .toList()
-        }
-        val projectPriRoot = temporaryDir.toPath().resolve("project-pri")
-        GradleFileOperations.cleanDirectory(projectPriRoot)
-        Files.createDirectories(projectPriRoot)
+        // Component payload is copy-local content, indexed by its own PRI. Re-indexing
+        // runtime files can conflict with those mappings or re-embed compiled XBF.
         val selectedPayloadInputs = selectedPayloads.mapNotNull { decision ->
             val source = decision.source.toAbsolutePath().normalize()
             if (source.isRegularFile()) AppxResourceInput(source, decision.target) else null
         }
-        val copiedProjectPriItems = ProjectPriInputStager(
-            projectPriRoot = projectPriRoot,
-            projectPriInitialPath = projectPriInitialPath.get(),
-            defaultProjectResourceRoot = defaultProjectPriResourceRoot.orNull?.asFile?.toPath(),
-            targetPaths = projectPriTargetPaths.get(),
-            excludedFromBuildPaths = projectPriExcludedFromBuildPaths.get(),
-        ).stage(
-            componentPriFiles = inputPris,
-            componentPriBaseRoot = outputRoot,
-            // Component payload is copy-local content, indexed by its own PRI. Re-indexing
-            // runtime files can conflict with those mappings or re-embed compiled XBF.
-            appxResourceFiles = selectedPayloadInputs,
-            explicitResourceFiles = projectPriResourceFiles.files.map { it.toPath() },
-            explicitLayoutFiles = projectPriLayoutFiles.files.map { it.toPath() },
-            explicitContentFiles = projectPriContentFiles.files.map { it.toPath() },
-            explicitEmbedFiles = projectPriEmbedFiles.files.map { it.toPath() },
-            defaultResourceFiles = defaultProjectPriResourceFiles.files.map { it.toPath() },
-            defaultLayoutFiles = defaultProjectPriLayoutFiles.files.map { it.toPath() },
-            defaultContentFiles = defaultProjectPriContentFiles.files.map { it.toPath() },
-            includeDefaultProjectResources = enableDefaultProjectPriResources.get(),
-        )
+        val (projectPriRoot, copiedProjectPriItems) =
+            stageProjectPriInputs(outputRoot, temporaryDir.toPath(), selectedPayloadInputs)
         if (copiedProjectPriItems.isEmpty()) {
             return null
         }
@@ -660,16 +539,6 @@ abstract class StageWinAppPackageTask : DefaultTask() {
             }
         return finalDecisions.values.toList()
     }
-
-    private fun projectPriDefaultLanguageValue(): String =
-        ProjectPriManifestSupport.defaultLanguage(projectPriDefaultLanguage.get(), appxManifestFiles.files)
-
-    private fun projectPriDefaultQualifierPairs(): List<Pair<String, String>> =
-        ProjectPriManifestSupport.fullIndexDefaultQualifiers(projectPriDefaultLanguageValue(), projectPriDefaultQualifiers.get())
-
-    private fun projectPriIndexName(): String =
-        ProjectPriManifestSupport.indexName(projectPriIndexName.get(), projectPriFallbackIndexName.get(), appxManifestFiles.files)
-
 }
 
 private data class GeneratedProjectPriResult(

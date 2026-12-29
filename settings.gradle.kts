@@ -35,14 +35,17 @@ include(
     ":winrt-compiler-plugin",
     ":winrt-compiler-plugin:callsite-contract",
     ":winrt-compiler-plugin:callsite-lowering",
-    ":winrt-compiler-plugin:compiler-kotlin-2-4-20",
-    ":winrt-compiler-plugin:compiler-kotlin-2-4-0",
-    ":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20",
-    ":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0",
     ":winrt-projections",
     ":winrt-projections:windows-sdk",
     ":winrt-projections:windows-webview2",
     ":winrt-projections:windows-ui-xaml",
+    ":winrt-projections:windows-app-sdk-interactive-experiences",
+    ":winrt-projections:windows-app-sdk-foundation",
+    ":winrt-projections:windows-app-sdk-winui",
+    ":winrt-projections:windows-app-sdk-widgets",
+    ":winrt-projections:windows-app-sdk-ai",
+    ":winrt-projections:windows-app-sdk-ml",
+    ":winrt-projections:windows-app-sdk-search",
     ":winrt-projections:windows-app-sdk",
     ":winrt-benchmarks",
     ":winrt-samples",
@@ -58,7 +61,4 @@ include(
     ":winui-gallery:resources",
 )
 
-project(":winrt-compiler-plugin:compiler-kotlin-2-4-20").projectDir = file("winrt-compiler-plugin/kotlin-2.4.20")
-project(":winrt-compiler-plugin:compiler-kotlin-2-4-0").projectDir = file("winrt-compiler-plugin/kotlin-2.4.0")
-project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20").projectDir = file("winrt-compiler-plugin/callsite-lowering/kotlin-2.4.20")
-project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0").projectDir = file("winrt-compiler-plugin/callsite-lowering/kotlin-2.4.0")
+apply(from = "gradle/compiler-variants.settings.gradle.kts")

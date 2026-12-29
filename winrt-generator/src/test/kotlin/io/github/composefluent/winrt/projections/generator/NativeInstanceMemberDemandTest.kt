@@ -1,11 +1,75 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.file.Files
 
 class NativeInstanceMemberDemandTest {
+    private fun setterModel(base: String?): WinRTMetadataModel {
+        val setter = WinRTMethodDefinition("SetActive", "System.Void",
+            parameters = listOf(WinRTParameterDefinition("enabled", "Boolean")), methodRowId = 31)
+        val callbacks = reader.copy(name = "IReaderProtected", isProjectionInternal = true,
+            iid = Guid("11111111-2222-3333-4444-555555555583"), properties = emptyList(), methods = listOf(setter))
+        val owner = runtimeClass.copy(methods = runtimeClass.methods + setter, implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition(reader.qualifiedName, isDefault = true),
+            WinRTInterfaceImplementationDefinition(callbacks.qualifiedName, isProtected = true)))
+        val active = reader.copy(name = "IActive", methods = emptyList(),
+            iid = Guid("11111111-2222-3333-4444-555555555584"),
+            properties = listOf(WinRTPropertyDefinition("IsActive", "Boolean",
+                getterMethodName = "get_IsActive", setterMethodName = "put_IsActive",
+                getterMethodRowId = 32, setterMethodRowId = 33)))
+        val derived = runtimeClass.copy(name = "ActiveReader", baseTypeName = base, methods = emptyList(),
+            defaultInterfaceName = active.qualifiedName, properties = active.properties)
+        return WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(reader, callbacks, owner, active, derived))))
+    }
+
+    private fun assertSetter(text: String, name: String) {
+        val source = text.replace(Regex("\\s+"), " ")
+        assertTrue(source, "protected fun $name(enabled: Boolean)" in source)
+        assertTrue(source, "fun __winrtAuthoringInvokeSetActive(enabled: Boolean) { $name(enabled) }" in source)
+    }
+
+    @Test fun protected_setter_and_authoring_bridge_use_the_same_kotlin_name() {
+        for (base in listOf(null, "App.Reader")) {
+            val graph = setterModel(base)
+            val name = if (base == null) "setActive" else "winrtSetActive"
+            val demand = NativeInstanceMemberDemand.create(graph, setOf("App.Reader\t$name"), emptySet(), emptySet())
+            assertTrue(demand.retain("App.Reader", "setActive"))
+            val text = KotlinProjectionGenerator(nativeInstanceMemberDemand = demand).generate(graph)
+                .single { it.relativePath == "app/Reader.kt" }.contents
+            assertSetter(text, name)
+        }
+    }
+
+    @Test fun native_setter_names_follow_the_producer_even_when_descendants_are_trimmed_or_added() {
+        val full = NativeProjectionRecipe.Recipe(setterModel("App.Reader").normalized(),
+            WinRTMetadataProjectionContext(emptyList()), emptySet(), emptySet(), emptySet(), "app", 1)
+        fun verify(producers: List<NativeProjectionRecipe.Recipe>, name: String, exposed: Set<String> = emptySet()) {
+            val usage = ProjectionUsage(setOf("App.Reader"), emptySet(), setOf("App.Reader\t$name"), exposed, emptySet())
+            val plan = ProjectionImplementationPlan(producers, listOf(usage))
+            val owner = producers.first()
+            assertFalse("App.ActiveReader" in plan.selectedTypes(owner))
+            val output = Files.createTempDirectory("winrt-setter")
+            try {
+                plan.generate(owner, output)
+                val code = output.toFile().walk().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+                assertSetter(code, name)
+            } finally {
+                output.toFile().deleteRecursively()
+            }
+        }
+        verify(listOf(full), "winrtSetActive")
+        verify(listOf(full), "winrtSetActive", setOf("App.Reader"))
+
+        // A subclass introduced in another SDK must not rename the base SDK's declaration.
+        val base = full.copy(model = full.model.selectProjectionDefinitions(setOf("App.IReader", "App.IReaderProtected", "App.Reader")))
+        val overlay = full.copy(owner = "overlay", suppressedTypes = base.ownedTypes)
+        verify(listOf(base, overlay), "setActive", setOf("App.ActiveReader"))
+    }
+
     @Test fun component_dependencies_remain_registered_for_native_construction_discovery() {
         // CsWinRT InteropGenerator keeps component ownership separate from its SDK
         // projection modules. A source component must not turn SDK classes into authored
@@ -75,11 +139,11 @@ class NativeInstanceMemberDemandTest {
             nativeAbiOnlyInterfaces = setOf(statics.qualifiedName), nativeInstanceMemberDemand = unused)
             .generate(graph).associate { it.relativePath to it.contents }
         assertFalse(sources.keys.any { it.contains("ProjectedInterfaceCcwFactories") })
-        val abi = sources.getValue("app/IStatics.kt")
-        assertTrue(abi, abi.contains("READ_SLOT: Int = 6"))
-        assertTrue(abi, abi.contains("Int = 7"))
-        assertTrue(abi, abi.contains("Int = 8"))
-        assertFalse(abi, abi.contains("class NativeProjection"))
+        assertFalse("app/IStatics.kt" in sources)
+        val abi = KotlinProjectionPlanner().plan(graph, WinRTMetadataProjectionContext(
+            sources = emptyList(), publicExclusiveTo = true,
+        )).single { it.type.name == "IStatics" }
+        assertEquals(listOf(6, 7, 8), abi.abiSlotBindings.take(3).map { it.slot })
         assertTrue(sources.getValue("app/Tools.kt").contains("fun read("))
     }
 
@@ -94,9 +158,9 @@ class NativeInstanceMemberDemandTest {
         fun source(exposed: Set<String>) = KotlinProjectionGenerator(nativeInstanceMemberDemand =
             NativeInstanceMemberDemand.create(graph, emptySet(), exposed, emptySet())).generate(graph)
             .first { it.relativePath == "app/Reader.kt" }.contents
-        assertFalse(source(emptySet()).contains("object ComposableFactory"))
-        assertFalse(source(emptySet()).contains("ComposableFactory.createInstance"))
-        assertTrue(source(setOf("App.Reader")).contains("object ComposableFactory"))
+        assertFalse(source(emptySet()).contains("fun __winrtCompose_createInstance"))
+        assertFalse(source(emptySet()).contains("Metadata.__winrtCompose_createInstance"))
+        assertTrue(source(setOf("App.Reader")).contains("fun __winrtCompose_createInstance"))
         assertTrue(source(setOf("App.Reader")).contains("createInstanceForSubclass"))
     }
     @Test fun construction_demand_keeps_factories_only_for_construction_and_exposed_base_paths() {
@@ -108,15 +172,15 @@ class NativeInstanceMemberDemandTest {
         fun source(demand: NativeInstanceMemberDemand?) = KotlinProjectionGenerator(nativeInstanceMemberDemand = demand)
             .generate(graph).first { it.relativePath == "app/Reader.kt" }.contents
         val unused = NativeInstanceMemberDemand.create(graph, emptySet(), emptySet(), emptySet())
-        assertFalse(source(unused).contains("object ActivationFactory"))
-        assertFalse(source(unused).contains("ActivationFactory.activate()"))
+        assertFalse(source(unused).contains("fun __winrtActivate"))
+        assertFalse(source(unused).contains("Metadata.__winrtActivate()"))
         assertTrue(source(unused).contains("fun wrap("))
         for (demand in listOf(null,
             NativeInstanceMemberDemand.create(graph, emptySet(), emptySet()),
             NativeInstanceMemberDemand.create(graph, emptySet(), emptySet(), setOf("App.Derived")),
             NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.Derived"), emptySet()),
             NativeInstanceMemberDemand.create(graph, setOf("App.Reader\t*"), emptySet(), emptySet()),
-        )) assertTrue(source(demand).contains("object ActivationFactory"))
+        )) assertTrue(source(demand).contains("fun __winrtActivate"))
     }
     @Test fun unrelated_homonyms_do_not_share_demand_but_inherited_dispatch_does() {
         // CsWinRT write_class_members tracks each interface, not a global method name.
@@ -220,28 +284,33 @@ class NativeInstanceMemberDemandTest {
             nativeInstanceMemberDemand = demand,
         ).generate(withConsumer).filter { it.relativePath.contains("ProjectedInterfaceCcwFactories") }
         assertTrue(ccwFiles(unused).isEmpty())
-        assertTrue(ccwFiles(demand).isNotEmpty())
+        val source = ccwFiles(demand).single().contents
+        val declarations = Regex("""fun\s+(invokeWinRTInbound_\w+)\(""").findAll(source).map { it.groupValues[1] }.toList()
+        val entries = Regex("""::(invokeWinRTInbound_\w+)""").findAll(source).map { it.groupValues[1] }.toList()
+        assertTrue(entries.isNotEmpty())
+        assertEquals(entries.distinct(), entries)
+        assertEquals(entries.sorted(), declarations.sorted())
         assertTrue(ccwFiles(null).isNotEmpty())
     }
 
     @Test fun ccw_parameter_dependencies_converge_across_cycles_and_exposed_hierarchies() {
         // CsWinRT InteropTypeDiscovery recursively marks exposed implementations;
         // dependencies discovered only after retaining a CCW must not be omitted.
-        fun iface(name: String, input: String, id: Int) = WinRTTypeDefinition("App", name, WinRTTypeKind.Interface,
+        fun iface(name: String, id: Int, vararg inputs: String) = WinRTTypeDefinition("App", name, WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-55555555557$id"), methods = listOf(
                 WinRTMethodDefinition("Accept", "Unit", methodRowId = id,
-                    parameters = listOf(WinRTParameterDefinition("value", "App.$input")))))
-        val types = listOf(iface("IStart", "IA", 1), iface("IA", "IB", 2), iface("IB", "IA", 3))
+                    parameters = inputs.mapIndexed { index, input -> WinRTParameterDefinition("value$index", "App.$input") })))
+        // The same retained slot needs both IB (which closes the cycle) and the independent IC.
+        val types = listOf(iface("IStart", 1, "IA"), iface("IA", 2, "IB", "IC"), iface("IB", 3, "IA"), iface("IC", 4))
         val graph = WinRTMetadataModel(listOf(WinRTNamespace("App", types)))
-        for (demand in listOf(
-            NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet()),
-            NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.IStart")),
-        )) {
-            assertEquals(setOf("App.IA", "App.IB"), demand.ccwInputTypes)
+        val forward = NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet())
+        val exposed = NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.IStart"))
+        for (demand in listOf(forward, exposed)) {
+            assertEquals(setOf("App.IA", "App.IB", "App.IC"), demand.ccwInputTypes)
             assertTrue(demand.retain("App.IA", "accept"))
             assertTrue(demand.retain("App.IB", "accept"))
+            assertTrue(demand.retain("App.IC", "accept"))
         }
-        val forward = NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet())
         val reversed = NativeInstanceMemberDemand.create(
             WinRTMetadataModel(listOf(WinRTNamespace("App", types.reversed()))), setOf("App.IStart\taccept"), emptySet())
         assertEquals(forward.omittedMembers, reversed.omittedMembers)
