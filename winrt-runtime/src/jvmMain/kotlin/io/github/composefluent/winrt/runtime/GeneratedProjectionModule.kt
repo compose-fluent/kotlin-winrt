@@ -24,9 +24,10 @@ fun generatedProjectionBlock(index: String, resolve: (Int, Boolean) -> KClass<*>
 class GeneratedProjectionModule internal constructor(
     internal val records: Array<String>,
     internal val tables: JvmProjectionIndex.Tables,
-    internal val dispatch: (Int) -> GeneratedProjectionBlock,
+    internal val dispatch: ((Int) -> GeneratedProjectionBlock)?,
     internal val indexed: Boolean,
     internal val dependencies: String = "",
+    internal val loader: ClassLoader? = dispatch?.javaClass?.classLoader,
 ) {
     @Volatile
     internal var installedGeneration: Any? = null
@@ -64,6 +65,19 @@ fun generatedLinkedProjectionModule(
     JvmProjectionIndex(names), JvmProjectionIndex(classes), JvmProjectionIndex(interfaces),
 ), dispatch, true, dependencies)
 
+/** The marker belongs to the producer, even when the runtime is loaded by its parent. */
+@InternalWinRTApi
+fun generatedShrinkableProjectionModule(
+    records: Array<String>,
+    names: Array<String>,
+    classes: Array<String>,
+    interfaces: Array<String>,
+    loaderAnchor: KClass<*>,
+    dependencies: String = "",
+): GeneratedProjectionModule = GeneratedProjectionModule(records, JvmProjectionIndex.Tables(
+    JvmProjectionIndex(names), JvmProjectionIndex(classes), JvmProjectionIndex(interfaces),
+), null, true, dependencies, loaderAnchor.java.classLoader)
+
 /** Both embedded IR and separately published JVM implementations install the same tables. */
 @InternalWinRTApi
 fun registerGeneratedProjectionTypeIndexModule(module: GeneratedProjectionModule) {
@@ -71,7 +85,7 @@ fun registerGeneratedProjectionTypeIndexModule(module: GeneratedProjectionModule
     // Run foreign initialization outside the registration lock and only on
     // the cold path. A directory reset must also reinstall the dependencies.
     if (module.dependencies.isNotEmpty()) {
-        val loader = module.dispatch.javaClass.classLoader
+        val loader = module.loader
         for (anchor in module.dependencies.split(',')) {
             val facade = try {
                 Class.forName("io.github.composefluent.winrt.projections.support.${anchor}Kt", false, loader)
@@ -110,7 +124,7 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
 
     fun sameLoader(other: GeneratedProjectionModule): Boolean =
         module.indexed && other.indexed &&
-            module.dispatch.javaClass.classLoader === other.dispatch.javaClass.classLoader
+            module.loader === other.loader
 
     fun matches(table: JvmProjectionIndex, row: Int, key: String): Boolean {
         val text = module.records[table.block(row)]
@@ -119,7 +133,7 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
         return text.getOrNull(start + key.length) == '\t' && text.regionMatches(start, key, 0, key.length)
     }
 
-    fun slot(table: JvmProjectionIndex, row: Int): ProjectionSlot {
+    fun slot(table: JvmProjectionIndex, row: Int): ProjectionSlot? {
         val block = table.block(row)
         val index = table.slot(row)
         val key = (block shl 16) or index
@@ -136,8 +150,17 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
         require(name > start + 1 && kind > name + 1 && base > kind && iid > base && iid <= end) {
             "Invalid WinRT projection block $block at slot $index"
         }
+        // Filter pruned rows before they can claim a name or an IID. Loading without
+        // initialization preserves the separate publication/reentrancy protocol.
+        val literal = if (module.dispatch == null) {
+            try {
+                Class.forName(text.substring(start, name - 1), false, module.loader).kotlin
+            } catch (_: ClassNotFoundException) {
+                return null
+            }
+        } else null
         val created = ProjectionSlot(this, block, index, text.substring(name, kind - 1),
-            kindName(text, kind, base - 1), text.substring(base, iid - 1), text.substring(iid, end))
+            kindName(text, kind, base - 1), text.substring(base, iid - 1), text.substring(iid, end), literal)
         return slots.putIfAbsent(key, created) ?: created
     }
 
@@ -150,8 +173,21 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
 
     fun resolve(block: Int, index: Int, initialize: Boolean): KClass<*> {
         // Keep producer code outside computeIfAbsent. Class loading may re-enter this directory.
-        val resolver = blocks[block] ?: module.dispatch(block).let { blocks.putIfAbsent(block, it) ?: it }
+        val resolver = blocks[block] ?: requireNotNull(module.dispatch)(block).let { blocks.putIfAbsent(block, it) ?: it }
         return resolver.resolve(index, initialize)
+    }
+
+    fun initialize(block: Int, index: Int, literal: KClass<*>?): KClass<*> {
+        if (module.dispatch != null) return resolve(block, index, true)
+        val type = requireNotNull(literal)
+        val binaryName = type.javaObjectType.name
+        Class.forName(binaryName, true, module.loader)
+        try {
+            Class.forName("$binaryName\$Metadata", true, module.loader)
+        } catch (_: ClassNotFoundException) {
+            // Some projections have no Metadata companion.
+        }
+        return type
     }
 
     fun named(name: String): ProjectionSlot? {
@@ -188,8 +224,8 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
                 val from = text.indexOf('\t', start) + 1
                 val name = text.substring(from, text.indexOf('\t', from))
                 if (previous.matches(other, i, name)) {
-                    val next = slot(names, row)
-                    previous.slot(other, i).checkOwner(next.literal(), next.kind, next.base, next.iid)
+                    val next = slot(names, row) ?: break
+                    previous.slot(other, i)?.checkOwner(next.literal(), next.kind, next.base, next.iid)
                     break
                 }
                 i++
@@ -206,9 +242,10 @@ private class ProjectionSlot(
     val kind: String,
     val base: String,
     iidText: String,
+    literal: KClass<*>?,
 ) {
     val iid = iidText.takeIf(String::isNotEmpty)?.let(::Guid)
-    @Volatile private var resolvedClass: KClass<*>? = null
+    @Volatile private var resolvedClass: KClass<*>? = literal
     @Volatile private var published = false
 
     // Resolve in the producer's loader. Keep this separate from publication:
@@ -231,7 +268,7 @@ private class ProjectionSlot(
         if (this in active) return
         active.add(this)
         try {
-            val type = module.resolve(block, index, true)
+            val type = module.initialize(block, index, resolvedClass)
             Projections.mappingRegistrationLock.withLock {
                 if (!published) {
                     registerResolvedGeneratedProjectionTypeIndex(type, name, kind, base, iid)
@@ -291,7 +328,7 @@ private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: I
             val table = module.tables.classes
             table.candidates(binaryName.hashCode()) { row ->
                 if (module.matches(table, row, binaryName)) {
-                    val slot = module.slot(table, row)
+                    val slot = module.slot(table, row) ?: return@candidates
                     // Publishing the descriptor checks this exact name. A single
                     // module already established its unique slot from the class
                     // index. Multiple modules must still resolve IID enrichment.
@@ -345,7 +382,7 @@ private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: I
         for (module in modules) {
             val table = module.tables.interfaces
             table.candidates(JvmProjectionIndex.interfaceHash(iid)) { row ->
-                val slot = module.slot(table, row)
+                val slot = module.slot(table, row) ?: return@candidates
                 if (slot.iid == iid) {
                     val owner = if (modules.size == 1) slot else requireNotNull(named(slot.name))
                     val matches = found ?: mutableListOf<ProjectionSlot>().also { found = it }

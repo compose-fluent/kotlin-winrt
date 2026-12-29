@@ -28,6 +28,26 @@ class GeneratedProjectionModuleTest {
             tables.names.segments, tables.classes.segments, tables.interfaces.segments, dispatch)
     }
 
+    private object Tracker { var hits = 0 }
+    private interface Live {
+        companion object Metadata { init { Tracker.hits++ } }
+    }
+
+    @Test fun shrinkable_skips_pruned_rows_and_initializes_only_live_metadata() {
+        val records = arrayOf("removed.Type\tPruned.Type\tInterface\t\t$iid\n" +
+            "${Live::class.java.name}\tLive.Type\tInterface\t\t$iid")
+        val tables = JvmProjectionIndex.encode(records.asList())
+        registerGeneratedProjectionTypeIndexModule(generatedShrinkableProjectionModule(records,
+            tables.names.segments, tables.classes.segments, tables.interfaces.segments, this::class))
+        assertNull(WinRTTypeRegistry.findByName("Pruned.Type"))
+        assertEquals(0, Tracker.hits)
+        repeat(3) {
+            assertEquals(Live::class, WinRTTypeRegistry.findByName("Live.Type")?.kClass)
+            assertEquals(iid, requireRegisteredWinRTInterfaceTypeHandle(Live::class).interfaceId)
+        }
+        assertEquals(1, Tracker.hits)
+    }
+
     @Test fun cold_install_keeps_resolvers_unloaded_and_checks_full_keys_before_dispatch() {
         val loaded = mutableListOf<Int>()
         val initialized = mutableListOf<Int>()
