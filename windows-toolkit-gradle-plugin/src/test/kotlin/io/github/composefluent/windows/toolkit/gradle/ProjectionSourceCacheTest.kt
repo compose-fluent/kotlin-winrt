@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
@@ -152,6 +153,13 @@ class ProjectionSourceCacheTest {
             val input = root.resolve(name)
             NativeProjectionRecipe.write(input.toPath(), WinRTMetadataModel(emptyList()),
                 WinRTMetadataProjectionContext(sources = emptyList()), emptySet(), emptySet(), emptySet(), "$name.dll")
+            // A demand build may mix a pre-binary dependency with a new producer.
+            val binary = input.resolve("model.bin").toPath()
+            assertTrue(Files.isRegularFile(binary))
+            if (name == "parent") {
+                WinRTMetadataModelCodec.writeCompactAtomic(input.resolve("model.json").toPath(), WinRTMetadataModelCodec.read(binary))
+                Files.delete(binary)
+            }
             project.tasks.create("pack$name", PackWinRTNativeRecipeTask::class.java).apply {
                 recipeDirectory.fileValue(input)
                 moduleName.set(name)

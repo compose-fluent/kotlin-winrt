@@ -37,10 +37,16 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
         val compileOnlyConfiguration = project.configurations.named(COMMON_MAIN_COMPILE_ONLY_CONFIGURATION)
         val apiConfiguration = project.configurations.named(COMMON_MAIN_API_CONFIGURATION)
         val publishedArtifactName = project.extensions.getByType(BasePluginExtension::class.java).archivesName
-        val compiledJvmProjectionClasses = project.layout.buildDirectory.dir(
-            "classes/kotlin-winrt/projection/compileKotlinJvm",
-        )
         val compileJvmProjectionTaskName = "compileKotlinWinRTProjectionJvm"
+        val strip = project.tasks.register(STRIP_TASK, StripPrebuiltProjectionBytecodeTask::class.java) {
+            dependsOn(compileJvmProjectionTaskName)
+            inputDirectory.set(project.layout.buildDirectory.dir("classes/kotlin-winrt/projection/compileKotlinJvm"))
+            outputDirectory.set(project.layout.buildDirectory.dir(STRIPPED_CLASSES))
+        }
+        val compiledJvmProjectionClasses = project.objects.directoryProperty().apply {
+            set(strip.flatMap { it.outputDirectory })
+        }
+        project.extensions.add("${compileJvmProjectionTaskName}PackagedClasses", compiledJvmProjectionClasses)
         // CsWinRT's WinAppSDK projection compiles against its Windows
         // ProjectReference. Supply those references to the standalone compiler
         // classpaths without exporting them through source-set dependencies.
@@ -218,10 +224,10 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
             val reference = project.findProject(dependency.path) ?: return
             if (!configuredReferencePaths.add(reference.path)) return
             audit.configure(Action<ValidatePrebuiltProjectionOutputTask> {
-                dependsOn("${reference.path}:$compileJvmProjectionTaskName")
+                dependsOn("${reference.path}:$STRIP_TASK")
                 crossArtifactClassOwners.add(reference.name)
                 crossArtifactClassDirectories.from(
-                    reference.layout.buildDirectory.dir("classes/kotlin-winrt/projection/compileKotlinJvm"),
+                    reference.layout.buildDirectory.dir(STRIPPED_CLASSES),
                 )
             })
         }
@@ -329,6 +335,8 @@ class WinRTPrebuiltProjectionConventionPlugin : Plugin<Project> {
         const val IDENTITY_CONFIGURATION_NAME = "kotlinWinRTLibraryDependencyIdentity"
         const val COMMON_MAIN_COMPILE_ONLY_CONFIGURATION = "commonMainCompileOnly"
         const val COMMON_MAIN_API_CONFIGURATION = "commonMainApi"
+        private const val STRIP_TASK = "stripPrebuiltProjectionBytecode"
+        private const val STRIPPED_CLASSES = "classes/kotlin-winrt/projection-stripped/compileKotlinJvm"
         const val OUTPUT_AUDIT_TASK_NAME = "auditGeneratedWinRTProjectionOutput"
         const val PUBLICATION_VALIDATION_TASK_NAME = "validatePrebuiltProjectionPublication"
         val NATIVE_OVERLAY_PROJECTION_MODULES = setOf("windows-sdk", "windows-app-sdk")

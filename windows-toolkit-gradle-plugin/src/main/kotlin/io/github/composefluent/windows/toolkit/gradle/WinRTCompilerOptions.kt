@@ -154,7 +154,11 @@ internal fun addWinRTCompilerPluginOptions(
                     "projectionSupportMode=external",
                 )
             }
-            authoringOptions + projectionSupportOptions
+            // These tasks own only marker-filtered projection sources. Keep overlays,
+            // business compilations and semantic XAML compilations on the full path.
+            val isolated = if (taskNameOwnsStaticProjectionSupport(taskName)) listOf("isolatedProjection=true")
+                else emptyList()
+            authoringOptions + projectionSupportOptions + isolated
     }
     if (pluginOptions == null) {
         freeCompilerArgs.addAll(options.map { entries -> entries.flatMap { option ->

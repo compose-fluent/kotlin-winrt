@@ -1,6 +1,8 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
-import io.github.composefluent.winrt.runtime.WinAppHostConfiguration
+import io.github.composefluent.winrt.runtime.WinAppHostStaging
 import io.github.composefluent.winrt.runtime.XamlFramework
 import io.github.composefluent.winrt.runtime.WinAppPackageIdentity
 import io.github.composefluent.winrt.runtime.WindowsAppSdkDeploymentMode
@@ -294,9 +296,9 @@ abstract class StageWinAppPackageTask : DefaultTask(), ProjectPriInputs {
         }
         validateStagedManifestPayload(outputRoot)
         Files.writeString(
-            outputRoot.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME),
-            WinAppHostConfiguration(packageIdentity.get(), windowsAppSdkDeployment.get(),
-                applicationModel = applicationModel.get(), xamlFramework = xamlFramework.get()).toStagedProperties(),
+            outputRoot.resolve(WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME),
+            WinAppHostStaging.properties(packageIdentity.get(), windowsAppSdkDeployment.get(),
+                applicationModel = applicationModel.get(), xamlFramework = xamlFramework.get()),
         )
     }
 
@@ -345,7 +347,7 @@ abstract class StageWinAppPackageTask : DefaultTask(), ProjectPriInputs {
     }
 
     private fun reservedPayloadPaths(): Set<Path> = buildSet {
-        add(Path.of(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME))
+        add(Path.of(WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME))
         add(Path.of("${executableBaseName.get()}.exe.manifest"))
         if (generateProjectPri.get()) add(Path.of("resources.pri"))
         val targetPaths = projectPriTargetPaths.get()

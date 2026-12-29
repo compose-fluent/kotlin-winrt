@@ -88,7 +88,7 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
         referenceProjection.convention(false)
         visibilityOnlyTypeDescriptors.convention(
             project.providers.gradleProperty("kotlinWinRT.projections.visibilityOnlyTypeDescriptors")
-                .map(String::toBooleanStrict).orElse(false),
+                .map(String::toBooleanStrict).orElse(true),
         )
         workerEnvironment.convention(emptyMap())
     }

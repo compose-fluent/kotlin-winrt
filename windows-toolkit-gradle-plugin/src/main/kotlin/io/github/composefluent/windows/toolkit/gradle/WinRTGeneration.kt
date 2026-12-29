@@ -162,7 +162,7 @@ internal fun configureWinRTGeneration(
             listOf("-Xmx128m", "-Xss512k", "-XX:+UseSerialGC", "-XX:ReservedCodeCacheSize=32m"),
         )
         task.generatorWorkerJvmArgs.convention(
-            listOf("-Xmx2048m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8"),
+            listOf("-Xmx2048m", "-XX:+UseParallelGC", "-Dfile.encoding=UTF-8"),
         )
         task.generatorWorkerClasspath.from(generatorWorkerClasspath)
         task.authoringScannerClasspath.from(compilerPluginClasspath)
@@ -406,6 +406,17 @@ internal fun configureWinRTGeneration(
     val reference = ProjectionProducer(referenceTask, referenceSupportTask)
     val nativeAuthoring = ProjectionProducer(nativeAuthoringTask, nativeSupportTask)
     // Redirected producer outputs can be outside the reserved generated/kotlin-winrt tree.
+    // KGP also copies source roots through Java and target-specific source sets.
+    // Filter by physical origin so user resources in the same archive survive.
+    val generatedRoots = ProjectionSourceRoots(project, *listOf(implementation, reference, nativeAuthoring)
+        .flatMap { listOf(it.sources, it.authoringSources, it.supportSources) }.toTypedArray())
+    project.tasks.withType(Jar::class.java)
+        .matching { it.name.endsWith("SourcesJar") || it.name == "sourcesJar" }
+        .configureEach { jar ->
+            jar.exclude { entry ->
+                !entry.isDirectory && entry.file.extension !in setOf("kt", "java") && entry.file in generatedRoots
+            }
+        }
     for (producer in listOf(implementation, reference)) {
         for (root in listOf(producer.sources, producer.authoringSources, producer.supportSources)) {
             extension.generatedSourceRoots.add(root.map { it.asFile.toPath().toAbsolutePath().normalize() })

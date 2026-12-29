@@ -19,7 +19,9 @@ class ProjectionAbiInventoryTest {
         val file = temporary.newFile()
         fun fingerprint(version: String, declarations: Map<String, String>, compiler: String = "2.4.0"): String {
             writeProjectionBinaryContract(file, "jvm", compiler, "sample:sdk", version, declarations)
-            return Json.parseToJsonElement(file.readText()).jsonObject.getValue("fingerprint").jsonPrimitive.content
+            val document = Json.parseToJsonElement(file.readText()).jsonObject
+            assertEquals(document.toString() + "\n", file.readText())
+            return document.getValue("fingerprint").jsonPrimitive.content
         }
         val original = fingerprint("1.0", linkedMapOf("B.class" to "b", "A.class" to "a"))
         assertEquals(original, fingerprint("2.0", linkedMapOf("A.class" to "a", "B.class" to "b")))

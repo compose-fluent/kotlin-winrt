@@ -238,7 +238,8 @@ abstract class PackWinRTNativeRecipeTask : DefaultTask() {
         output.parentFile.mkdirs()
         ZipOutputStream(output.outputStream().buffered()).use { zip ->
             // Preserve the canonical entry order without buffering the entire SDK model.
-            for (name in listOf("model.json", "module-name.txt", "recipe.json")) {
+            val model = NativeProjectionRecipe.modelPath(recipeDirectory.get().asFile.toPath())
+            for (name in listOf(model.fileName.toString(), "module-name.txt", "recipe.json")) {
                 zip.putNextEntry(ZipEntry(name).apply { time = 0 })
                 if (name == "module-name.txt") zip.write(moduleName.get().toByteArray())
                 else recipeDirectory.file(name).get().asFile.inputStream().use { it.copyTo(zip) }
@@ -256,7 +257,7 @@ private inline fun <T> readNativeRecipes(
     val owners = sortedMapOf<String, T>()
     for (artifact in recipes) FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
         val directory = zip.getPath("/")
-        for (name in listOf("recipe.json", "model.json", "module-name.txt")) {
+        for (name in listOf("recipe.json", NativeProjectionRecipe.modelPath(directory).fileName.toString(), "module-name.txt")) {
             require(Files.isRegularFile(directory.resolve(name))) { "Incomplete Native recipe $artifact: $name" }
         }
         val module = Files.readString(directory.resolve("module-name.txt"))

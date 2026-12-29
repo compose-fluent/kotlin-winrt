@@ -48,7 +48,7 @@ internal fun writeProjectionBinaryContract(
         put("contract", contract)
     }
     GradleFileOperations.writeStringIfChanged(output.toPath(),
-        Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), document) + "\n")
+        Json.encodeToString(JsonObject.serializer(), document) + "\n")
 }
 
 internal fun projectionContractDigest(text: String): String =

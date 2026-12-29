@@ -2,7 +2,7 @@
 
 package io.github.composefluent.windows.toolkit.gradle
 
-import io.github.composefluent.winrt.runtime.WinAppHostConfiguration
+import io.github.composefluent.winrt.runtime.WinAppHostStaging
 import io.github.composefluent.winrt.runtime.XamlFramework
 import io.github.composefluent.winrt.runtime.WindowsAppSdkDeploymentMode
 import org.gradle.api.DefaultTask
@@ -224,13 +224,13 @@ abstract class BuildWinAppHostTask : DefaultTask() {
         stageWinAppJvmRuntimeClasspath(runtimeClasspath.files, outputRoot)
         stageRuntimeAssets(outputRoot)
         Files.writeString(
-            outputRoot.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME),
-            WinAppHostConfiguration(
+            outputRoot.resolve(WinAppHostStaging.STAGED_CONFIGURATION_FILE_NAME),
+            WinAppHostStaging.properties(
                 WindowsPackageType.valueOf(packageType.get()).hostPackageIdentity(),
                 WindowsAppSdkDeploymentMode.valueOf(windowsAppSdkDeployment.get().name),
                 applicationModel = applicationModel.get(),
                 xamlFramework = xamlFramework.get(),
-            ).toStagedProperties(),
+            ),
         )
         WinAppManifestGenerator.writeApplicationManifest(
             outputRoot,

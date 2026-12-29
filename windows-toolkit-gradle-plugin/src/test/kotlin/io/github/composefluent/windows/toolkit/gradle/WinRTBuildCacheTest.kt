@@ -58,7 +58,7 @@ class WinRTBuildCacheTest {
             else generator(context).generateTo(local, expected.toPath())
             generator(detached).generatePreparedTo(surface, actual.toPath())
             if (reference) {
-                val recipe = actual.toPath().resolve("kotlin-winrt-native-recipe/model.json")
+                val recipe = actual.toPath().resolve("kotlin-winrt-native-recipe/model.bin")
                 assertEquals(surface, WinRTMetadataModelCodec.read(recipe))
             }
             fun filesIn(root: java.io.File) = root.walkTopDown().filter { it.isFile }

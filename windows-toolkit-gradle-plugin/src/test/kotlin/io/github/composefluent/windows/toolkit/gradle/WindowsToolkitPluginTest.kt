@@ -313,7 +313,7 @@ class WindowsToolkitPluginTest {
             listOf("-Xmx128m", "-Xss512k", "-XX:+UseSerialGC", "-XX:ReservedCodeCacheSize=32m"),
             task.authoringScannerJvmArgs.get(),
         )
-        assertEquals(listOf("-Xmx2048m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8"), task.generatorWorkerJvmArgs.get())
+        assertEquals(listOf("-Xmx2048m", "-XX:+UseParallelGC", "-Dfile.encoding=UTF-8"), task.generatorWorkerJvmArgs.get())
         val generatorWorkerConfiguration = project.configurations.getByName(KOTLIN_WINRT_GENERATOR_WORKER_CONFIGURATION)
         assertTrue(generatorWorkerConfiguration.isCanBeResolved)
         assertFalse(generatorWorkerConfiguration.isCanBeConsumed)
@@ -1620,6 +1620,35 @@ class WindowsToolkitPluginTest {
             "prebuilt projection consumer compile must merge dependency compiler support: $compileDependencies",
             "mergeWinRTCompilerSupport" in compileDependencies,
         )
+    }
+
+    @Test
+    fun generated_sources_jar_keeps_kotlin_and_user_resources_only() {
+        val project = ProjectBuilder.builder().build()
+        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+        project.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm()
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val generator = project.tasks.named("generateWinRTProjections", GenerateWinRTProjectionsTask::class.java).get()
+        assertTrue(generator.visibilityOnlyTypeDescriptors.get())
+        assertTrue("-XX:+UseParallelGC" in generator.generatorWorkerJvmArgs.get())
+        val generated = generator.outputDirectory.get().asFile
+        for (path in listOf("sample/Generated.kt", "kotlin-winrt-native-recipe/model.json",
+            "projection-registrar.tsv", "kotlin-winrt-support/type-shape-descriptors.tsv")) {
+            generated.resolve(path).apply { parentFile.mkdirs(); writeText(path) }
+        }
+        val user = project.file("user").apply { mkdirs() }
+        user.resolve("model.json").writeText("{}")
+        user.resolve("README.md").writeText("docs")
+        val jar = project.tasks.register("fixtureSourcesJar", Jar::class.java).get()
+        jar.destinationDirectory.set(project.layout.projectDirectory)
+        jar.archiveFileName.set("sources.jar")
+        jar.from(generated) { it.into("winuiMain") }
+        jar.from(user)
+        jar.actions.forEach { it.execute(jar) }
+        java.util.zip.ZipFile(jar.archiveFile.get().asFile).use { archive ->
+            val entries = archive.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.toSet()
+            assertEquals(setOf("META-INF/MANIFEST.MF", "winuiMain/sample/Generated.kt", "model.json", "README.md"), entries)
+        }
     }
 
     @Test

@@ -64,8 +64,8 @@ val mingwPackageTestRuntime by configurations.creating {
 }
 val toolProjects = listOf(
     projects.ideModel,
-    projects.winrtAuthoring, projects.winrtRuntime, projects.winrtRuntime.contracts,
-    projects.winrtMetadata, projects.winrtGenerator,
+    projects.winrtRuntime.contracts,
+    projects.winrtMetadata,
     projects.winrtCompilerPlugin, projects.winrtCompilerPlugin.callsiteContract,
     projects.winrtCompilerPlugin.callsiteLowering,
 )
@@ -76,6 +76,12 @@ listOf("compileClasspath", "testCompileClasspath", "testRuntimeClasspath").forEa
 dependencies {
     compileOnly(gradleApi())
     mingwPackageTestRuntime(projects.winrtRuntime)
+    // Preview hosts and TestKit need the actual runtime. Plugin sources only use contracts.
+    compileOnly(project(path = ":winrt-generator", configuration = "generatorCompileClasses"))
+    listOf(projects.winrtAuthoring, projects.winrtRuntime, projects.winrtGenerator).forEach { tool ->
+        embeddedTools(tool)
+        testImplementation(tool)
+    }
     toolProjects.forEach { tool ->
         compileOnly(tool)
         embeddedTools(tool)

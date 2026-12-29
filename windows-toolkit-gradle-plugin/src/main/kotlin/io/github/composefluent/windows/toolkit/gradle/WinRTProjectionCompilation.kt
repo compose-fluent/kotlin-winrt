@@ -75,6 +75,11 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
     }
     val isMultiplatformProject = project.extensions.findByType(KotlinMultiplatformExtension::class.java) != null
 
+    // Both producers run jvm-abi-gen. Kotlin 2.5.0 collects class information in
+    // unsynchronized maps, so parallel backend workers can corrupt the ABI inventory.
+    val backendThreads = project.providers.gradleProperty("kotlinWinRT.jvmBackendThreads")
+        .map(String::toInt).orElse(1)
+
     fun configureBusinessTask(businessTask: KotlinJvmCompile) {
         if (businessTask.name.contains("Test", ignoreCase = true) ||
             isXamlSemanticTask(businessTask.name) ||
@@ -104,7 +109,12 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
                 suppressWarnings.set(businessTask.compilerOptions.suppressWarnings)
                 verbose.set(businessTask.compilerOptions.verbose)
                 freeCompilerArgs.set(
-                    businessTask.compilerOptions.freeCompilerArgs.map(::withoutKotlinWinRTCompilerPluginOptions),
+                    businessTask.compilerOptions.freeCompilerArgs.zip(backendThreads) { args, threads ->
+                        val filtered = withoutKotlinWinRTCompilerPluginOptions(args)
+                        if (threads > 1 && filtered.none { it == "-Xbackend-threads" || it.startsWith("-Xbackend-threads=") }) {
+                            filtered + "-Xbackend-threads=$threads"
+                        } else filtered
+                    },
                 )
                 javaParameters.set(businessTask.compilerOptions.javaParameters)
                 jvmDefault.set(businessTask.compilerOptions.jvmDefault)
@@ -206,8 +216,12 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
         }
 
         businessTask.exclude { it.file in projectionRoots && isGeneratedWinRTProjectionSource(it.file) }
+        // The prebuilt convention supplies a single post-processed directory for packaging.
+        // Compiler and reference consumers continue using the original task outputs.
+        val packagedClasses = project.extensions.findByName("${projectionTaskName}PackagedClasses")
+            as? org.gradle.api.file.DirectoryProperty
         val projectionClasses = winRTJvmProjectionOutputFiles(
-            projectionTask.flatMap { it.destinationDirectory }, localGenerationRequired,
+            packagedClasses ?: projectionTask.flatMap { it.destinationDirectory }, localGenerationRequired,
         )
         // Local projection compilation already emits the ABI. Keep the independent producer
         // for SDK overlays and IDE sync, where implementation generation can be absent.

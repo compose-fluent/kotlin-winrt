@@ -105,7 +105,7 @@ private val projectionSourceContracts = listOf(
 
 private fun preparedStaticImplementationRoots(): List<Path> = (listOf(
     KotlinProjectionGenerator::class.java, WinRTMetadataModel::class.java,
-    Guid::class.java, io.github.composefluent.winrt.runtime.ComObjectReference::class.java, ClassName::class.java,
+    Guid::class.java, Class.forName("io.github.composefluent.winrt.runtime.ComObjectReference", false, KotlinProjectionGenerator::class.java.classLoader), ClassName::class.java,
     io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteCatalog::class.java,
 ) + projectionSourceContracts).map { Path.of(it.protectionDomain.codeSource.location.toURI()) }.distinct()
 
@@ -243,6 +243,7 @@ private fun markedGeneratedProjectionFiles(root: Path, knownFiles: Set<String> =
                     (relative.startsWith("kotlin-winrt-support/") ||
                         hasOverlays && (it == marker || it.startsWith(overlays) && relative.endsWith(".kt")) ||
                         relative == "kotlin-winrt-native-recipe/recipe.json" ||
+                        relative == "kotlin-winrt-native-recipe/model.bin" ||
                         relative == "kotlin-winrt-native-recipe/model.json")
             }
             .map { root.relativize(it).toString().replace('\\', '/') }
