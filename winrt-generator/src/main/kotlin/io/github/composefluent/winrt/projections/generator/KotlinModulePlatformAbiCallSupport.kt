@@ -13,6 +13,9 @@ import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiReferenceKind
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiTypeKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteHResultPolicy
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteParameterDirection
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
@@ -113,7 +116,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     internal fun registerCodec(
         operation: String,
-        role: KotlinProjectionAbiCodecRole? = null,
+        role: WinRTProjectionCallSiteAbiCodecRole? = null,
         abiTypeName: String,
         signature: String,
         parameters: List<KotlinProjectionCallSiteCodecParameter>,
@@ -122,7 +125,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         consumesOwnedAbi: Boolean = false,
         arrayDisposalKey: KotlinProjectionArrayDisposalKey? = null,
     ): String {
-        require(!consumesOwnedAbi || role == KotlinProjectionAbiCodecRole.FROM_ABI) {
+        require(!consumesOwnedAbi || role == WinRTProjectionCallSiteAbiCodecRole.FROM_ABI) {
             "Only a generated FROM_ABI codec may consume an owned ABI value."
         }
         val identity = KotlinProjectionCallSiteCodecIdentity(
@@ -534,7 +537,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                             .addMember("type = %S", codec.abiTypeName)
                             .apply {
                                 if (codec.consumesOwnedAbi) addMember("consumesOwnedAbi = true")
-                                if (role == KotlinProjectionAbiCodecRole.CREATE_MARSHALER && codec.abiTypeName == "System.Object") {
+                                if (role == WinRTProjectionCallSiteAbiCodecRole.CREATE_MARSHALER && codec.abiTypeName == "System.Object") {
                                     addMember("scopedNativeInspectable = true")
                                 }
                             }
@@ -547,15 +550,17 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     // Rebuilt for each render after registration: no stale representative when codecs are added.
     private fun indexDisposalImplementations(): Map<String, KotlinProjectionCallSiteCodec> =
-        codecs.values.asSequence()
-            .filter { it.role == KotlinProjectionAbiCodecRole.DISPOSE_ABI &&
-                it.arrayDisposalKey != null && it.parameters.size == 2 &&
-                it.parameters.all { parameter -> parameter.type == RAW_ADDRESS_CLASS_NAME } }
-            .groupBy { Triple(it.returnType, it.parameters, it.arrayDisposalKey) }
-            .values.flatMap { group ->
+        buildMap {
+            val groups = codecs.values.asSequence()
+                .filter { it.role == WinRTProjectionCallSiteAbiCodecRole.DISPOSE_ABI &&
+                    it.arrayDisposalKey != null && it.parameters.size == 2 &&
+                    it.parameters.all { parameter -> parameter.type == RAW_ADDRESS_CLASS_NAME } }
+                .groupBy { Triple(it.returnType, it.parameters, it.arrayDisposalKey) }
+            for (group in groups.values) {
                 val implementation = group.minBy(KotlinProjectionCallSiteCodec::name)
-                group.map { it.name to implementation }
-            }.toMap()
+                for (codec in group) put(codec.name, implementation)
+            }
+        }
 
     private fun sharedDisposalBody(
         codec: KotlinProjectionCallSiteCodec,
@@ -739,7 +744,7 @@ internal data class KotlinProjectionCallSiteCodecParameter(
 private data class KotlinProjectionCallSiteCodec(
     val name: String,
     val sourceSignature: String,
-    val role: KotlinProjectionAbiCodecRole?,
+    val role: WinRTProjectionCallSiteAbiCodecRole?,
     val abiTypeName: String,
     val parameters: List<KotlinProjectionCallSiteCodecParameter>,
     val returnType: TypeName,
@@ -777,7 +782,7 @@ private data class KotlinProjectionModuleMetadata(
 }
 
 private data class KotlinProjectionCallSiteCodecIdentity(
-    val role: KotlinProjectionAbiCodecRole?,
+    val role: WinRTProjectionCallSiteAbiCodecRole?,
     val abiTypeName: String,
     val parameterTypes: List<TypeName>,
     val returnType: TypeName,
@@ -806,40 +811,14 @@ private data class PreparedCallSiteKey(
     val callerOwnedResultType: TypeName?,
 )
 
-internal enum class KotlinProjectionAbiCodecRole {
-    TO_ABI,
-    FROM_ABI,
-    FROM_BORROWED_ABI,
-    CREATE_MARSHALER,
-    COPY_TO_ABI,
-    COPY_FROM_ABI,
-    DISPOSE_ABI,
-    FROM_REFERENCE_VALUE,
-    INVOKE_OWNED_GETTER,
-    INVOKE_BORROWED_SETTER,
-}
-
-internal enum class KotlinProjectionAbiTypeKind {
-    ENUM,
-    STRUCT,
-    COM_REFERENCE,
-    ARRAY,
-}
-
-internal enum class KotlinProjectionAbiReferenceKind {
-    NONE,
-    UNKNOWN,
-    INSPECTABLE,
-}
-
 internal data class KotlinProjectionAbiTypeMetadata(
     val abiTypeName: String,
-    val kind: KotlinProjectionAbiTypeKind,
+    val kind: WinRTProjectionCallSiteAbiTypeKind,
     val carrier: WinRTProjectionCallSiteAbiCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
     val transform: WinRTProjectionCallSiteValueTransform = WinRTProjectionCallSiteValueTransform.IDENTITY,
     val size: Int = 0,
     val alignment: Int = 0,
-    val reference: KotlinProjectionAbiReferenceKind = KotlinProjectionAbiReferenceKind.NONE,
+    val reference: WinRTProjectionCallSiteAbiReferenceKind = WinRTProjectionCallSiteAbiReferenceKind.NONE,
 )
 
 internal fun KotlinProjectionAbiTypeMetadata.annotationSpec(): AnnotationSpec =
@@ -857,7 +836,7 @@ internal fun KotlinProjectionAbiTypeMetadata.annotationSpec(): AnnotationSpec =
                     transform.name,
                 )
             }
-            if (reference != KotlinProjectionAbiReferenceKind.NONE) {
+            if (reference != WinRTProjectionCallSiteAbiReferenceKind.NONE) {
                 addMember(
                     "reference = %T.%L",
                     WINRT_PROJECTION_ABI_REFERENCE_KIND_CLASS_NAME,

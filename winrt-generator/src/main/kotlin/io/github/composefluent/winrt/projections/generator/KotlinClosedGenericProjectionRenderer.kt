@@ -8,12 +8,8 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.asClassName
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
 import java.security.MessageDigest
 
 private const val CLOSED_GENERIC_SUPPORT_PACKAGE = "io.github.composefluent.winrt.projections.support"
@@ -127,8 +123,7 @@ internal class KotlinClosedGenericProjections(
         return entries.chunked(96).mapIndexed { index, chunk ->
             val fileName = "${filePrefix}_${index.toString().padStart(3, '0')}"
             FileSpec.builder(CLOSED_GENERIC_SUPPORT_PACKAGE, fileName)
-                .addGeneratedProjectionSuppressions()
-                .addGeneratedProjectionAtomicOptIn()
+                .addGeneratedProjectionSuppressions(atomic = true)
                 .addFileComment("Metadata-composed closed generic projection helpers.")
                 .apply { chunk.forEach { addType(renderer.renderClosedGenericProjectionHelper(it)) } }
                 .build()
@@ -219,11 +214,11 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
     return TypeSpec.objectBuilder(helperClass.simpleName)
         .addModifiers(KModifier.INTERNAL)
         .addProperty(
-            PropertySpec.builder("TYPE_HANDLE", WinRTTypeHandle::class.asClassName())
+            PropertySpec.builder("TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
                 .addModifiers(KModifier.INTERNAL)
                 .initializer(
                     "%T(%S, %L)",
-                    WinRTTypeHandle::class,
+                    WINRT_TYPE_HANDLE_CLASS_NAME,
                     binding.typeName.removeSuffix("?"),
                     interfaceId,
                 )
@@ -232,7 +227,7 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
         .addFunction(
             FunSpec.builder("wrap")
                 .addModifiers(KModifier.INTERNAL)
-                .addParameter("instance", IUnknownReference::class)
+                .addParameter("instance", IUNKNOWN_REFERENCE_CLASS_NAME)
                 .returns(projectedType)
                 .addCode(
                     if (mappedAdapter == null) {
@@ -283,7 +278,7 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
                 addProperty(
                     PropertySpec.builder(
                         "referenceValueAdapter",
-                        WinRTReferenceValueAdapter::class.asClassName().parameterizedBy(projectedType),
+                        WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME.parameterizedBy(projectedType),
                     )
                         .addModifiers(KModifier.INTERNAL)
                         .initializer(

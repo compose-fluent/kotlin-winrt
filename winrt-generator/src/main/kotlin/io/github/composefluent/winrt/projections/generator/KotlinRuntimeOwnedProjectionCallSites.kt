@@ -2,11 +2,13 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteCatalog
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteDeclaration
-import io.github.composefluent.winrt.runtime.WinRTProjectionIntrinsic
 
 internal object KotlinRuntimeOwnedProjectionCallSites {
     val catalog: WinRTProjectionCallSiteCatalog by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        WinRTProjectionCallSiteCatalog.fromJvmClass(WinRTProjectionIntrinsic::class.java)
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/META-INF/winrt/projection-intrinsics.bin")) {
+            "Missing runtime-owned WinRT projection call-site catalog"
+        }.use { it.readBytes() }
+        WinRTProjectionCallSiteCatalog.fromJvmClassFile(bytes)
     }
 
     fun declarationFor(

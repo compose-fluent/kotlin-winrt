@@ -3,10 +3,6 @@ package io.github.composefluent.winrt.projections.generator
 import com.squareup.kotlinpoet.AnnotationSpec
 import io.github.composefluent.winrt.compiler.callsites.OwnedProjectionResult
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod
-import io.github.composefluent.winrt.runtime.WinRTOwnedAsyncResult
-import io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter
-import io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter
 
 /** Preserve published binary markers while sharing dispatch and ownership checks. */
 internal fun KotlinProjectionRenderer.ownedResultMarker(
@@ -70,15 +66,15 @@ internal fun KotlinProjectionRenderer.ownedResultMarker(
     }
     val legacy = when (shape) {
         is OwnedProjectionResult.Async -> if (shape.input == null && shape.output == null) {
-            AnnotationSpec.builder(WinRTAsyncActionResultMethod::class).addMember("slot = %L", shape.slot)
+            AnnotationSpec.builder(WINRT_ASYNC_ACTION_RESULT_METHOD_CLASS_NAME).addMember("slot = %L", shape.slot)
         } else {
-            AnnotationSpec.builder(WinRTOwnedAsyncResult::class)
+            AnnotationSpec.builder(WINRT_OWNED_ASYNC_RESULT_CLASS_NAME)
                 .addMember("slot = %L, input = %S, output = %S", shape.slot,
                     shape.input?.signature.orEmpty(), shape.output?.signature.orEmpty())
         }
-        is OwnedProjectionResult.Delegate -> AnnotationSpec.builder(WinRTDelegateResultGetter::class)
+        is OwnedProjectionResult.Delegate -> AnnotationSpec.builder(WINRT_DELEGATE_RESULT_GETTER_CLASS_NAME)
             .addMember("slot = %L", shape.slot)
-        is OwnedProjectionResult.Vector -> AnnotationSpec.builder(WinRTMappedVectorResultGetter::class)
+        is OwnedProjectionResult.Vector -> AnnotationSpec.builder(WINRT_MAPPED_VECTOR_RESULT_GETTER_CLASS_NAME)
             .addMember("slot = %L, view = %L, readerProvider = %S", shape.slot, shape.view, shape.readerProvider)
     }.build()
     return listOf(contract.build(), legacy)
@@ -87,6 +83,6 @@ internal fun KotlinProjectionRenderer.ownedResultMarker(
 internal fun abiContract(kind: String, slot: Int) = abiContract(kind, com.squareup.kotlinpoet.CodeBlock.of("%L", slot))
 
 internal fun abiContract(kind: String, slot: com.squareup.kotlinpoet.CodeBlock) =
-    AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTAbiContract::class)
+    AnnotationSpec.builder(WINRT_ABI_CONTRACT_CLASS_NAME)
         .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
         .addMember("kind = %S, slot = %L, version = 1", kind, slot)

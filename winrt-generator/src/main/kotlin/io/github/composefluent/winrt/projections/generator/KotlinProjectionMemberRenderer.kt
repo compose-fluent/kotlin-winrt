@@ -17,7 +17,6 @@ import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
-import io.github.composefluent.winrt.runtime.ActivationFactory
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.ClassName
@@ -646,7 +645,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
             .firstOrNull { it.isDefault }?.hierarchyOffsetAfterDefault
         if (index != null) {
             getter.addAnnotation(abiContract("fast", getterBinding.slot).addMember("hierarchyIndex = %L", index).build())
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTFastAbiInt32Getter::class)
+            getter.addAnnotation(AnnotationSpec.builder(WINRT_FAST_ABI_INT32_GETTER_CLASS_NAME)
                 .addMember("hierarchyIndex = %L, slot = %L", index, getterBinding.slot).build())
         }
     }
@@ -655,7 +654,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
             getter.addAnnotation(abiContract("default", checkNotNull(getterBinding.slot)).build())
         }
         getter.addAnnotation(
-            AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)
+            AnnotationSpec.builder(WINRT_ACTIVATION_INT32_GETTER_CLASS_NAME)
                 .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
                 .build(),
         )
@@ -672,7 +671,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
         if (iid != null) {
             getter.addAnnotation(abiContract("secondary", getterBinding.slot)
                 .addMember("iidLow = %LL, iidHigh = %LL", iid.abiLowBits, iid.abiHighBits).build())
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTSecondaryInt32Getter::class)
+            getter.addAnnotation(AnnotationSpec.builder(WINRT_SECONDARY_INT32_GETTER_CLASS_NAME)
                 .addMember("iid = %S, slot = %L", iid.value, getterBinding.slot).build())
         }
     }

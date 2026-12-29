@@ -4,7 +4,6 @@ import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.runtime.Guid
-import io.github.composefluent.winrt.runtime.Marshaler
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy

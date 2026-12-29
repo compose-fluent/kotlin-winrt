@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.UNIT
@@ -266,7 +267,7 @@ class KotlinSupportNodeSharingTest {
             val entries = listOf("sample.A", "sample.B", "sample.C", "sample.D")
             (if (reverse) entries.reversed() else entries).forEach { type ->
                 support.registerCodec(
-                    operation = "disposeAbiArray", role = KotlinProjectionAbiCodecRole.DISPOSE_ABI,
+                    operation = "disposeAbiArray", role = WinRTProjectionCallSiteAbiCodecRole.DISPOSE_ABI,
                     abiTypeName = type, signature = type,
                     parameters = listOf("length", "data").map { KotlinProjectionCallSiteCodecParameter(it, RAW_ADDRESS_CLASS_NAME) },
                     returnType = UNIT,

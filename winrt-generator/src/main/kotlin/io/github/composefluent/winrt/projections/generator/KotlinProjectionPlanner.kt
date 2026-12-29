@@ -15,7 +15,6 @@ import io.github.composefluent.winrt.metadata.WinRTMappedTypeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.semanticHelpers
-import io.github.composefluent.winrt.runtime.ActivationFactory
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType

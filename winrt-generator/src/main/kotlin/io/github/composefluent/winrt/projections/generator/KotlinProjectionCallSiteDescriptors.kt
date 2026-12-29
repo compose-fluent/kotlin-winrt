@@ -8,11 +8,13 @@ import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiReferenceKind
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiTypeKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteHResultPolicy
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
 
 /**
  * Folds the recipes already produced by [buildAbiCallPlan] into one complete descriptor.
@@ -283,10 +285,10 @@ private fun KotlinProjectionRenderer.registerCallSiteAbiType(
         )
     }
     val kind = when (storage.kind) {
-        WinRTProjectionCallSiteRecipeKind.ENUM -> KotlinProjectionAbiTypeKind.ENUM
-        WinRTProjectionCallSiteRecipeKind.STRUCT -> KotlinProjectionAbiTypeKind.STRUCT
-        WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> KotlinProjectionAbiTypeKind.COM_REFERENCE
-        WinRTProjectionCallSiteRecipeKind.ARRAY -> KotlinProjectionAbiTypeKind.ARRAY
+        WinRTProjectionCallSiteRecipeKind.ENUM -> WinRTProjectionCallSiteAbiTypeKind.ENUM
+        WinRTProjectionCallSiteRecipeKind.STRUCT -> WinRTProjectionCallSiteAbiTypeKind.STRUCT
+        WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> WinRTProjectionCallSiteAbiTypeKind.COM_REFERENCE
+        WinRTProjectionCallSiteRecipeKind.ARRAY -> WinRTProjectionCallSiteAbiTypeKind.ARRAY
         else -> error("Generated ABI metadata cannot describe ${storage.kind} storage.")
     }
     val reference = if (storage.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE) {
@@ -295,11 +297,11 @@ private fun KotlinProjectionRenderer.registerCallSiteAbiType(
                 binding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass ||
                 binding.kind == KotlinProjectionAbiValueKind.Object ||
                 binding.kind == KotlinProjectionAbiValueKind.PropertyValue ->
-                KotlinProjectionAbiReferenceKind.INSPECTABLE
-            else -> KotlinProjectionAbiReferenceKind.UNKNOWN
+                WinRTProjectionCallSiteAbiReferenceKind.INSPECTABLE
+            else -> WinRTProjectionCallSiteAbiReferenceKind.UNKNOWN
         }
     } else {
-        KotlinProjectionAbiReferenceKind.NONE
+        WinRTProjectionCallSiteAbiReferenceKind.NONE
     }
     support.registerAbiType(
         KotlinProjectionAbiTypeMetadata(
@@ -362,7 +364,7 @@ private fun KotlinProjectionRenderer.materializeParameterCallSiteRecipe(
         }
         val factoryName = support.registerCodec(
             operation = "create",
-            role = KotlinProjectionAbiCodecRole.CREATE_MARSHALER,
+            role = WinRTProjectionCallSiteAbiCodecRole.CREATE_MARSHALER,
             abiTypeName = abiTypeName,
             signature = signature,
             parameters = listOf(input),
@@ -372,7 +374,7 @@ private fun KotlinProjectionRenderer.materializeParameterCallSiteRecipe(
         val copyFromAbi = factory.copyFromAbiBody?.let { body ->
             support.registerCodec(
                 operation = "copyFromAbi",
-                role = KotlinProjectionAbiCodecRole.COPY_FROM_ABI,
+                role = WinRTProjectionCallSiteAbiCodecRole.COPY_FROM_ABI,
                 abiTypeName = abiTypeName,
                 signature = signature,
                 parameters = listOf(
@@ -401,7 +403,7 @@ private fun KotlinProjectionRenderer.materializeParameterCallSiteRecipe(
     val abiTypeName = binding.typeBinding.callSiteAbiMetadataName(projectedType)
     val functionName = support.registerCodec(
         operation = "toAbi",
-        role = KotlinProjectionAbiCodecRole.TO_ABI,
+        role = WinRTProjectionCallSiteAbiCodecRole.TO_ABI,
         abiTypeName = abiTypeName,
         signature = "${binding.category}|${recipe.typeSignature}|${codec.returnType}",
         parameters = listOf(
@@ -456,7 +458,7 @@ private fun KotlinProjectionRenderer.materializeOutputCallSiteRecipe(
         }
         val fromAbiFunctionName = support.registerCodec(
             operation = "fromAbiArray",
-            role = KotlinProjectionAbiCodecRole.FROM_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = parameters,
@@ -467,7 +469,7 @@ private fun KotlinProjectionRenderer.materializeOutputCallSiteRecipe(
         val cleanup = arrayElementCleanupPlan(recipe.children.single())
         val disposeAbiFunctionName = support.registerCodec(
             operation = "disposeAbiArray",
-            role = KotlinProjectionAbiCodecRole.DISPOSE_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.DISPOSE_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = parameters,
@@ -523,7 +525,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     customAbi.borrowedSetterFunctionName?.let { functionName ->
         support.registerCodec(
             operation = "invokeBorrowedSetter",
-            role = KotlinProjectionAbiCodecRole.INVOKE_BORROWED_SETTER,
+            role = WinRTProjectionCallSiteAbiCodecRole.INVOKE_BORROWED_SETTER,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(
@@ -538,7 +540,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     customAbi.ownedGetterFunctionName?.let { functionName ->
         support.registerCodec(
             operation = "invokeOwnedGetter",
-            role = KotlinProjectionAbiCodecRole.INVOKE_OWNED_GETTER,
+            role = WinRTProjectionCallSiteAbiCodecRole.INVOKE_OWNED_GETTER,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(
@@ -552,7 +554,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     val toAbi = original.toAbi.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "toAbi",
-            role = KotlinProjectionAbiCodecRole.TO_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.TO_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__value", projectedType)),
@@ -563,7 +565,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     val copyToAbi = original.copyToAbi.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "copyToAbi",
-            role = KotlinProjectionAbiCodecRole.COPY_TO_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.COPY_TO_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(
@@ -577,7 +579,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     val fromAbiCarrier = original.fromAbiCarrier.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "fromAbiCarrier",
-            role = KotlinProjectionAbiCodecRole.FROM_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", carrierType)),
@@ -588,7 +590,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     val fromAbi = original.fromAbi.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "fromAbi",
-            role = KotlinProjectionAbiCodecRole.FROM_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", RAW_ADDRESS_CLASS_NAME)),
@@ -599,7 +601,7 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
     val disposeAbi = original.disposeAbi.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "disposeAbi",
-            role = KotlinProjectionAbiCodecRole.DISPOSE_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.DISPOSE_ABI,
             abiTypeName = abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", RAW_ADDRESS_CLASS_NAME)),
@@ -650,7 +652,7 @@ private fun KotlinProjectionRenderer.materializeProjectionOutputCodecs(
             "Only a projection recipe may own a closed output codec: '${recipe.typeSignature}'."
         }
         val functionName = support.registerCodec(
-            operation = if (codec.role == KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI) "fromBorrowedAbi" else "fromAbi",
+            operation = if (codec.role == WinRTProjectionCallSiteAbiCodecRole.FROM_BORROWED_ABI) "fromBorrowedAbi" else "fromAbi",
             role = codec.role,
             abiTypeName = codec.abiTypeName,
             signature = recipe.typeSignature,
@@ -662,7 +664,7 @@ private fun KotlinProjectionRenderer.materializeProjectionOutputCodecs(
         codec.scalarReferenceBody?.let { scalarBody ->
             support.registerCodec(
                 operation = "fromReferenceValue",
-                role = KotlinProjectionAbiCodecRole.FROM_REFERENCE_VALUE,
+                role = WinRTProjectionCallSiteAbiCodecRole.FROM_REFERENCE_VALUE,
                 abiTypeName = codec.abiTypeName,
                 signature = recipe.typeSignature,
                 parameters = listOf(KotlinProjectionCallSiteCodecParameter("__bits", ClassName("kotlin", "Long"))),
@@ -816,7 +818,7 @@ private fun KotlinProjectionRenderer.arrayElementDecodeExpression(
                 val reference = if (binding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass) {
                     CodeBlock.of(
                         "%T(__abi.asRawComPtr(), %T.TYPE_HANDLE.interfaceId, %T.Unknown)",
-                        IINSPECTABLE_REFERENCE_CLASS_NAME, owner, WinRTObjectReferenceMarshalingType::class,
+                        IINSPECTABLE_REFERENCE_CLASS_NAME, owner, WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME,
                     )
                 } else {
                     CodeBlock.of("%T(__abi.asRawComPtr(), %T.IID)", IUNKNOWN_REFERENCE_CLASS_NAME, owner)

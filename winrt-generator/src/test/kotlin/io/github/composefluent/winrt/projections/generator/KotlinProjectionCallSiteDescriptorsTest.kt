@@ -3,6 +3,8 @@ package io.github.composefluent.winrt.projections.generator
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.INT
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiTypeKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteHResultPolicy
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
@@ -981,7 +983,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             consumesOwnedAbi: Boolean = true,
         ): String = support.registerCodec(
             operation = "fromAbi",
-            role = KotlinProjectionAbiCodecRole.FROM_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
             abiTypeName = "System.Object",
             signature = signature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", INT)),
@@ -1022,7 +1024,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
 
         fun registerCodec(operation: String, abiTypeName: String): String = support.registerCodec(
             operation = operation,
-            role = KotlinProjectionAbiCodecRole.TO_ABI,
+            role = WinRTProjectionCallSiteAbiCodecRole.TO_ABI,
             abiTypeName = abiTypeName,
             signature = "$operation|$abiTypeName",
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__value", INT)),
@@ -1037,7 +1039,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             support.registerAbiType(
                 KotlinProjectionAbiTypeMetadata(
                     abiTypeName = abiTypeName,
-                    kind = KotlinProjectionAbiTypeKind.COM_REFERENCE,
+                    kind = WinRTProjectionCallSiteAbiTypeKind.COM_REFERENCE,
                 ),
             )
         }

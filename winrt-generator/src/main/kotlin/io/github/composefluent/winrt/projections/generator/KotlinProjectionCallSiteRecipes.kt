@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteAbiCodecRole
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName
@@ -64,7 +65,7 @@ internal data class KotlinProjectionCallSiteOutputCodec(
     private val renderedBody: Lazy<CodeBlock>,
     /** The codec expects an owned COM value and therefore cannot decode a borrowed inbound argument. */
     val consumesOwnedAbi: Boolean,
-    val role: KotlinProjectionAbiCodecRole = KotlinProjectionAbiCodecRole.FROM_ABI,
+    val role: WinRTProjectionCallSiteAbiCodecRole = WinRTProjectionCallSiteAbiCodecRole.FROM_ABI,
     /** Optional ownership-free scalar decode; the Native backend can consume the box in its call. */
     val scalarReferenceBody: CodeBlock? = null,
 ) {
@@ -824,7 +825,7 @@ internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
         returnType = type,
         renderedBody = lazyOf(body),
         consumesOwnedAbi = false,
-        role = KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI,
+        role = WinRTProjectionCallSiteAbiCodecRole.FROM_BORROWED_ABI,
     )
     return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = mapOf(recipe to codec))
 }

@@ -10,8 +10,6 @@ import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
-import io.github.composefluent.winrt.runtime.ActivationFactory
-import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
 import com.squareup.kotlinpoet.ANY
@@ -522,7 +520,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         } else {
                             addStatement(
                                 "return _activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID, %T.%L)",
-                                WinRTObjectReferenceMarshalingType::class,
+                                WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME,
                                 plan.activationMarshalingType.name,
                             )
                         }
@@ -919,7 +917,7 @@ private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
             if (plan.activationMarshalingType != WinRTObjectReferenceMarshalingType.Unknown) {
                 add(
                     ", %T.%L",
-                    WinRTObjectReferenceMarshalingType::class,
+                    WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME,
                     plan.activationMarshalingType.name,
                 )
             }
@@ -1039,7 +1037,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     fun wrapperInput(name: String) = if (sealedFactory && normalizeSealedWrapperInputs) plan.wrapperInput(name) else CodeBlock.of("%L", name)
     val knownSealedMarshaling = plan.registeredMarshalingType() != null
     fun sealedPolicy() = if (knownSealedMarshaling) CodeBlock.of("MARSHALING_TYPE")
-        else CodeBlock.of("%T.Unknown", WinRTObjectReferenceMarshalingType::class)
+        else CodeBlock.of("%T.Unknown", WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME)
     if (plan.hasRuntimeClassMetadata() && plan.type.genericParameterCount == 0 && plan.defaultInterfaceIid != null) {
         builder.addProperty(
             PropertySpec.builder("TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
@@ -1050,10 +1048,10 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
             // CsWinRT's sealed ComWrappers callback carries the class's known
             // IID and marshaling policy into object-reference initialization.
             builder.addProperty(
-                PropertySpec.builder("MARSHALING_TYPE", WinRTObjectReferenceMarshalingType::class)
+                PropertySpec.builder("MARSHALING_TYPE", WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME)
                     .addAnnotation(PublishedApi::class)
                     .addModifiers(KModifier.INTERNAL)
-                    .initializer("%T.%L", WinRTObjectReferenceMarshalingType::class, plan.activationMarshalingType.name)
+                    .initializer("%T.%L", WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME, plan.activationMarshalingType.name)
                     .build(),
             )
         }

@@ -9,8 +9,26 @@ plugins {
 
 description = "Kotlin source generator for WinRT and WinUI projection bindings"
 
+kotlin.compilerOptions.optIn.add("io.github.composefluent.winrt.runtime.InternalWinRTApi")
+
+// Read the runtime's binary annotations without loading or publishing its implementation.
+val intrinsicCatalog by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+tasks.processResources {
+    dependsOn(intrinsicCatalog)
+    from({ zipTree(intrinsicCatalog.singleFile) }) {
+        include("io/github/composefluent/winrt/runtime/WinRTProjectionIntrinsic.class")
+        eachFile { path = "META-INF/winrt/projection-intrinsics.bin" }
+        includeEmptyDirs = false
+    }
+}
+
 dependencies {
-    implementation(projects.winrtRuntime)
+    intrinsicCatalog(project(path = ":winrt-runtime", configuration = "jvmRuntimeElements"))
+    implementation(projects.winrtRuntime.contracts)
     implementation(projects.winrtMetadata)
     implementation(projects.winrtCompilerPlugin.callsiteContract)
     implementation(libs.kotlinpoet)
