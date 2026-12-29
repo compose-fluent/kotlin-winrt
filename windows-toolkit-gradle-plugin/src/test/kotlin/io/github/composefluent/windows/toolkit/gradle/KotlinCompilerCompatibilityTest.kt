@@ -254,7 +254,16 @@ class KotlinCompilerCompatibilityTest {
                 id 'io.github.compose-fluent.windows-toolkit' version '$publicationVersion'
                 id 'org.jetbrains.kotlin.${if (native) "multiplatform" else "jvm"}' version '$version'
             }
-            repositories { maven { url = uri('$repository') }; mavenCentral() }
+            repositories {
+                maven { url = uri('$repository') }
+                google {
+                    content {
+                        includeGroup 'androidx.collection'
+                        includeGroup 'androidx.annotation'
+                    }
+                }
+                mavenCentral()
+            }
             kotlin { ${if (native) "mingwX64 { binaries { executable { entryPoint = 'sample.main' } } }" else "jvmToolchain(25)"} }
             abstract class VerifyCompilerArtifacts extends DefaultTask {
                 @InputFiles abstract ConfigurableFileCollection getCompilerFiles()
