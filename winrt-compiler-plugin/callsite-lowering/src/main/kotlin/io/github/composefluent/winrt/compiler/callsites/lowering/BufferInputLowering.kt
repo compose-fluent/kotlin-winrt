@@ -349,7 +349,18 @@ internal fun WinRTCallSiteRecipeLowering.emitGuidInput(
     value: IrExpression,
     pluginContext: IrPluginContext,
     continuation: (PreparedInput) -> IrExpression?,
-): IrExpression? = emitStructFrame(builder, function, recipe, clear = false, pluginContext) { frame, pointer ->
+): IrExpression? = emitGuidStorage(builder, function, recipe, value, pluginContext) {
+    continuation(PreparedInput(listOf(it)))
+}
+
+internal fun WinRTCallSiteRecipeLowering.emitGuidStorage(
+    builder: DeclarationIrBuilder,
+    function: IrSimpleFunction,
+    recipe: WinRTProjectionCallSiteRecipe,
+    value: IrExpression,
+    pluginContext: IrPluginContext,
+    continuation: (IrExpression) -> IrExpression?,
+): IrExpression? = emitStructFrame(builder, function, recipe, clear = false, pluginContext) { _, pointer ->
     val writeGuid = platformAbiWriteGuid ?: return@emitStructFrame null
     builder.irBlock(resultType = function.returnType) {
         +builder.irCall(writeGuid).apply {
@@ -357,7 +368,7 @@ internal fun WinRTCallSiteRecipeLowering.emitGuidInput(
             arguments[1] = pointer()
             arguments[2] = value
         }
-        +(continuation(PreparedInput(listOf(pointer()))) ?: abortCallSiteLowering())
+        +(continuation(pointer()) ?: abortCallSiteLowering())
     }
 }
 
@@ -519,6 +530,21 @@ internal fun WinRTCallSiteRecipeLowering.emitStructInput(
             PreparedInput(listOf(normalizeCarrier(builder, recipe.abiCarriers.single(), abi) ?: return null)),
         )
     }
+    return emitCopiedStruct(builder, function, recipe, value, pluginContext, byReference = false) {
+        continuation(PreparedInput(listOf(it)))
+    }
+}
+
+internal fun WinRTCallSiteRecipeLowering.emitCopiedStruct(
+    builder: DeclarationIrBuilder,
+    function: IrSimpleFunction,
+    recipe: WinRTProjectionCallSiteRecipe,
+    value: IrExpression,
+    pluginContext: IrPluginContext,
+    byReference: Boolean,
+    continuation: (IrExpression) -> IrExpression?,
+): IrExpression? {
+    val callables = recipe.callables ?: return null
     if (callables.copyToAbi.isBlank()) return null
     return emitStructFrame(builder, function, recipe, clear = callables.disposeAbi.isNotBlank(), pluginContext) { frame, pointer ->
         val copy = resolver.codecCall(
@@ -527,10 +553,12 @@ internal fun WinRTCallSiteRecipeLowering.emitStructInput(
             callables.copyToAbi, callables.copyToAbiSymbol,
             listOf(value, pointer()),
         ) ?: return@emitStructFrame null
-        val carrier = structCarrier(builder, frame, pointer(), recipe.abiCarriers.singleOrNull() ?: return@emitStructFrame null)
-            ?: return@emitStructFrame null
+        val carrier = if (byReference) null else {
+            structCarrier(builder, frame, pointer(), recipe.abiCarriers.singleOrNull() ?: return@emitStructFrame null)
+                ?: return@emitStructFrame null
+        }
         builder.irBlock(resultType = function.returnType) {
-            val downstream = continuation(PreparedInput(listOf(carrier))) ?: abortCallSiteLowering()
+            val downstream = continuation(carrier ?: pointer()) ?: abortCallSiteLowering()
             if (callables.disposeAbi.isBlank()) {
                 +copy
                 +downstream

@@ -16,7 +16,6 @@ import org.jetbrains.kotlin.ir.builders.irGetObject
 import org.jetbrains.kotlin.ir.builders.irIfNull
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
-import org.jetbrains.kotlin.ir.builders.irTry
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -188,50 +187,13 @@ private fun WinRTCallSiteRecipeLowering.emitReferenceStorage(
 ): IrExpression? {
     val storageRecipe = recipe.storageRecipe
     if (storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.GUID) {
-        return emitStructFrame(builder, function, storageRecipe, clear = false, pluginContext) { _, pointer ->
-            val writeGuid = platformAbiWriteGuid ?: return@emitStructFrame null
-            builder.irBlock(resultType = function.returnType) {
-                +builder.irCall(writeGuid).apply {
-                    arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                    arguments[1] = pointer()
-                    arguments[2] = value
-                }
-                +(continuation(pointer(), null, emptyList()) ?: abortCallSiteLowering())
-            }
+        return emitGuidStorage(builder, function, storageRecipe, value, pluginContext) {
+            continuation(it, null, emptyList())
         }
     }
     if (storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.STRUCT) {
-        val callables = storageRecipe.callables ?: return null
-        if (callables.copyToAbi.isBlank()) return null
-        return emitStructFrame(builder, function, storageRecipe, clear = callables.disposeAbi.isNotBlank(), pluginContext) { _, pointer ->
-            val copy = resolver.codecCall(
-                builder,
-                callables.ownerFqName,
-                callables.copyToAbi, callables.copyToAbiSymbol,
-                listOf(value, pointer()),
-            ) ?: return@emitStructFrame null
-            builder.irBlock(resultType = function.returnType) {
-                val downstream = continuation(pointer(), null, emptyList()) ?: abortCallSiteLowering()
-                if (callables.disposeAbi.isBlank()) {
-                    +copy
-                    +downstream
-                } else {
-                    +builder.irTry(
-                        type = function.returnType,
-                        tryResult = builder.irBlock(resultType = function.returnType) {
-                            +copy
-                            +downstream
-                        },
-                        catches = emptyList(),
-                        finallyExpression = resolver.codecCall(
-                            builder,
-                            callables.ownerFqName,
-                            callables.disposeAbi, callables.disposeAbiSymbol,
-                            listOf(pointer()),
-                        ) ?: abortCallSiteLowering(),
-                    )
-                }
-            }
+        return emitCopiedStruct(builder, function, storageRecipe, value, pluginContext, byReference = true) {
+            continuation(it, null, emptyList())
         }
     }
     if (recipe.abiCarriers.size != 1) return null
