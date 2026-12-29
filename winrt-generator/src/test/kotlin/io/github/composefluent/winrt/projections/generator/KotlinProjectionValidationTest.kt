@@ -252,7 +252,7 @@ class KotlinProjectionValidationTest {
             "const val MAPCHANGED_ADD_SLOT: Int = 6", "const val MAPCHANGED_REMOVE_SLOT: Int = 7",
         )
         propertySetContents.assertContainsAll(
-            "private var _iObservableMapCache: IUnknownReference? = null",
+            "internal var _iObservableMapCache: IUnknownReference? = null",
             "get() = _iObservableMapCache ?: _iObservableMapMake()",
             "publishGeneratedWinRTObjectReference(", "{ _iObservableMapCache },",
             "_iObservableMapCache = value", ".createEvent_", "_iObservableMap,",

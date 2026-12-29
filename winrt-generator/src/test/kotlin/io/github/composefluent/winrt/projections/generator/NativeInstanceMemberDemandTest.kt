@@ -139,11 +139,11 @@ class NativeInstanceMemberDemandTest {
             nativeAbiOnlyInterfaces = setOf(statics.qualifiedName), nativeInstanceMemberDemand = unused)
             .generate(graph).associate { it.relativePath to it.contents }
         assertFalse(sources.keys.any { it.contains("ProjectedInterfaceCcwFactories") })
-        val abi = sources.getValue("app/IStatics.kt")
-        assertTrue(abi, abi.contains("READ_SLOT: Int = 6"))
-        assertTrue(abi, abi.contains("Int = 7"))
-        assertTrue(abi, abi.contains("Int = 8"))
-        assertFalse(abi, abi.contains("class NativeProjection"))
+        assertFalse("app/IStatics.kt" in sources)
+        val abi = KotlinProjectionPlanner().plan(graph, WinRTMetadataProjectionContext(
+            sources = emptyList(), publicExclusiveTo = true,
+        )).single { it.type.name == "IStatics" }
+        assertEquals(listOf(6, 7, 8), abi.abiSlotBindings.take(3).map { it.slot })
         assertTrue(sources.getValue("app/Tools.kt").contains("fun read("))
     }
 
@@ -158,9 +158,9 @@ class NativeInstanceMemberDemandTest {
         fun source(exposed: Set<String>) = KotlinProjectionGenerator(nativeInstanceMemberDemand =
             NativeInstanceMemberDemand.create(graph, emptySet(), exposed, emptySet())).generate(graph)
             .first { it.relativePath == "app/Reader.kt" }.contents
-        assertFalse(source(emptySet()).contains("object ComposableFactory"))
-        assertFalse(source(emptySet()).contains("ComposableFactory.createInstance"))
-        assertTrue(source(setOf("App.Reader")).contains("object ComposableFactory"))
+        assertFalse(source(emptySet()).contains("fun __winrtCompose_createInstance"))
+        assertFalse(source(emptySet()).contains("Metadata.__winrtCompose_createInstance"))
+        assertTrue(source(setOf("App.Reader")).contains("fun __winrtCompose_createInstance"))
         assertTrue(source(setOf("App.Reader")).contains("createInstanceForSubclass"))
     }
     @Test fun construction_demand_keeps_factories_only_for_construction_and_exposed_base_paths() {
@@ -172,15 +172,15 @@ class NativeInstanceMemberDemandTest {
         fun source(demand: NativeInstanceMemberDemand?) = KotlinProjectionGenerator(nativeInstanceMemberDemand = demand)
             .generate(graph).first { it.relativePath == "app/Reader.kt" }.contents
         val unused = NativeInstanceMemberDemand.create(graph, emptySet(), emptySet(), emptySet())
-        assertFalse(source(unused).contains("object ActivationFactory"))
-        assertFalse(source(unused).contains("ActivationFactory.activate()"))
+        assertFalse(source(unused).contains("fun __winrtActivate"))
+        assertFalse(source(unused).contains("Metadata.__winrtActivate()"))
         assertTrue(source(unused).contains("fun wrap("))
         for (demand in listOf(null,
             NativeInstanceMemberDemand.create(graph, emptySet(), emptySet()),
             NativeInstanceMemberDemand.create(graph, emptySet(), emptySet(), setOf("App.Derived")),
             NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.Derived"), emptySet()),
             NativeInstanceMemberDemand.create(graph, setOf("App.Reader\t*"), emptySet(), emptySet()),
-        )) assertTrue(source(demand).contains("object ActivationFactory"))
+        )) assertTrue(source(demand).contains("fun __winrtActivate"))
     }
     @Test fun unrelated_homonyms_do_not_share_demand_but_inherited_dispatch_does() {
         // CsWinRT write_class_members tracks each interface, not a global method name.

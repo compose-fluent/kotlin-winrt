@@ -95,7 +95,7 @@ class KotlinProjectionAuthoringTest {
             for (provider in providers) {
                 val holder = provider.substringBeforeLast('.').substringAfterLast('.')
                 val support = files.single { it.relativePath.endsWith("/$holder.kt") }.contents
-                assertTrue(support, support.contains("internal val ${provider.substringAfterLast('.')}:"))
+                assertTrue(support, support.contains("public val ${provider.substringAfterLast('.')}:"))
             }
             return providers
         }

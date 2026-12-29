@@ -162,6 +162,7 @@ class KotlinProjectionActivationAndDelegatesTest {
             sampleRuntimeClass("InputCursor"),
             sampleInterface("IElement", "22222222-2222-2222-2222-222222222222"),
             sampleInterface("IElementProtected", "33333333-3333-3333-3333-333333333333").copy(
+                isExclusiveTo = true,
                 isProjectionInternal = true,
                 properties = listOf(
                     WinRTPropertyDefinition("ProtectedCursor", "Sample.Foundation.InputCursor",
@@ -841,7 +842,7 @@ class KotlinProjectionActivationAndDelegatesTest {
 
         delegateContents.assertContainsAll(
             "val DESCRIPTOR: WinRTDelegateDescriptor",
-            "WinRTValueBoxingRegistration.registerDelegate(WidgetHandler::class, DESCRIPTOR, ::fromAbi)",
+            "WinRTValueBoxingRegistration.registerDelegate(WidgetHandler::class, DESCRIPTOR) { fromAbi(it)",
             "const val TYPE_NAME: String = \"Sample.Foundation.WidgetHandler\"",
             "val TYPE_HANDLE: WinRTTypeHandle = WinRTTypeHandle(TYPE_NAME, DESCRIPTOR.interfaceId)",
             "ComWrappersSupport.createRcwForOwnedDelegateResult(",
@@ -851,7 +852,7 @@ class KotlinProjectionActivationAndDelegatesTest {
             "override fun invoke(", "): Boolean",
         )
         delegateContents.assertExcludesAll(
-            "handleFactoryProperty", "factory = ::createRcw", "WinRTDelegateReference.fromOwnedReference(",
+            "handleFactoryProperty", "::createRcw", "::fromAbi", "::NativeReference", "WinRTDelegateReference.fromOwnedReference(",
             "override val nativeObject",
         )
         assertTrue(delegateContents, delegateContents.projectionCallSiteCount() > 0)

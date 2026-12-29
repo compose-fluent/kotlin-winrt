@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTActivationShape
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryShape
@@ -354,7 +355,10 @@ class KotlinProjectionAsyncTest {
         val widgetContents = filesByName.getValue("Widget.kt").contents
         val normalizedWidgetContents = widgetContents.normalizedSource()
         val defaultInterfaceContents = filesByName.getValue("IWidget.kt").contents
-        val exclusiveInterfaceContents = filesByName.getValue("IWidgetOverrides.kt").contents
+        assertTrue("IWidgetOverrides.kt" !in filesByName)
+        val exclusiveInterfaceContents = KotlinProjectionGenerator(
+            projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), publicExclusiveTo = true),
+        ).generate(model).single { it.relativePath.endsWith("/IWidgetOverrides.kt") }.contents
 
         widgetContents.assertContainsAll(
             "val FAST_ABI_INTERFACE_SLOTS: List<String>",
@@ -438,8 +442,8 @@ class KotlinProjectionAsyncTest {
             ),
         )
         widgetContents.assertContainsAll(
-            "private var _defaultInterfaceCache: ComObjectReference? = null",
-            "private var _iGenericCache: IUnknownReference? = null",
+            "internal var _defaultInterfaceCache: ComObjectReference? = null",
+            "internal var _iGenericCache: IUnknownReference? = null",
             "Sample.FastAbi.IDefaultExclusive|cache=Sample_FastAbi_IDefaultExclusiveCache|default=true|skip=|inner=false|defaultObjRef=true|hierarchy=0|defaultObjRefSlot=8|generic=false",
             "Sample.FastAbi.IGeneric<String>|cache=Sample_FastAbi_IGeneric_String_Cache|default=false|skip=|inner=false|defaultObjRef=false|hierarchy=|defaultObjRefSlot=|generic=true",
             "Metadata.acquireInterface(nativeObject,",
@@ -786,11 +790,11 @@ class KotlinProjectionAsyncTest {
         supportContents.assertExcludesAll("resultOut =", "resultSignature =", "progressSignature =")
         assertFalse(
             supportContents,
-            Regex("internal val metadata_[a-f0-9]+: Guid =\\s*WinRTAsync").containsMatchIn(supportContents),
+            Regex("public val metadata_[a-f0-9]+: Guid =\\s*WinRTAsync").containsMatchIn(supportContents),
         )
         assertTrue(
             supportContents,
-            Regex("internal val metadata_[a-f0-9]+: Guid =\\s*Guid\\(\\\"[A-F0-9-]+\\\"\\)")
+            Regex("public val metadata_[a-f0-9]+: Guid =\\s*Guid\\(\\\"[A-F0-9-]+\\\"\\)")
                 .containsMatchIn(supportContents),
         )
         supportContents.assertContainsAll(
@@ -1365,7 +1369,7 @@ class KotlinProjectionAsyncTest {
             .associateBy { it.relativePath.substringAfterLast('/') }
         val contents = filesByName.getValue("Widget.kt").contents
         val callSiteSupport = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
-        val createInstance = contents.substringAfter("internal fun createInstance").substringBefore("public fun acquire")
+        val createInstance = contents.substringAfter("internal fun __winrtCompose_createInstance").substringBefore("internal fun __winrtCompose_createInstanceForSubclass")
 
         createInstance.assertContainsAll(
             "@WinRTProjectionCallSite(", "WinRTCallSiteResultKind.CALLER_OWNED",
@@ -1434,10 +1438,10 @@ class KotlinProjectionAsyncTest {
             .contents
 
         contents.assertContainsAll(
-            "public constructor() : this(ComposableFactory.createInstance(), kotlin.Unit)",
-            "internal fun createInstance()",
+            "public constructor() : this(Metadata.__winrtCompose_createInstance(), kotlin.Unit)",
+            "internal fun __winrtCompose_createInstance()",
         )
-        contents.assertExcludesAll("ComposableFactory.createOther", "internal fun createOther()")
+        contents.assertExcludesAll("Metadata.__winrtCompose_createOther", "internal fun __winrtCompose_createOther()")
     }
 
     @Test
@@ -1501,13 +1505,13 @@ class KotlinProjectionAsyncTest {
             .contents
 
         contents.assertContainsAll(
-            "public constructor() : this(ComposableFactory.createInstance(), kotlin.Unit)",
-            "public constructor(name: String) : this(ComposableFactory.createWithName(name), kotlin.Unit)",
-            "internal fun createInstance()", "internal fun createWithName(name: String)",
+            "public constructor() : this(Metadata.__winrtCompose_createInstance(), kotlin.Unit)",
+            "public constructor(name: String) : this(Metadata.__winrtCompose_createWithName(name), kotlin.Unit)",
+            "internal fun __winrtCompose_createInstance()", "internal fun __winrtCompose_createWithName(name: String)",
             "IWidgetFactory.Metadata.CREATEINSTANCE_SLOT",
             "IWidgetNamedFactory.Metadata.CREATEWITHNAME_SLOT",
-            "private val _iWidgetFactory: IUnknownReference by",
-            "private val _iWidgetNamedFactory: IUnknownReference by",
+            "_iWidgetFactoryCache ?: _iWidgetFactoryMake()",
+            "_iWidgetNamedFactoryCache ?: _iWidgetNamedFactoryMake()",
             "val __factory = _iWidgetFactory", "val __factory = _iWidgetNamedFactory",
         )
         contents.assertExcludesAll("fun acquire(factoryInterfaceIid: Guid)")
@@ -1554,13 +1558,13 @@ class KotlinProjectionAsyncTest {
         val callSiteSupport = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
         val publicConstructor = contents.substringAfter("public constructor()")
             .substringBefore("override fun equals")
-        val createInstanceForSubclass = contents.substringAfter("internal fun createInstanceForSubclass")
-            .substringBefore("public fun acquire")
+        val createInstanceForSubclass = contents.substringAfter("internal fun __winrtCompose_createInstanceForSubclass")
+            .substringBefore("internal fun __winrtCompose_createInstanceForSubclass")
 
         assertTrue(publicConstructor.contains("WinRTAuthoringSupportIntrinsic.ensureInitialized()"))
-        assertTrue(publicConstructor.indexOf("WinRTAuthoringSupportIntrinsic.ensureInitialized()") < publicConstructor.indexOf("ComposableFactory.createInstanceForSubclass"))
+        assertTrue(publicConstructor.indexOf("WinRTAuthoringSupportIntrinsic.ensureInitialized()") < publicConstructor.indexOf("Metadata.__winrtCompose_createInstanceForSubclass"))
         publicConstructor.assertContainsAll(
-            "ComposableFactory.createInstanceForSubclass", "Metadata.DEFAULT_INTERFACE_IID",
+            "Metadata.__winrtCompose_createInstanceForSubclass", "Metadata.DEFAULT_INTERFACE_IID",
         )
         createInstanceForSubclass.assertContainsAll(
             "createComposableCCWForObject", "outerInterfaceId", "DEFAULT_INTERFACE_IID",
@@ -2096,7 +2100,7 @@ class KotlinProjectionAsyncTest {
 
         vectorContents.assertContainsAll(
             "MutableList<String> {",
-            "private var __iStringVectorVectorCollectionCache: MutableList<String>? = null",
+            "internal var __iStringVectorVectorCollectionCache: MutableList<String>? = null",
             "private val __iStringVectorVectorCollection: MutableList<String>",
             "publishGeneratedWinRTValue(",
         )
@@ -2106,14 +2110,14 @@ class KotlinProjectionAsyncTest {
         )
         vectorInterfaceContents.assertContainsAll(
             "private class NativeProjection(",
-            "private var __iStringVectorVectorCollectionCache: MutableList<String>? = null",
+            "internal var __iStringVectorVectorCollectionCache: MutableList<String>? = null",
             "publishGeneratedWinRTValue(",
         )
         vectorInterfaceContents.assertExcludesAll("by lazy(LazyThreadSafetyMode.PUBLICATION)")
 
         mapContents.assertContainsAll(
             "MutableMap<String, Int>,", "Iterable<Map.Entry<String, Int>> {",
-            "private var __iStringIntMapMapCollectionCache: MutableMap<String, Int>? = null",
+            "internal var __iStringIntMapMapCollectionCache: MutableMap<String, Int>? = null",
             "private val __iStringIntMapMapCollection: MutableMap<String, Int>",
             "publishGeneratedWinRTValue(",
         )
@@ -2123,7 +2127,7 @@ class KotlinProjectionAsyncTest {
         )
         mapInterfaceContents.assertContainsAll(
             "private class NativeProjection(",
-            "private var __iStringIntMapMapCollectionCache: MutableMap<String, Int>? = null",
+            "internal var __iStringIntMapMapCollectionCache: MutableMap<String, Int>? = null",
             "publishGeneratedWinRTValue(",
         )
         mapInterfaceContents.assertExcludesAll("by lazy(LazyThreadSafetyMode.PUBLICATION)")

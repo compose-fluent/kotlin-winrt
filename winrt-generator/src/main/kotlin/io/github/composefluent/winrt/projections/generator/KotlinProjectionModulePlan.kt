@@ -76,7 +76,7 @@ internal class KotlinProjectionModulePlan(
         it.type.qualifiedName in implementationTypes
     }
     val emitted = types.filterNot { plan ->
-        plan.type.qualifiedName in suppressed ||
+        plan.omitted || plan.type.qualifiedName in suppressed ||
             (plan.type.kind == WinRTTypeKind.Delegate &&
                 mappedTypeByAbiName(plan.type.qualifiedName)?.runtimeOwnedPublicDeclaration == true)
     }
@@ -88,7 +88,7 @@ internal class KotlinProjectionModulePlan(
         }
         types.filter { plan ->
             val type = plan.type
-            type.kind == WinRTTypeKind.Interface && type.qualifiedName in inputs &&
+            !plan.omitted && type.kind == WinRTTypeKind.Interface && type.qualifiedName in inputs &&
                 demand?.ccwInputTypes?.contains(type.qualifiedName) != false
         }.sortedBy { it.type.qualifiedName }
     }
@@ -115,7 +115,7 @@ internal class ProjectionRegistrationPlan(
     init {
         val hidden = inventory.authoredMetadataTypeMappings.mapTo(excluded.toMutableSet()) { it.projectedTypeName }
         entries = plans.asSequence()
-            .filterNot { it.type.qualifiedName in hidden || it.type.kind == WinRTTypeKind.Unknown }
+            .filterNot { it.omitted || it.type.qualifiedName in hidden || it.type.kind == WinRTTypeKind.Unknown }
             .sortedBy { it.type.qualifiedName }
             .map { plan ->
                 val name = projectionClassNameForQualifiedName(plan.type.qualifiedName).canonicalName
@@ -148,7 +148,7 @@ internal class ProjectionRegistrationPlan(
                     NativeProjectionIdentityLayout(entry, plan.registrationFactory(demand), entry.interfaceIid)
                 directRegistration && plan.hasDirectRuntimeClassDefault() -> {
                     val name = requireNotNull(plan.defaultInterfaceName)
-                    val type = renderer.resolveTypeName(name) as? ClassName ?: return@mapNotNull null
+                    val type = renderer.resolveTypeName(plan.defaultClassName(name)) as? ClassName ?: return@mapNotNull null
                     val iid = requireNotNull(plan.defaultInterfaceIid)
                     NativeProjectionIdentityLayout(entry, plan.registrationFactory(demand), iid.toString(),
                         name, type.canonicalName, WinRTTypeSignature.guid(iid).render(),

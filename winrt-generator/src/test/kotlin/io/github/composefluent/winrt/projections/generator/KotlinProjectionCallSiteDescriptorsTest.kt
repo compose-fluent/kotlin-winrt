@@ -95,7 +95,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         support.retainMetadataReference(derived)
         val text = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
             .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
-        assertEquals(2, Regex("internal val metadata_").findAll(text).count())
+        assertEquals(2, Regex("public val metadata_[a-f0-9]+").findAll(text).map { it.value }.distinct().count())
         assertTrue(text, text.contains(": Guid = Guid(\"$iid\")"))
         assertEquals(1, Regex("private object MetadataLayer_").findAll(text).count())
         assertTrue(text, text.contains("get() = MetadataLayer_"))
@@ -117,7 +117,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         }
         val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
         val text = files.joinToString("\n") { it.contents }
-        assertEquals(36, Regex("internal val metadata_").findAll(text).count())
+        assertEquals(36, Regex("public val metadata_[a-f0-9]+").findAll(text).map { it.value }.distinct().count())
         assertEquals(3, Regex("private object MetadataLayer_").findAll(text).count())
         assertEquals(32, Regex("MetadataLayer_2\\.metadata_").findAll(text).count())
         assertTrue(text.contains("MetadataLayer_1.${second.toString().substringAfterLast('.')}"))
@@ -125,7 +125,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val structured = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false)
         assertEquals(files.map { it.contents }, structured.map { it.withContents().contents })
         val reference = structured.joinToString("\n") { requireNotNull(it.kotlinPoetFile).referenceDeclarations().toString() }
-        assertEquals(36, Regex("internal val metadata_").findAll(reference).count())
+        assertEquals(36, Regex("public val metadata_[a-f0-9]+").findAll(reference).map { it.value }.distinct().count())
         assertTrue(reference.contains("WinRT reference projection"))
         assertFalse(reference.contains(" + 1"))
     }

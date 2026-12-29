@@ -305,8 +305,8 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
         builder.addFunction(
             FunSpec.constructorBuilder()
                 .callThisConstructor(
-                    if (plan.usesFusedOwner()) CodeBlock.of("null, true, 0L, false, ActivationFactory._activationFactory")
-                    else CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"),
+                    if (plan.usesFusedOwner()) CodeBlock.of("null, true, 0L, false, Metadata._activationFactory")
+                    else CodeBlock.of("Metadata.__winrtActivate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"),
                 )
                 .build(),
         )
@@ -339,7 +339,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
             continue
         }
         val eventSourceBinding = plan.boundInstanceEventSource(event)
-        val eventModifiers = addBinding?.let { runtimeClassMemberModifiers(plan, it) } ?: listOf(KModifier.OVERRIDE)
+        val eventModifiers = addBinding?.let { plan.eventModifiers(it.ownerInterfaceQualifiedName, event) } ?: listOf(KModifier.OVERRIDE)
         addEventProperty(
             owner = builder,
             event = event,
@@ -373,7 +373,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
     val staticEvents = plan.type.events.filter { it.isStatic }
     if (staticMethods.isNotEmpty() || staticProperties.isNotEmpty() || staticEvents.isNotEmpty() ||
         KotlinProjectionCompanionKind.Metadata in plan.companionKinds) {
-        builder.addType(buildMetadataCompanionShell(plan, staticMethods, staticProperties, staticEvents))
+        builder.addType(buildMetadataCompanionShell(plan, staticMethods, staticProperties, staticEvents, scopedFastAbi = scopedFastAbi))
     }
     val composition = plan.directComposition()
     if (retainsFactories(plan) && (plan.supportsDirectActivation() || composition != null)) {
@@ -382,13 +382,11 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
         val contract = abiContract("activation", base?.let { it.vtableStartIndex + it.methodCount } ?: -1)
             .addMember("iidLow = %LL, iidHigh = %LL", iid.abiLowBits, iid.abiHighBits)
             .addMember("baseCount = %L", base?.hierarchyOffsetAfterDefault ?: 0)
-        if (composition == null) contract.addMember("factory = %S", "ActivationFactory")
-        else contract.addMember("factory = %S, factorySlot = %L", "ComposableFactory",
+        if (composition == null) contract.addMember("factory = %S", "Metadata")
+        else contract.addMember("factory = %S, factorySlot = %L", "Metadata",
             metadataSlotExpression(composition.owner, composition.slotName))
         builder.addAnnotation(contract.build())
     }
-    appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata),
-        scopedFastAbi = scopedFastAbi)
     return builder.build()
 }
 
@@ -493,7 +491,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardMethod(
 ): FunSpec? {
     val target = runtimeClassForwardTarget(plan, binding) ?: return null
     val objectShape = runtimeObjectMethodShape(method)
-    val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
+    val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
     val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     val targetFunctionName = objectShape?.name ?: method.projectedMethodName()
     val parameterSpecs = objectShape?.parameters ?: method.projectedKotlinParameters().map { parameter ->
@@ -546,7 +544,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardProperty(
     val builder = PropertySpec.builder(propertyName, resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
         .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
-        .addModifiers(runtimeClassMemberModifiers(plan, getterBinding))
+        .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
         .getter(
             FunSpec.getterBuilder()
                 .addCode("return %L.%N\n", target.projectionPropertyName, propertyName)
@@ -594,7 +592,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
     val eventName = event.name.replaceFirstChar(Char::lowercase)
     val delegateTypeName = resolveTypeName(event.delegateTypeName)
     val property = PropertySpec.builder(eventName, WINRT_EVENT_CLASS_NAME.parameterizedBy(delegateTypeName))
-        .addModifiers(runtimeClassMemberModifiers(plan, addBinding))
+        .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
         .getter(
             FunSpec.getterBuilder()
                 .addCode("return %L.%L\n", target.projectionPropertyName, eventName)
@@ -603,13 +601,13 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
         .build()
     val functions = listOf(
         FunSpec.builder("add${event.name}")
-            .addModifiers(runtimeClassMemberModifiers(plan, addBinding))
+            .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("handler", delegateTypeName.copy(nullable = true))
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("return %L.add%L(handler)\n", target.projectionPropertyName, event.name)
             .build(),
         FunSpec.builder("remove${event.name}")
-            .addModifiers(runtimeClassMemberModifiers(plan, addBinding))
+            .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("%L.remove%L(token)\n", target.projectionPropertyName, event.name)
             .build(),
@@ -733,12 +731,13 @@ private fun KotlinTypeProjectionPlan.usesDirectFastAbiVtableSlot(
         slot < interfaceSlot.vtableStartIndex + interfaceSlot.methodCount
 }
 
-private fun KotlinTypeProjectionPlan.isPublicRuntimeClassInterface(interfaceName: String): Boolean {
+internal fun KotlinTypeProjectionPlan.isPublicRuntimeClassInterface(interfaceName: String): Boolean {
     val rawName = interfaceName.substringBefore('<').removeSuffix("?")
     val descriptor = classMemberMergeDescriptor
         ?.interfaceDescriptors
         ?.firstOrNull { it.interfaceTypeName == rawName }
-    return descriptor?.let { it.isAccessibleInProjection && !it.isOverridableInterface && !it.isProtectedInterface } ?: true
+    return rawName !in omittedInterfaces && (descriptor == null ||
+        descriptor.isAccessibleInProjection && !descriptor.isOverridableInterface && !descriptor.isProtectedInterface)
 }
 
 internal fun KotlinTypeProjectionPlan.isOverridableRuntimeClassInterface(interfaceName: String): Boolean {
@@ -910,11 +909,16 @@ internal fun KotlinProjectionRenderer.runtimeClassInterfaceIdCode(
     if ('<' !in interfaceName) {
         val accessible = plan.classMemberMergeDescriptor?.interfaceDescriptors
             ?.firstOrNull { it.interfaceTypeName == rawInterfaceName }?.isAccessibleInProjection != false
-        if (!accessible) {
+        if (rawInterfaceName in plan.omittedInterfaces) {
+            if (rawInterfaceName == plan.defaultInterfaceName) return CodeBlock.of("Metadata.DEFAULT_INTERFACE_IID")
+            val index = plan.implementedInterfaceBindings.indexOfFirst { it.qualifiedName == rawInterfaceName && it.iid != null }
+            if (index >= 0) return CodeBlock.of("Metadata.exclusiveIid%L", index)
+        }
+        if (!accessible || rawInterfaceName in plan.omittedInterfaces) {
             // CsWinRT calls exclusive-interface members through their ABI owner.
-            // Use the WinMD IID directly when the dependency's Kotlin interface is internal.
+            // Use the WinMD IID directly when no Kotlin declaration is accessible.
             val iid = plan.typesByQualifiedName[rawInterfaceName]?.iid
-                ?: error("Dependency-owned internal interface $rawInterfaceName has no WinMD IID.")
+                ?: error("Inaccessible interface $rawInterfaceName has no WinMD IID.")
             return CodeBlock.of("%T(%S)", GUID_CLASS_NAME, iid.toString())
         }
         runtimeOwnedPublicInterfaceIdCode(rawInterfaceName)?.let { return it }

@@ -50,7 +50,7 @@ class ActivationMarshalingMetadataTest {
         assertTrue(direct, "factoryConstructor" in direct && "rawFactory" in direct)
         assertTrue(direct, "internal fun __winrtActivateRaw_create(text: String): RawAddress" in direct)
         assertTrue(direct, "winRTActivateRawString(" in direct)
-        assertTrue(direct, "this(ActivationFactory.create(text), kotlin.Unit)" in direct)
+        assertTrue(direct, "this(Metadata.__winrtFactory_create(text), kotlin.Unit)" in direct)
         assertFalse("__winrtActivateRaw_" in source(false))
     }
 
@@ -93,8 +93,8 @@ class ActivationMarshalingMetadataTest {
             assertTrue(source, source.contains("Widget(castOwnedInspectableReference(instance, Metadata.DEFAULT_INTERFACE_IID), registerIdentity)"))
             assertTrue(source, source.contains("if (__winrtRegisterIdentity)"))
             assertTrue(source, source.contains("this(castOwnedInspectableReference(_inner, Metadata.DEFAULT_INTERFACE_IID), true)"))
-            assertTrue(source, source.contains(if (fused) "this(null, true, 0L, false, ActivationFactory._activationFactory)"
-                else "this(ActivationFactory.activate(), true)"))
+            assertTrue(source, source.contains(if (fused) "this(null, true, 0L, false, Metadata._activationFactory)"
+                else "this(Metadata.__winrtActivate(), true)"))
             assertTrue(source, source.contains("Widget(castOwnedInspectableReference(reference, Metadata.DEFAULT_INTERFACE_IID), false)"))
             assertEquals(type != WinRTObjectReferenceMarshalingType.Unknown, source.contains("val MARSHALING_TYPE:"))
             assertTrue(source, source.contains("@InternalWinRTApi public fun wrapOwned(pointer: RawAddress)"))

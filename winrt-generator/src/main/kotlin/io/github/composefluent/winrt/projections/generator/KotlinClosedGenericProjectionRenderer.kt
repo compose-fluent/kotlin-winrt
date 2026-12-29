@@ -284,7 +284,7 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
                         .initializer(
                             if (mappedAdapter == null) {
                                 CodeBlock.of(
-                                    "%T.generatedInterface(%T::class, %S, %L, TYPE_HANDLE, ::wrap)",
+                                    "%T.generatedInterface(%T::class, %S, %L, TYPE_HANDLE) { wrap(it) }",
                                     WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME,
                                     resolveTypeName(binding.resolvedTypeName.substringBefore('<')),
                                     binding.typeName.removeSuffix("?"), typeSignature,

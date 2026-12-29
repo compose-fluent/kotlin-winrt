@@ -1943,8 +1943,8 @@ class KotlinProjectionCollectionsTest {
 
         setterContents.assertContainsAll(
             "public constructor() :",
-            "this(ActivationFactory.activate(), kotlin.Unit)",
-            "private val _activationFactory: ActivationFactoryReference =",
+            "this(Metadata.__winrtActivate(), kotlin.Unit)",
+            "_activationFactoryCache ?: _activationFactoryMake()",
         )
         assertTrue(
             setterContents,
@@ -1963,9 +1963,9 @@ class KotlinProjectionCollectionsTest {
             ),
         )
         setterContents.assertContainsAll(
-            "this(ActivationFactory.createInstance(property, value), kotlin.Unit)",
-            "public const val FACTORY_INTERFACE: String = \"Sample.Xaml.ISetterFactory\"",
-            "internal fun createInstance(`property`: DependencyProperty?, `value`: Any?):",
+            "this(Metadata.__winrtFactory_createInstance(property, value), kotlin.Unit)",
+            "_factoryInterfaceCache ?: _factoryInterfaceMake()",
+            "internal fun __winrtFactory_createInstance(`property`: DependencyProperty?, `value`: Any?):",
             "IInspectableReference",
         )
     }

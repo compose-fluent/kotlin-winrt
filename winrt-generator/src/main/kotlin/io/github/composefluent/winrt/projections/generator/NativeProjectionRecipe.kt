@@ -28,7 +28,7 @@ object NativeProjectionRecipe {
         authoredTypes: Set<String>,
         owner: String,
     ) = writePlanned(directory, model, context, suppressedTypes, suppressedAdditions, authoredTypes, owner,
-        KotlinProjectionPlanner().plan(model, context))
+        KotlinProjectionPlanner().declarations(model, context).types)
 
     internal fun writePlanned(
         directory: Path,
@@ -121,7 +121,7 @@ object NativeProjectionRecipe {
         // The model also contains runtime-owned mappings (DateTime, IReference, etc.).
         // Reuse declaration planning so those shapes never become SDK implementation owners.
         val ownedTypes: Set<String> by lazy {
-            (declarationTypes ?: KotlinProjectionPlanner().plan(model, context).map { it.type.qualifiedName }.toSet()) -
+            (declarationTypes ?: KotlinProjectionPlanner().declarations(model, context).types.map { it.type.qualifiedName }.toSet()) -
                 suppressedTypes - authoredTypes
         }
 

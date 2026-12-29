@@ -182,7 +182,7 @@ class NativeProjectionRecipeTest {
             selected(roots = setOf("App.IApi", "Shared.Hidden")).names())
     }
 
-    @Test fun abi_only_static_interface_retains_declarations_and_slots_without_object_proxy() {
+    @Test fun abi_only_static_interface_retains_calls_without_a_kotlin_declaration() {
         val statics = WinRTTypeDefinition("App", "IStatics", WinRTTypeKind.Interface, isExclusiveTo = true,
             iid = Guid("11111111-2222-3333-4444-555555555569"),
             methods = listOf(WinRTMethodDefinition("Read", "Int32", methodRowId = 1)))
@@ -191,13 +191,11 @@ class NativeProjectionRecipeTest {
         val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(statics, tools))))
         val files = KotlinProjectionGenerator(nativeAbiOnlyInterfaces = model.staticFactoryInterfacesWithoutProjectedUses(setOf(tools.qualifiedName)))
             .generate(model).associate { it.relativePath to it.contents }
-        val contract = files.getValue("app/IStatics.kt")
-        assertTrue(contract, contract.contains("fun read(): Int"))
-        assertTrue(contract, contract.contains("READ_SLOT: Int = 6"))
-        assertTrue(contract, contract.contains("val IID:"))
-        assertFalse(contract, contract.contains("class NativeProjection"))
-        assertFalse(contract, contract.contains("fun wrap("))
-        assertTrue(files.getValue("app/Tools.kt").contains("fun read("))
+        assertFalse("app/IStatics.kt" in files)
+        val source = files.getValue("app/Tools.kt")
+        assertTrue(source, source.contains("fun read("))
+        assertTrue(source, source.contains(statics.iid.toString()))
+        assertFalse(source, source.contains("IStatics.Metadata"))
     }
 
     @Test fun discarded_signatures_are_validated_but_do_not_emit_closed_generic_helpers() {

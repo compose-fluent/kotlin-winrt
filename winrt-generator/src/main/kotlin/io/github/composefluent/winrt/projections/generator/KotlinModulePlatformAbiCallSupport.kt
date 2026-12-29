@@ -428,9 +428,9 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     }
 
     private fun renderMetadata(metadata: KotlinProjectionModuleMetadata): PropertySpec {
+        // The @PublishedApi internal owner limits visibility. Public members on that owner
+        // retain the unmangled getters needed by inline callers without property annotation carriers.
         val property = PropertySpec.builder(metadata.name, metadata.type)
-            .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
-            .addModifiers(KModifier.INTERNAL)
         if (metadata.layer != null) {
             property.getter(
                 FunSpec.getterBuilder()

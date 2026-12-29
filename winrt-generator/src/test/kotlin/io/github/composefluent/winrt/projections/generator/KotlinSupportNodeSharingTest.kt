@@ -41,17 +41,16 @@ class KotlinSupportNodeSharingTest {
             val source = files.single { it.relativePath.endsWith("sample/Panel.kt") }
                 .contents.replace(Regex("\\s+"), "")
             owners.zip(listOf("iFactory", "iFactory_3", "iFactory_2", "dEFAULT_INTERFACE_2")).forEach { (owner, cache) ->
-                val iid = "${cache.uppercase()}_IID"
-                assertTrue(source, source.contains("val$iid:Guid=Guid(\"${owner.iid}\")"))
+                assertTrue(source, source.contains("ActivationFactory.get(TYPE_NAME,Guid(\"${owner.iid}\")"))
                 for (suffix in listOf("", "ForSubclass")) {
                     val method = owner.methods.single().name.replaceFirstChar(Char::lowercase)
-                    val body = source.substringAfter("fun$method$suffix(", "").substringBefore("}")
+                    val body = source.substringAfter("fun__winrtCompose_$method$suffix(", "").substringBefore("}")
                     assertTrue(body, body.contains("val__factory=_$cache"))
                 }
             }
             assertTrue(source, source.contains("sample.d.DEFAULT_INTERFACE.Metadata.CREATED_SLOT"))
-            assertTrue(source, source.contains("Panel.ComposableFactory.createB(value,`when`,ComposableFactory)"))
-            assertTrue(source, source.contains("this.nativeObject=ComposableFactory.createC(nativeObject,_iFactory_2)"))
+            assertTrue(source, source.contains("Metadata.__winrtCompose_createB(value,`when`,ComposableFactory)"))
+            assertTrue(source, source.contains("this.nativeObject=Metadata.__winrtCompose_createC(nativeObject,_iFactory_2)"))
             assertTrue(source, source.contains("createDForSubclass(this,Panel.Metadata.DEFAULT_INTERFACE_IID,"))
             assertTrue(source, source.contains("createBForSubclass(`value`:Any,outerInterfaceId:Guid,p0:String,p1:Int,p2:Double"))
             assertTrue(files.any { it.relativePath.endsWith("IFactory_2.kt") && "this.nativeObject" in it.contents })
@@ -105,10 +104,9 @@ class KotlinSupportNodeSharingTest {
         val source = KotlinProjectionGenerator().generate(model).single { it.relativePath == "sample/StaticReader.kt" }
             .contents.replace(Regex("\\s+"), "")
         owners.zip(listOf("iOrigin", "iOrigin_3", "iOrigin_IID_2", "iOrigin_2")).forEach { (owner, accessor) ->
-            val constant = accessor.uppercase()
-            assertTrue(source, source.contains("val$constant:String=\"${owner.qualifiedName}\""))
-            assertTrue(source, source.contains("val${constant}_IID:Guid=Guid(\"${owner.iid}\")"))
-            assertTrue(source, source.contains("StaticInterfaces.$accessor()"))
+            assertTrue(source, source.contains("ActivationFactory.get(TYPE_NAME,Guid(\"${owner.iid}\")"))
+            assertTrue(source, source.contains("_${accessor}Cache?:_${accessor}Make()"))
+            assertTrue(source, source.contains("Metadata.$accessor()"))
         }
     }
 

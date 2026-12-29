@@ -311,7 +311,11 @@ class KotlinProjectionRenderer(
         if (canRenderInterfaceProxy(plan)) {
             builder.addType(renderInterfaceNativeProjection(plan))
         }
-        appendCompanionShells(builder, plan)
+        if (KotlinProjectionCompanionKind.Metadata in plan.companionKinds) {
+            builder.addType(TypeSpec.companionObjectBuilder("Metadata").apply {
+                appendMetadataCompanionMembers(this, plan)
+            }.build())
+        }
         return builder.build()
     }
 

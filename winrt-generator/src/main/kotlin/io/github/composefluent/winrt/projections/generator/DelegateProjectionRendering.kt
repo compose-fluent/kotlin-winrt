@@ -120,7 +120,7 @@ internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPl
                         )
                         addInitializerBlock(
                             CodeBlock.of(
-                                "%T.registerDelegate(%T::class, DESCRIPTOR, ::fromAbi)\n",
+                                "%T.registerDelegate(%T::class, DESCRIPTOR) { fromAbi(it) }\n",
                                 WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME,
                                 projectedType,
                             ),
@@ -373,7 +373,7 @@ private fun KotlinProjectionRenderer.renderDelegateRcwFactoryProperty(
         )
         return PropertySpec.builder("RCW_FACTORY", factoryType)
             .addModifiers(KModifier.PRIVATE)
-            .initializer(if (namedReference) "::NativeReference" else "::createRcw")
+            .initializer(if (namedReference) "{ NativeReference(it) }" else "{ createRcw(it) }")
             .build()
     }
     val factoryReturnType = if (plan.type.genericParameterCount == 0) {
@@ -389,7 +389,7 @@ private fun KotlinProjectionRenderer.renderDelegateRcwFactoryProperty(
         factoryReturnType,
     )
     val initializer = if (plan.type.genericParameterCount == 0) {
-        CodeBlock.of("::createRcw")
+        CodeBlock.of("{ reference, typeHandle -> createRcw(reference, typeHandle) }")
     } else {
         CodeBlock.of(
             "{ reference, typeHandle -> createRcw<%L>(reference, typeHandle) }",

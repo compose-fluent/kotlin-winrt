@@ -22,8 +22,9 @@ internal fun TypeSpec.Builder.addObjectReferenceCacheProperty(
     name: String,
     type: TypeName,
     createReference: CodeBlock,
+    property: PropertySpec.Builder = PropertySpec.builder(name, type).addModifiers(KModifier.PRIVATE),
 ) = addPublishedCache(
-    name, type, createReference, PropertySpec.builder(name, type).addModifiers(KModifier.PRIVATE),
+    name, type, createReference, property,
     PUBLISH_GENERATED_WINRT_OBJECT_REFERENCE_FUNCTION_NAME,
 )
 
@@ -37,9 +38,20 @@ private fun TypeSpec.Builder.addPublishedCache(
 ) {
     val cacheName = "${name}Cache"
     val makeName = "${name}Make"
+    // A derived projection may independently cache a field with exactly the same name.
+    val inheritable = KModifier.OPEN in modifiers || KModifier.ABSTRACT in modifiers || KModifier.SEALED in modifiers
     addProperty(
         PropertySpec.builder(cacheName, type.copy(nullable = true))
-            .addModifiers(KModifier.PRIVATE)
+            .apply {
+                if (inheritable) {
+                    addModifiers(KModifier.PRIVATE)
+                } else {
+                    // Crossinline publication lambdas otherwise need two JVM access bridges per cache.
+                    addModifiers(KModifier.INTERNAL)
+                    addJvmFieldAnnotation()
+                    addAnnotation(JvmSynthetic::class)
+                }
+            }
             .mutable(true)
             .addAnnotation(KOTLIN_VOLATILE_CLASS_NAME)
             .initializer("null")

@@ -27,15 +27,17 @@ class KotlinProjectionPlanner(
     fun plan(
         model: WinRTMetadataModel,
         projectionContext: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
-    ): List<KotlinTypeProjectionPlan> = declarations(model, projectionContext).types
+    ): List<KotlinTypeProjectionPlan> = declarations(model, projectionContext).types.filterNot { it.omitted }
 
     internal fun declarations(
         model: WinRTMetadataModel,
-        projectionContext: WinRTMetadataProjectionContext,
+        projectionContext: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
     ): KotlinProjectionDeclarations =
         validator.validate(model).let { normalized ->
             val semanticHelpers = normalized.semanticHelpers()
             val typesByQualifiedName = normalized.typesByQualifiedName
+            val surface = exclusiveSurface(typesByQualifiedName.values, projectionContext, semanticHelpers)
+            val context = surface.context
             val abiSlotBindingCache = mutableMapOf<String, List<KotlinProjectionAbiSlotBinding>>()
             val contexts = mutableMapOf<Boolean, KotlinProjectionAbiTypes>()
             val plans = normalized.namespaces.flatMap { namespace ->
@@ -48,7 +50,8 @@ class KotlinProjectionPlanner(
                     planType(
                         type = type,
                         abiTypes = abiTypes,
-                        projectionContext = projectionContext,
+                        projectionContext = context,
+                        surface = surface,
                         semanticHelpers = semanticHelpers,
                         abiSlotBindingCache = abiSlotBindingCache,
                     )
@@ -73,14 +76,18 @@ class KotlinProjectionPlanner(
         namespace.normalized().let { normalizedNamespace ->
             val helpers = semanticHelpers ?: WinRTMetadataModel(listOf(normalizedNamespace)).semanticHelpers()
             val abiTypes = KotlinProjectionAbiTypes(typesByQualifiedName, useWinUIXamlTypeRedirects, helpers)
+            val surface = exclusiveSurface(typesByQualifiedName.values + normalizedNamespace.types, projectionContext, helpers)
+            val context = surface.context
             normalizedNamespace.types.mapNotNull { type ->
+                if (type.qualifiedName in surface.omitted) return@mapNotNull null
                 planType(
                     type,
                     interfaceIidsByName,
                     abiTypes,
-                    projectionContext,
+                    context,
                     helpers,
                     abiSlotBindingCache,
+                    surface = surface,
                 )
             }
         }
@@ -107,6 +114,7 @@ class KotlinProjectionPlanner(
         semanticHelpers: WinRTMetadataSemanticHelpers,
         abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
         skipMappedProjectionOutput: Boolean = true,
+        surface: ExclusiveSurface = ExclusiveSurface(projectionContext),
     ): KotlinTypeProjectionPlan? {
         val typesByQualifiedName = abiTypes.typesByQualifiedName
         val typeDeclarationDescriptor = semanticHelpers.typeDeclarationDescriptor(type)
@@ -172,7 +180,9 @@ class KotlinProjectionPlanner(
             packageName = packageName,
             relativePath = relativePath,
             declarationKind = declarationKind,
-            visibility = planVisibility(type, projectionContext, semanticHelpers),
+            omittedInterfaces = surface.omitted,
+            visibility = if (type.qualifiedName in surface.exposed) KotlinProjectionVisibility.Public
+                else planVisibility(type, projectionContext, semanticHelpers),
             modifiers = planModifiers(type),
             specializationKinds = planSpecializations(type),
             interfaceIid = type.iid,
@@ -328,6 +338,56 @@ class KotlinProjectionPlanner(
         WinRTTypeKind.RuntimeClass -> (!type.isStaticType && !type.isAttributeType) ||
             (type.isStaticType && type.activation.staticInterfaceNames.isNotEmpty())
         else -> false
+    }
+
+    // Keep ABI plans for slots, authoring and event sources. Runtime-class
+    // implementations are ABI edges, unlike Kotlin interface inheritance.
+    private class ExclusiveSurface(
+        val context: WinRTMetadataProjectionContext,
+        val omitted: Set<String> = emptySet(),
+        val exposed: Set<String> = emptySet(),
+    )
+
+    private fun exclusiveSurface(
+        types: Collection<WinRTTypeDefinition>,
+        context: WinRTMetadataProjectionContext,
+        helpers: WinRTMetadataSemanticHelpers,
+    ): ExclusiveSurface {
+        if (context.publicExclusiveTo || context.idicExclusiveTo) return ExclusiveSurface(context)
+        val candidates = types.filter { helpers.isExclusiveTo(it) && !helpers.isCrossModuleOverridableExclusiveInterface(it) }
+            .mapTo(mutableSetOf()) { it.qualifiedName }
+        if (candidates.isEmpty()) return ExclusiveSurface(context)
+        val exposed = mutableSetOf<String>()
+        val protectedOwners = mutableSetOf<String>()
+        for (type in types) {
+            fun retain(ref: WinRTTypeRef) {
+                ref.qualifiedName?.let { name ->
+                    val qualified = if ('.' in name || type.namespace.isEmpty()) name else "${type.namespace}.$name"
+                    if (candidates.remove(qualified)) exposed += qualified
+                }
+                ref.elementType?.let(::retain)
+                ref.typeArguments.forEach(::retain)
+            }
+            type.methods.forEach { method ->
+                retain(method.returnType)
+                method.parameters.forEach { retain(it.type) }
+            }
+            type.properties.forEach { retain(it.type) }
+            type.fields.forEach { retain(it.type) }
+            type.events.forEach { retain(it.delegateType) }
+            type.implementedInterfaces.forEach {
+                if (type.kind == WinRTTypeKind.Interface) {
+                    retain(it.interfaceType)
+                } else if (!type.isSealedType && (it.isProtected || it.isOverridable)) {
+                    protectedOwners += it.interfaceName
+                }
+            }
+        }
+        candidates.removeAll(protectedOwners)
+        return ExclusiveSurface(
+            context.copy(inaccessibleDependencyTypes = context.inaccessibleDependencyTypes + candidates),
+            candidates, exposed,
+        )
     }
 
     private fun planVisibility(

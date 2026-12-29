@@ -46,7 +46,7 @@ internal fun KotlinProjectionRenderer.renderBoundEventFunctions(
     return renderEventSourceBackedFunctions(
         event = event,
         eventInvokeDescriptor = plan.eventInvokeDescriptors.firstOrNull { it.eventName == event.name && !it.isStatic },
-        modifiers = if (override) runtimeClassMemberModifiers(plan, addBinding) else emptyList(),
+        modifiers = if (override) plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event) else emptyList(),
         projectedAttributes = addBinding.projectedAttributes,
         xamlLifetime = plan.type.hasXamlEventLifetime,
     )
@@ -247,6 +247,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
     staticProperties: List<WinRTPropertyDefinition>,
     staticEvents: List<WinRTEventDefinition>,
     normalizeSealedWrapperInputs: Boolean = true,
+    scopedFastAbi: Boolean = false,
 ): TypeSpec =
     TypeSpec.companionObjectBuilder("Metadata")
         .apply {
@@ -261,6 +262,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
             val projectedStaticEvents = mergedStaticEvents(plan, staticEvents)
                 .filter { retainsStaticMember(plan, it.name.replaceFirstChar(Char::lowercase), "add${it.name}", "remove${it.name}") }
             appendMetadataCompanionMembers(this, plan, normalizeSealedWrapperInputs)
+            appendFactoryMembers(this, plan, scopedFastAbi)
             projectedStaticMethods.forEach { addFunction(renderBoundStaticMethod(plan, it) ?: renderStubMethod(it)) }
             projectedStaticProperties.forEach {
                 addProperty(renderBoundStaticProperty(plan, it) ?: renderStubProperty(plan.type.qualifiedName, it, typesByQualifiedName = plan.typesByQualifiedName))
@@ -276,7 +278,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
                     eventInvokeDescriptor = eventInvokeDescriptor,
                     abstract = false,
                     eventSourceOwnerTypeName = addBinding?.ownerInterfaceQualifiedName,
-                    eventSourceObjectReference = addBinding?.let { CodeBlock.of("StaticInterfaces.%L()", it.ownerAccessorName) },
+                    eventSourceObjectReference = addBinding?.let { CodeBlock.of("Metadata.%L()", it.ownerAccessorName) },
                     eventSourceAddSlot = addBinding?.slotCodeBlock(),
                     fallbackToAddRemove = addBinding == null,
                 )
@@ -364,7 +366,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
     if (isActivationFactoryCreateMethod(plan, method)) {
         return FunSpec.builder(method.projectedMethodName())
             .returns(resolveValueTypeName(method.returnTypeName))
-            .addCode("return Metadata.wrap(ActivationFactory.activate())\n")
+            .addCode("return Metadata.wrap(Metadata.__winrtActivate())\n")
             .build()
     }
     val binding = plan.staticMethodBinding(method) ?: return null
@@ -433,263 +435,112 @@ internal fun KotlinProjectionRenderer.renderBoundStaticProperty(
     return builder.build()
 }
 
-internal fun KotlinProjectionRenderer.appendCompanionShells(
-    builder: TypeSpec.Builder,
-    plan: KotlinTypeProjectionPlan,
-    excludeKinds: Set<KotlinProjectionCompanionKind> = emptySet(),
-    scopedFastAbi: Boolean = false,
-) {
-    plan.companionKinds
-        .filterNot(excludeKinds::contains)
-        .filter { it !in setOf(KotlinProjectionCompanionKind.ActivationFactory, KotlinProjectionCompanionKind.ComposableFactory) || retainsFactories(plan) }
-        .forEach { kind ->
-            builder.addType(buildCompanionShell(kind, plan, scopedFastAbi))
-        }
+private fun TypeSpec.Builder.addFactoryInterfaceCache(name: String, iid: String) {
+    addObjectReferenceCacheProperty(
+        name, IUNKNOWN_REFERENCE_CLASS_NAME,
+        CodeBlock.of("%T.get(TYPE_NAME, %T(%S))\n", ACTIVATION_FACTORY_CLASS_NAME, GUID_CLASS_NAME, iid),
+    )
 }
 
-internal fun KotlinProjectionRenderer.buildCompanionShell(
-    kind: KotlinProjectionCompanionKind,
+private fun KotlinProjectionRenderer.appendFactoryMembers(
+    builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
-    scopedFastAbi: Boolean = false,
-): TypeSpec = when (kind) {
-    KotlinProjectionCompanionKind.Metadata ->
-        TypeSpec.companionObjectBuilder("Metadata")
-            .apply { appendMetadataCompanionMembers(this, plan) }
-            .build()
-
-    KotlinProjectionCompanionKind.ActivationFactory ->
-        TypeSpec.objectBuilder("ActivationFactory")
-            .addProperty(
-                PropertySpec.builder("RUNTIME_CLASS", String::class)
-                    .addModifiers(KModifier.CONST)
-                    .initializer("%S", plan.type.qualifiedName)
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("_activationFactory", ACTIVATION_FACTORY_REFERENCE_CLASS_NAME)
-                    .addModifiers(if (plan.usesFusedOwner()) KModifier.INTERNAL else KModifier.PRIVATE)
-                    .initializer("%T.get(RUNTIME_CLASS)", ACTIVATION_FACTORY_CLASS_NAME)
-                    .build(),
-            )
-            .apply {
-                plan.activatableFactoryInterfaceName?.let { interfaceName ->
-                    addProperty(
-                        PropertySpec.builder("FACTORY_INTERFACE", String::class)
-                            .addModifiers(KModifier.CONST)
-                            .initializer("%S", interfaceName)
-                            .build(),
-                    )
-                }
-                plan.activatableFactoryInterfaceIid?.let { iid ->
-                    addProperty(
-                        PropertySpec.builder("FACTORY_INTERFACE_IID", GUID_CLASS_NAME)
-                            .initializer("%T(%S)", GUID_CLASS_NAME, iid.toString())
-                            .build(),
-                    )
-                    addProperty(
-                        PropertySpec.builder("_factoryInterface", IUNKNOWN_REFERENCE_CLASS_NAME)
-                            .addModifiers(KModifier.PRIVATE)
-                            .initializer(
-                                "%T.get(RUNTIME_CLASS, FACTORY_INTERFACE_IID)",
-                                ACTIVATION_FACTORY_CLASS_NAME,
-                            )
-                            .build(),
-                    )
-                }
-                if (plan.supportsDirectActivation()) addFunction(directFactory("_activationFactory"))
-                renderActivationFactoryCreateFunctions(plan).forEach(::addFunction)
-            }
-            .addFunction(
-                FunSpec.builder("acquire")
+    scopedFastAbi: Boolean,
+) = with(builder) {
+    if (KotlinProjectionCompanionKind.StaticInterfaces in plan.companionKinds) {
+        val names = InterfaceReferenceNames(plan.staticInterfaceNames, InterfaceReferenceNames.Scope.Static)
+        for (binding in plan.staticInterfaceBindings) {
+            val iid = binding.iid ?: continue
+            val accessor = names.accessor(binding.qualifiedName)
+            val cache = names.property(binding.qualifiedName)
+            addFactoryInterfaceCache(cache, iid.toString())
+            addFunction(
+                FunSpec.builder(accessor)
+                    .addModifiers(KModifier.INTERNAL)
                     .returns(IUNKNOWN_REFERENCE_CLASS_NAME)
-                    .addCode(
-                        CodeBlock.of(
-                            "return %T.get(RUNTIME_CLASS%L)\n",
-                            ACTIVATION_FACTORY_CLASS_NAME,
-                            if (plan.activatableFactoryInterfaceIid != null) ", FACTORY_INTERFACE_IID" else "",
-                        ),
-                    )
+                    .addStatement("return %N", cache)
                     .build(),
             )
-            .addFunction(
-                FunSpec.builder("activate")
-                    .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
+        }
+    }
+    if (!retainsFactories(plan)) return@with
+    if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds) {
+        addObjectReferenceCacheProperty(
+            "_activationFactory", ACTIVATION_FACTORY_REFERENCE_CLASS_NAME,
+            CodeBlock.of("%T.get(TYPE_NAME)\n", ACTIVATION_FACTORY_CLASS_NAME),
+            PropertySpec.builder("_activationFactory", ACTIVATION_FACTORY_REFERENCE_CLASS_NAME)
+                .addModifiers(if (plan.usesFusedOwner()) KModifier.INTERNAL else KModifier.PRIVATE),
+        )
+        plan.activatableFactoryInterfaceIid?.let { iid ->
+            addFactoryInterfaceCache("_factoryInterface", iid.toString())
+        }
+        if (plan.supportsDirectActivation()) addFunction(directFactory("_activationFactory"))
+        renderActivationFactoryCreateFunctions(plan).forEach(::addFunction)
+        addFunction(
+            FunSpec.builder("__winrtActivate")
+                .addModifiers(KModifier.INTERNAL)
+                .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
+                .apply {
+                    if (plan.activationMarshalingType == WinRTObjectReferenceMarshalingType.Unknown) {
+                        addStatement("return _activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID)")
+                    } else {
+                        addStatement(
+                            "return _activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID, %T.%L)",
+                            WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME,
+                            plan.activationMarshalingType.name,
+                        )
+                    }
+                }
+                .build(),
+        )
+        if (scopedFastAbi || (plan.fastAbiClassDescriptor == null && plan.instanceMemberBindings.any(plan::supportsScopedActivation))) {
+            val type = ClassName(plan.packageName, plan.type.name)
+            addFunction(
+                FunSpec.builder("__winrtActivateUnpublished")
                     .apply {
-                        if (plan.activationMarshalingType == WinRTObjectReferenceMarshalingType.Unknown) {
-                            addStatement("return _activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID)")
+                        if (scopedFastAbi || plan.usesFusedOwner()) {
+                            tag(RetainReferenceBody::class, RetainReferenceBody)
+                        }
+                    }
+                    .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+                    .addAnnotation(PublishedApi::class)
+                    .addModifiers(KModifier.INTERNAL)
+                    .returns(type)
+                    .apply {
+                        if (plan.usesFusedOwner()) {
+                            addStatement("return %T(null, false, 0L, false, _activationFactory)", type)
                         } else {
-                            addStatement(
-                                "return _activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID, %T.%L)",
-                                WINRT_OBJECT_REFERENCE_MARSHALING_TYPE_CLASS_NAME,
-                                plan.activationMarshalingType.name,
-                            )
+                            addStatement("val reference = __winrtActivate()")
+                            beginControlFlow("try")
+                            addStatement("return %T(reference, false)", type)
+                            nextControlFlow("catch (failure: Throwable)")
+                            beginControlFlow("try")
+                            addStatement("reference.close()")
+                            nextControlFlow("catch (cleanup: Throwable)")
+                            addStatement("failure.addSuppressed(cleanup)")
+                            endControlFlow()
+                            addStatement("throw failure")
+                            endControlFlow()
                         }
                     }
                     .build(),
             )
-            .apply {
-                if (scopedFastAbi || (plan.fastAbiClassDescriptor == null && plan.instanceMemberBindings.any(plan::supportsScopedActivation))) {
-                    val type = ClassName(plan.packageName, plan.type.name)
-                    addFunction(
-                        FunSpec.builder("__winrtActivateUnpublished")
-                            // Calling the private primary constructor from this nested
-                            // factory also emits its JVM DefaultConstructorMarker bridge.
-                            .apply {
-                                if (scopedFastAbi || plan.usesFusedOwner()) {
-                                    tag(RetainReferenceBody::class, RetainReferenceBody)
-                                }
-                            }
-                            .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
-                            .addAnnotation(PublishedApi::class)
-                            .addModifiers(KModifier.INTERNAL)
-                            .returns(type)
-                            .apply {
-                                if (plan.usesFusedOwner()) {
-                                    addStatement("return %T(null, false, 0L, false, _activationFactory)", type)
-                                } else {
-                                    addStatement("val reference = activate()")
-                                    beginControlFlow("try")
-                                    addStatement("return %T(reference, false)", type)
-                                    nextControlFlow("catch (failure: Throwable)")
-                                    beginControlFlow("try")
-                                    addStatement("reference.close()")
-                                    nextControlFlow("catch (cleanup: Throwable)")
-                                    addStatement("failure.addSuppressed(cleanup)")
-                                    endControlFlow()
-                                    addStatement("throw failure")
-                                    endControlFlow()
-                                }
-                            }
-                            .build(),
-                    )
-                }
+        }
+    }
+    if (KotlinProjectionCompanionKind.ComposableFactory in plan.companionKinds) {
+        val names = InterfaceReferenceNames(
+            plan.composableFactoryBindings.map { it.qualifiedName },
+            InterfaceReferenceNames.Scope.Composable,
+        )
+        plan.composableFactoryBindings.forEach { factory ->
+            factory.iid?.let { iid ->
+                addFactoryInterfaceCache(names.property(factory.qualifiedName), iid.toString())
             }
-            .build()
-
-    KotlinProjectionCompanionKind.StaticInterfaces ->
-        TypeSpec.objectBuilder("StaticInterfaces")
-            .apply {
-                val names = InterfaceReferenceNames(plan.staticInterfaceNames, InterfaceReferenceNames.Scope.Static)
-                plan.staticInterfaceBindings.forEach { binding ->
-                    val interfaceConstantName = names.accessor(binding.qualifiedName).uppercase()
-                    val ownerCachePropertyName = names.property(binding.qualifiedName)
-                    addProperty(
-                        PropertySpec.builder(interfaceConstantName, String::class)
-                            .addModifiers(KModifier.CONST)
-                            .initializer("%S", binding.qualifiedName)
-                            .build(),
-                    )
-                    binding.iid?.let { iid ->
-                        addProperty(
-                            PropertySpec.builder("${interfaceConstantName}_IID", GUID_CLASS_NAME)
-                                .initializer("%T(%S)", GUID_CLASS_NAME, iid.toString())
-                                .build(),
-                        )
-                        addProperty(
-                            PropertySpec.builder(ownerCachePropertyName, IUNKNOWN_REFERENCE_CLASS_NAME)
-                                .addModifiers(KModifier.PRIVATE)
-                                .delegate(
-                                    CodeBlock.of(
-                                        "lazy(%T.PUBLICATION) { %T.get(Metadata.TYPE_NAME, %L_IID) }",
-                                        LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
-                                        ACTIVATION_FACTORY_CLASS_NAME,
-                                        interfaceConstantName,
-                                    ),
-                                )
-                                .build(),
-                        )
-                    }
-                }
-                plan.staticInterfaceBindings
-                    .filter { it.iid != null }
-                    .forEach { binding ->
-                        val ownerAccessorName = names.accessor(binding.qualifiedName)
-                        // Only the winner returned by PUBLICATION may escape. The lazy keeps
-                        // that same owner even after close, so the fast read never reactivates it.
-                        val published = "__published_$ownerAccessorName"
-                        addProperty(
-                            PropertySpec.builder(published, IUNKNOWN_REFERENCE_CLASS_NAME.copy(nullable = true))
-                                .addModifiers(KModifier.PRIVATE)
-                                .addAnnotation(ClassName("kotlin.concurrent", "Volatile"))
-                                .mutable(true)
-                                .initializer("null")
-                                .build(),
-                        )
-                        addFunction(
-                            FunSpec.builder(ownerAccessorName)
-                                .returns(IUNKNOWN_REFERENCE_CLASS_NAME)
-                                .addCode(
-                                    CodeBlock.of(
-                                        "val cached = %N\n" +
-                                            "if (cached != null) return cached\n" +
-                                            "val owner = _%L\n" +
-                                            "%N = owner\n" +
-                                            "return owner\n",
-                                        published,
-                                        ownerAccessorName,
-                                        published,
-                                    ),
-                                )
-                                .build(),
-                        )
-                    }
-            }
-            .build()
-
-    KotlinProjectionCompanionKind.ComposableFactory ->
-        TypeSpec.objectBuilder("ComposableFactory")
-            .apply {
-                plan.defaultInterfaceName?.let { interfaceName ->
-                    addProperty(
-                        PropertySpec.builder("DEFAULT_INTERFACE", String::class)
-                            .addModifiers(KModifier.CONST)
-                            .initializer("%S", interfaceName)
-                            .build(),
-                    )
-                }
-                plan.defaultInterfaceIid?.let { iid ->
-                    addProperty(
-                        PropertySpec.builder("DEFAULT_INTERFACE_IID", GUID_CLASS_NAME)
-                            .initializer("%T(%S)", GUID_CLASS_NAME, iid.toString())
-                            .build(),
-                    )
-                }
-                val names = InterfaceReferenceNames(
-                    plan.composableFactoryBindings.map { it.qualifiedName },
-                    InterfaceReferenceNames.Scope.Composable,
-                )
-                plan.composableFactoryBindings.forEach { factory ->
-                    factory.iid?.let { iid ->
-                        val iidConstantName = "${names.accessor(factory.qualifiedName).uppercase()}_IID"
-                        addProperty(
-                            PropertySpec.builder(iidConstantName, GUID_CLASS_NAME)
-                                .addModifiers(KModifier.INTERNAL)
-                                .initializer("%T(%S)", GUID_CLASS_NAME, iid.toString())
-                                .build(),
-                        )
-                        addProperty(
-                            PropertySpec.builder(
-                                names.property(factory.qualifiedName),
-                                IUNKNOWN_REFERENCE_CLASS_NAME,
-                            )
-                                .addModifiers(KModifier.PRIVATE)
-                                .delegate(
-                                    CodeBlock.of(
-                                        "lazy(%T.PUBLICATION) { %T.get(Metadata.TYPE_NAME, %L) }",
-                                        LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
-                                        ACTIVATION_FACTORY_CLASS_NAME,
-                                        iidConstantName,
-                                    ),
-                                )
-                                .build(),
-                        )
-                    }
-                }
-                plan.directComposition()?.let { addFunction(directFactory(names.property(it.owner.qualifiedName))) }
-                renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = false).forEach(::addFunction)
-                renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = true).forEach(::addFunction)
-            }
-            .build()
+        }
+        plan.directComposition()?.let { addFunction(directFactory(names.property(it.owner.qualifiedName))) }
+        renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = false).forEach(::addFunction)
+        renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = true).forEach(::addFunction)
+    }
 }
 
 internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinTypeProjectionPlan): List<FunSpec> {
@@ -706,8 +557,8 @@ internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinType
             .callThisConstructor(
                 CodeBlock.of(
                     "%L.%N(%L), kotlin.Unit",
-                    operation.constructorReference("ActivationFactory", plan.type.name),
-                    operation.name,
+                    operation.constructorReference("Metadata", plan.type.name),
+                    operation.factoryEntry,
                     operation.constructorArguments(),
                 ),
             )
@@ -723,7 +574,7 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
     return plan.composableMethods.mapNotNull { operation ->
         val userParameters = operation.parameters ?: return@mapNotNull null
         val factory = checkNotNull(operation.composable)
-        val factoryName = operation.constructorReference("ComposableFactory", plan.type.name)
+        val factoryName = operation.constructorReference("Metadata", plan.type.name)
         val arguments = operation.constructorArguments()
         val constructor = FunSpec.constructorBuilder().addParameters(factoryParameters(userParameters))
         if (!factory.isVisible) constructor.addModifiers(KModifier.PROTECTED)
@@ -733,7 +584,7 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
             val metadata = operation.constructorReference("Metadata", plan.type.name)
             constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
             constructor.addCode("if (this::class == %T::class) {\n", ClassName(plan.packageName, plan.type.name))
-            constructor.addStatement("    %L = %L.%N(%L)", native, factoryName, operation.name, arguments)
+            constructor.addStatement("    %L = %L.%N(%L)", native, factoryName, operation.factoryEntry, arguments)
             // Exact construction already owns the default interface. Subclasses
             // still resolve their hierarchy slot lazily through the virtual resolver.
             val defaultSlot = plan.fastAbiClassDescriptor?.interfaceSlots?.firstOrNull { it.isDefault }
@@ -749,13 +600,13 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
             constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
             constructor.addStatement(
                 "    %L = %L.%N(this, %L.DEFAULT_INTERFACE_IID%L)",
-                composed, factoryName, "${operation.name}ForSubclass", metadata,
+                composed, factoryName, "${operation.factoryEntry}ForSubclass", metadata,
                 if (arguments.isEmpty()) "" else ", $arguments",
             )
             constructor.addStatement("    %L = requireNotNull(%L).instance", native, composed)
             constructor.addCode("}\n")
         } else {
-            constructor.callThisConstructor(CodeBlock.of("%L.%N(%L), kotlin.Unit", factoryName, operation.name, arguments))
+            constructor.callThisConstructor(CodeBlock.of("%L.%N(%L), kotlin.Unit", factoryName, operation.factoryEntry, arguments))
         }
         constructor.build()
     }
@@ -810,12 +661,12 @@ internal fun KotlinProjectionRenderer.collectFactoryCallSites(plan: KotlinTypePr
 
 internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> =
     plan.activationMethods.flatMap { operation ->
-        val target = if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "acquire()"
+        val target = if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "_activationFactory"
         val slot = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName)
         val invocation = renderInlineAbiInvocation(
             target, slot, prepareFactoryCall(plan, operation),
         )
-        val normal = FunSpec.builder(operation.name)
+        val normal = FunSpec.builder(operation.factoryEntry)
             .addModifiers(KModifier.INTERNAL)
             .addParameters(factoryParameters(operation.method.parameters))
             .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
@@ -846,6 +697,9 @@ internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(pla
         listOf(normal, raw)
     }
 
+private val KotlinProjectionFactoryMethod.factoryEntry get() =
+    if (composable == null) "__winrtFactory_$name" else "__winrtCompose_$name"
+
 private val KotlinProjectionFactoryMethod.rawEntry get() = "__winrtActivateRaw_$name"
 
 private fun KotlinTypeProjectionPlan.supportsRawFactory(operation: KotlinProjectionFactoryMethod) =
@@ -866,7 +720,7 @@ private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
         val shadowed = properties.any { it.name == operation.owner.name } || parameters.any { it.name == operation.owner.name }
         val reference = if (shadowed) CodeBlock.of("%L", slot.toString()) else slot
         val cache = names.property(operation.owner.qualifiedName)
-        FunSpec.builder(if (derived) "${operation.name}ForSubclass" else operation.name)
+        FunSpec.builder(if (derived) "${operation.factoryEntry}ForSubclass" else operation.factoryEntry)
             .addModifiers(KModifier.INTERNAL)
             .apply {
                 if (derived) {
@@ -1034,6 +888,16 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                 .build(),
         )
     }
+    // Cache secondary IIDs once, just as the former interface companions did.
+    // The Guid lowering replaces each literal constructor with prepared ABI words.
+    plan.implementedInterfaceBindings.forEachIndexed { index, binding ->
+        if (binding.qualifiedName in plan.omittedInterfaces && binding.iid != null) {
+            builder.addProperty(PropertySpec.builder("exclusiveIid$index", GUID_CLASS_NAME)
+                .addModifiers(KModifier.PRIVATE)
+                .initializer("%T(%S)", GUID_CLASS_NAME, binding.iid.toString())
+                .build())
+        }
+    }
     val sealedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
     val fusedArgument = if (plan.usesFusedOwner()) {
         CodeBlock.of(", { bits, canonical -> %T(null, false, bits, canonical) }", projectedClassName)
@@ -1138,7 +1002,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                         add(
                             "%M(%T::class, TYPE_HANDLE, %S, %T::class, DEFAULT_INTERFACE, %L)\n",
                             register, projectedClassName, plan.type.baseTypeName.orEmpty(),
-                            resolveTypeName(requireNotNull(name)), requireNotNull(signature),
+                            resolveTypeName(plan.defaultClassName(requireNotNull(name))), requireNotNull(signature),
                         )
                         return@apply
                     }
@@ -1156,7 +1020,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     if ('<' !in name && plan.defaultInterfaceIid != null) {
                         add(
                             "%T.registerDefaultInterfaceType(%T::class, %T::class, DEFAULT_INTERFACE_IID)\n",
-                            PROJECTIONS_CLASS_NAME, projectedClassName, resolveTypeName(name),
+                            PROJECTIONS_CLASS_NAME, projectedClassName, resolveTypeName(plan.defaultClassName(name)),
                         )
                     }
                 }

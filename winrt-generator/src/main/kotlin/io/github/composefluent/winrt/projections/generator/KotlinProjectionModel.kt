@@ -401,7 +401,15 @@ data class KotlinTypeProjectionPlan(
     val projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
     val companionKinds: List<KotlinProjectionCompanionKind> = emptyList(),
     val useWinUIXamlTypeRedirects: Boolean = false,
+    internal val omittedInterfaces: Set<String> = emptySet(),
 ) {
+    internal val openShell by lazy(LazyThreadSafetyMode.PUBLICATION) { requiresOpenRuntimeClassShell() }
+    internal val omitted get() = type.qualifiedName in omittedInterfaces
+
+    // An exclusive default shares the runtime class's IID. Use the owner as
+    // the Kotlin identity token, retaining the WinMD name and signature separately.
+    internal fun defaultClassName(name: String) = if (name in omittedInterfaces) type.qualifiedName else name
+
     internal val referenceNames = InterfaceReferenceNames(requiredInterfaceAugmentationDescriptor?.requiredInterfaceNames.orEmpty())
     internal val staticMethods = indexStaticMethods()
     internal val activationMethods = factoryMethods(activatableFactoryInterfaceName)

@@ -189,14 +189,13 @@ class KotlinProjectionGeneratorTest {
         val parse = jsonObject.memberBody("fun parse(json: String): JsonObject")
         assertTrue(parse, parse.projectionCallSiteCount() > 0)
         parse.assertContainsAll(
-            "StaticInterfaces.iJsonObjectStatics()",
+            "Metadata.iJsonObjectStatics()",
             "val __winrtCallSiteArgument1: Int = STATIC_PARSE_SLOT",
             "val __winrtCallSiteArgument2: String",
         )
         jsonObject.assertContainsAll(
-            "public object StaticInterfaces",
-            "public const val IJSONOBJECTSTATICS: String = \"Windows.Data.Json.IJsonObjectStatics\"",
-            "private val _iJsonObjectStatics: IUnknownReference by lazy(LazyThreadSafetyMode.PUBLICATION)",
+            "companion object Metadata",
+            "_iJsonObjectStaticsCache ?: _iJsonObjectStaticsMake()",
         )
         assertSealedJsonObjectDefaultInterface(jsonObject)
         assertTrue(jsonObject, jsonObject.contains("override fun getNamedString(name: String): String"))
@@ -205,7 +204,7 @@ class KotlinProjectionGeneratorTest {
             "public class JsonArray private constructor(",
             "internal constructor(_inner: IInspectableReference, __winrtWrapper: Unit)",
             "fun getStringAt(index: UInt): String", "override fun getNumberAt(index: UInt): Double",
-            "fun create(): JsonArray", "Metadata.wrap(", "ActivationFactory.activate()",
+            "fun create(): JsonArray", "Metadata.wrap(", "Metadata.__winrtActivate()",
         )
 
         jsonValue.assertContainsAll(
@@ -216,7 +215,7 @@ class KotlinProjectionGeneratorTest {
         )
         val createString = jsonValue.memberBody("fun createStringValue(`value`: String): JsonValue")
         createString.assertContainsAll(
-            "StaticInterfaces.iJsonValueStatics()",
+            "Metadata.iJsonValueStatics()",
             "val __winrtCallSiteArgument1: Int = STATIC_CREATESTRINGVALUE_SLOT",
         )
         assertTrue(
@@ -549,6 +548,82 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun exclusive_abi_owners_keep_runtime_members_and_registration_in_both_outputs() {
+        val read = WinRTMethodDefinition("Read", "Int32", methodRowId = 1)
+        val reset = WinRTMethodDefinition("Reset", "Unit", methodRowId = 2)
+        val handler = WinRTTypeDefinition("Sample.Foundation", "UpdatedHandler", WinRTTypeKind.Delegate,
+            iid = Guid("11111111-2222-3333-4444-555555555560"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", parameters = listOf(
+                WinRTParameterDefinition("sender", "Object"), WinRTParameterDefinition("args", "Object"),
+            ))))
+        val events = listOf(eventWithAccessors("Updated", handler.qualifiedName, 5, 6))
+        val primary = sampleWidgetInterface().copy(isExclusiveTo = true, methods = listOf(read), events = events)
+        val version = sampleInterface("IWidget2", "11111111-2222-3333-4444-555555555556")
+            .copy(isExclusiveTo = true, methods = listOf(reset))
+        val statics = sampleInterface("IWidgetStatics", "11111111-2222-3333-4444-555555555557")
+            .copy(isExclusiveTo = true, methods = listOf(WinRTMethodDefinition("Count", "Int32", methodRowId = 3)))
+        val factory = sampleInterface("IWidgetFactory", "11111111-2222-3333-4444-555555555558")
+            .copy(isExclusiveTo = true, methods = listOf(WinRTMethodDefinition("Create", "Sample.Foundation.Widget",
+                parameters = listOf(WinRTParameterDefinition("size", "Int32")), methodRowId = 4)))
+        val reader = sampleInterface("IReader", "11111111-2222-3333-4444-555555555559").copy(methods = listOf(read))
+        val widget = sampleWidget(activation = WinRTActivationShape(
+            isActivatable = true, activatableFactoryInterfaceName = factory.qualifiedName,
+            staticInterfaceNames = listOf(statics.qualifiedName),
+        )).copy(methods = listOf(read, reset), events = events, implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition(primary.qualifiedName, isDefault = true),
+            WinRTInterfaceImplementationDefinition(version.qualifiedName),
+            WinRTInterfaceImplementationDefinition(reader.qualifiedName),
+        ))
+        val model = modelIn("Sample.Foundation", primary, version, statics, factory, reader, widget, handler)
+        for (reference in listOf(false, true)) {
+            val files = KotlinProjectionGenerator(emitSupportFiles = true, referenceProjection = reference)
+                .generate(model).associateBy { it.relativePath.substringAfterLast('/') }
+            val registrar = files.getValue("projection-registrar.tsv").contents
+            val source = files.getValue("Widget.kt").contents.normalizedSource()
+            for (owner in listOf(primary, version, statics, factory)) {
+                assertFalse("${owner.name}.kt" in files)
+                assertFalse(registrar.contains(owner.qualifiedName))
+                source.assertExcludesAll("${owner.name}.Metadata", "${owner.name}::class")
+            }
+            assertTrue("IReader.kt" in files)
+            registrar.assertContainsAll("Sample.Foundation.IReader", "rc(Sample.Foundation.Widget;{11111111-2222-3333-4444-555555555555})")
+            source.assertContainsAll("override fun read(", "fun reset(", "fun count(", "constructor(size: Int)")
+            source.assertContainsAll("val updated:", "fun addUpdated(", "fun removeUpdated(")
+            source.assertExcludesAll("override fun reset(", "override val updated:", "override fun addUpdated(", "override fun removeUpdated(")
+        }
+        val split = KotlinProjectionGenerator(generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm)
+            .generate(model)
+        assertFalse(split.any { it.relativePath.endsWith("/IWidget.kt") })
+        assertTrue(split.any { it.contents.contains("fun reset(") })
+    }
+
+    @Test
+    fun omitted_interfaces_preserve_open_and_overridden_base_methods() {
+        val read = WinRTMethodDefinition("Read", "Int32", methodRowId = 1)
+        val base = sampleWidgetInterface().copy(isExclusiveTo = true, methods = listOf(read))
+        val child = sampleInterface("IChild", "11111111-2222-3333-4444-555555555556")
+            .copy(isExclusiveTo = true, methods = listOf(read))
+        val model = modelIn("Sample.Foundation", base, child, sampleWidget().copy(methods = listOf(read)),
+            sampleRuntimeClass("Child").copy(baseTypeName = "Sample.Foundation.Widget", methods = listOf(read)))
+        val files = KotlinProjectionGenerator().generate(model).associateBy { it.relativePath.substringAfterLast('/') }
+        files.getValue("Widget.kt").contents.assertContainsAll("open fun read(")
+        files.getValue("Child.kt").contents.assertContainsAll("override fun read(")
+    }
+
+    @Test
+    fun exclusive_interface_in_public_signature_or_inheritance_is_retained() {
+        val contract = sampleWidgetInterface().copy(isExclusiveTo = true)
+        val other = sampleInterface("IOther", "11111111-2222-3333-4444-555555555556").copy(isExclusiveTo = true)
+        val reader = sampleInterface("IReader", "11111111-2222-3333-4444-555555555557").copy(
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(other.qualifiedName)),
+            methods = listOf(WinRTMethodDefinition("Read", contract.qualifiedName)),
+        )
+        val plans = KotlinProjectionPlanner().plan(modelIn("Sample.Foundation", contract, other, reader))
+        assertEquals(setOf("IWidget", "IOther", "IReader"), plans.map { it.type.name }.toSet())
+        assertTrue(plans.all { it.visibility == KotlinProjectionVisibility.Public })
+    }
+
+    @Test
     fun planner_tracks_reference_declaration_ownership_traits() {
         val model = modelIn("Sample.Foundation",
             WinRTTypeDefinition("Sample.Foundation", "WidgetAttribute", WinRTTypeKind.RuntimeClass,
@@ -584,15 +659,13 @@ class KotlinProjectionGeneratorTest {
         assertEquals(listOf(KotlinProjectionModifier.Sealed), plansByName.getValue("WidgetAttribute").modifiers)
         assertTrue(plansByName.getValue("WidgetAttribute").companionKinds.isEmpty())
 
-        assertEquals(KotlinProjectionVisibility.Internal, plansByName.getValue("IWidgetOverrides").visibility)
-        assertEquals(
-            listOf(KotlinProjectionSpecializationKind.ExclusiveInterface),
-            plansByName.getValue("IWidgetOverrides").specializationKinds,
-        )
-        assertEquals(
-            listOf(KotlinProjectionCompanionKind.Metadata),
-            plansByName.getValue("IWidgetOverrides").companionKinds,
-        )
+        assertTrue("IWidgetOverrides" !in plansByName)
+        val optedIn = KotlinProjectionPlanner().plan(model, WinRTMetadataProjectionContext(
+            sources = emptyList(), idicExclusiveTo = true,
+        )).single { it.type.name == "IWidgetOverrides" }
+        assertEquals(KotlinProjectionVisibility.Internal, optedIn.visibility)
+        assertEquals(listOf(KotlinProjectionSpecializationKind.ExclusiveInterface), optedIn.specializationKinds)
+        assertEquals(listOf(KotlinProjectionCompanionKind.Metadata), optedIn.companionKinds)
 
         assertEquals(KotlinProjectionVisibility.Internal, plansByName.getValue("InternalContract").visibility)
         assertEquals(
@@ -654,7 +727,7 @@ class KotlinProjectionGeneratorTest {
         contents.assertContainsAll(
             "@JvmInline", "public value class VirtualKeyModifiers(", ") : WinRTUInt32EnumValue",
             "override val abiValue: UInt", "@get:WinRTEnumConstant(valueBits = 1L)",
-            "public val Control: VirtualKeyModifiers = VirtualKeyModifiers(1.toUInt())",
+            "public val Control: VirtualKeyModifiers", "get() = VirtualKeyModifiers(1.toUInt())",
             "public fun fromAbi(abiValue: UInt): VirtualKeyModifiers",
             "VirtualKeyModifiers(abiValue)",
             "public operator fun contains(flag: VirtualKeyModifiers): Boolean {",
@@ -690,7 +763,7 @@ class KotlinProjectionGeneratorTest {
         contents.assertContainsAll(
             "@JvmInline", "public value class VirtualKey(", ") : WinRTInt32EnumValue",
             "override val abiValue: Int", "@get:WinRTEnumConstant(valueBits = 1L)",
-            "public val LeftButton: VirtualKey = VirtualKey(1)",
+            "public val LeftButton: VirtualKey", "get() = VirtualKey(1)",
             "public fun fromAbi(abiValue: Int): VirtualKey", "VirtualKey(abiValue)",
             "Projections.registerInt32EnumType(",
             "signature = \"enum(Windows.System.VirtualKey;i4)\"",
@@ -1398,9 +1471,9 @@ class KotlinProjectionGeneratorTest {
         widgetContents.assertContainsAll(
             "public class Widget internal constructor(",
             "private val _defaultInterface: ComObjectReference",
-            "public constructor() : this(ActivationFactory.activate(), kotlin.Unit)",
-            "private val _activationFactory: ActivationFactoryReference =",
-            "io.github.composefluent.winrt.runtime.ActivationFactory.get(RUNTIME_CLASS)",
+            "public constructor() : this(Metadata.__winrtActivate(), kotlin.Unit)",
+            "_activationFactoryCache ?: _activationFactoryMake()",
+            "ActivationFactory.get(TYPE_NAME)",
         )
         widgetContents.assertExcludesAll("val _inner: IInspectableReference")
         assertTrue(
@@ -1434,7 +1507,7 @@ class KotlinProjectionGeneratorTest {
             "ComWrappersSupport.wrapSealedRuntimeClass(instance, Widget::class)",
             "reference -> Widget(reference, kotlin.Unit)",
         )
-        widgetContents.assertContainsAll("public constructor() : this(ComposableFactory.createInstance(), kotlin.Unit)")
+        widgetContents.assertContainsAll("public constructor() : this(Metadata.__winrtCompose_createInstance(), kotlin.Unit)")
         widgetContents.assertExcludesAll("METHOD_ROW_ID")
         assertFalse(filesByName.getValue("IWidgetStatics.kt").contents.contains("METHOD_ROW_ID"))
         widgetContents.assertContainsAll(
@@ -1448,46 +1521,26 @@ class KotlinProjectionGeneratorTest {
             "fun removeChanged(token: EventRegistrationToken)",
             "val loaded: WinRTEvent<WidgetHandler>",
             "__winrtEventLoadedCache ?: __winrtEventLoadedMake()",
-            "\"Sample.Foundation.IWidgetStatics\"", "StaticInterfaces.iWidgetStatics()",
+            "Metadata.iWidgetStatics()",
             "fun addLoaded(handler: WidgetHandler?): EventRegistrationToken =",
-            "loaded.add(handler)", "public object ActivationFactory",
-            "public const val FACTORY_INTERFACE: String = \"Sample.Foundation.IWidgetFactory\"",
-            "val FACTORY_INTERFACE_IID: Guid = Guid(\"44444444-2222-3333-4444-555555555555\")",
-            "private val _factoryInterface: IUnknownReference =",
-        )
-        assertTrue(
-            widgetContents.normalizedSource().contains(
-                "io.github.composefluent.winrt.runtime.ActivationFactory.get(RUNTIME_CLASS, FACTORY_INTERFACE_IID)",
-            ),
-        )
-        widgetContents.assertContainsAll(
-            "fun acquire(): IUnknownReference",
-            "io.github.composefluent.winrt.runtime.ActivationFactory.get(RUNTIME_CLASS,",
-            "fun activate(): IInspectableReference", "public object StaticInterfaces",
-            "val IWIDGETSTATICS_IID: Guid = Guid(\"33333333-2222-3333-4444-555555555555\")",
+            "loaded.add(handler)", "internal fun __winrtActivate",
+            "_factoryInterfaceCache ?: _factoryInterfaceMake()",
+            "_iWidgetStaticsCache ?: _iWidgetStaticsMake()",
+            "_iWidgetFactoryCache ?: _iWidgetFactoryMake()",
             "fun iWidgetStatics(): IUnknownReference",
-            "io.github.composefluent.winrt.runtime.ActivationFactory.get(Metadata.TYPE_NAME,",
-            "public object ComposableFactory",
-            "public const val DEFAULT_INTERFACE: String = \"Sample.Foundation.IWidget\"",
-            "val DEFAULT_INTERFACE_IID: Guid = Guid(\"22222222-2222-3333-4444-555555555555\")",
+            "fun __winrtActivate(): IInspectableReference",
+            "ActivationFactory.get(TYPE_NAME, Guid(",
+            "@Volatile",
         )
-        val composableFactoryContents = widgetContents.substringAfter("public object ComposableFactory")
-        composableFactoryContents.assertContainsAll(
-            "val IWIDGETFACTORY_IID: Guid = Guid(\"44444444-2222-3333-4444-555555555555\")",
-            "private val _iWidgetFactory: IUnknownReference by",
+        widgetContents.assertExcludesAll(
+            "object ActivationFactory", "object ComposableFactory", "object StaticInterfaces",
             "lazy(LazyThreadSafetyMode.PUBLICATION)",
         )
-        composableFactoryContents.assertExcludesAll(
-            "public const val FACTORY_INTERFACE", "FACTORY_INTERFACE_IID", "fun acquire(): IUnknownReference",
-        )
-        assertTrue(
-            Regex("""ActivationFactory\.get\(\s*Metadata\.TYPE_NAME,\s*IWIDGETFACTORY_IID,?\s*\)""")
-                .containsMatchIn(composableFactoryContents),
-        )
+        val composableFactoryContents = widgetContents.substringAfter("fun __winrtCompose_createInstance")
         composableFactoryContents.assertContainsAll("val __factory = _iWidgetFactory")
         composableFactoryContents.assertExcludesAll("fun acquire(factoryInterfaceIid: Guid)")
         widgetContents.assertContainsAll(
-            "fun createInstance(): IInspectableReference", "IWidgetFactory.Metadata.CREATEINSTANCE_SLOT",
+            "fun __winrtCompose_createInstance(): IInspectableReference", "IWidgetFactory.Metadata.CREATEINSTANCE_SLOT",
             "attachComposableFactoryResult(__factoryResult,",
             "ComWrappersSupport.registerComposableWrapper(this, nativeObject)",
         )

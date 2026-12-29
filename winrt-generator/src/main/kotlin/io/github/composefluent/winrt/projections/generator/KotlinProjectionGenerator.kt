@@ -177,7 +177,7 @@ class KotlinProjectionGenerator(
         val projectedInterfaceCcwPlans = module.inbound
         // Grouping changes the file layout only. In-memory callers have no shared source container.
         val projectedSlotLiterals = projectedSlotLiteralMap(plans.filter { plan ->
-            (writing && groupProjectionFilesByPackageOnWrite) || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
+            plan.omitted || (writing && groupProjectionFilesByPackageOnWrite) || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
         })
         val durationAliasPackages = if (writing && emitSupportFiles) plans.kotlinDurationAliasPackages() else emptySet()
         val supportPlans = if (emitSupportFiles) completeSupportPlans(inputs, plans) else plans

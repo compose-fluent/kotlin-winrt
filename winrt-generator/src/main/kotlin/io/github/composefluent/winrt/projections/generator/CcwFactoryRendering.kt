@@ -344,6 +344,10 @@ internal fun KotlinProjectionSupportRenderer.authoringInterfaceIdCode(
 ): CodeBlock {
     val rawInterfaceName = interfaceName.substringBefore('<')
     runtimeAppendedAuthoringInterfaceIdCode(rawInterfaceName)?.let { return it }
+    if (rawInterfaceName in ownerPlan.omittedInterfaces) {
+        val iid = requireNotNull(ownerPlan.typesByQualifiedName[rawInterfaceName]?.iid)
+        return CodeBlock.of("%T(%S)", GUID_CLASS_NAME, iid.toString())
+    }
     if ('<' !in interfaceName) {
         return CodeBlock.of("%T.Metadata.IID", projectionClassNameForQualifiedName(rawInterfaceName))
     }

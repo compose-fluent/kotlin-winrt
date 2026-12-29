@@ -117,7 +117,6 @@ internal fun KotlinProjectionRenderer.buildStaticClassShell(plan: KotlinTypeProj
                 KotlinProjectionCompanionKind.Metadata in plan.companionKinds) {
                 addType(buildMetadataCompanionShell(plan, staticMethods, staticProperties, staticEvents))
             }
-            appendCompanionShells(this, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata))
         }
         .build()
 
@@ -187,7 +186,7 @@ private fun KotlinProjectionRenderer.renderOpenEnumShell(plan: KotlinTypeProject
                                             .addMember("valueBits = %LL", member.valueBits.toLong())
                                             .build(),
                                     )
-                                    .initializer("%T(%L)", enumTypeName, integralLiteral(member.valueBits, underlyingType))
+                                    .getter(FunSpec.getterBuilder().addStatement("return %T(%L)", enumTypeName, integralLiteral(member.valueBits, underlyingType)).build())
                                     .build(),
                             )
                         }
@@ -282,7 +281,7 @@ private fun KotlinProjectionRenderer.renderFlagsEnumShell(plan: KotlinTypeProjec
                                             .addMember("valueBits = %LL", member.valueBits.toLong())
                                             .build(),
                                     )
-                                    .initializer("%T(%L)", resolveTypeName(plan.type.qualifiedName), integralLiteral(member.valueBits, WinRTIntegralType.UInt32))
+                                    .getter(FunSpec.getterBuilder().addStatement("return %T(%L)", resolveTypeName(plan.type.qualifiedName), integralLiteral(member.valueBits, WinRTIntegralType.UInt32)).build())
                                     .build(),
                             )
                         }

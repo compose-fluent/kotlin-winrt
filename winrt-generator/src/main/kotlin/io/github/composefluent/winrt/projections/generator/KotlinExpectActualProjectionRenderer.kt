@@ -169,7 +169,7 @@ internal class KotlinExpectActualProjectionRenderer(
 
     private fun publicRuntimeClassInterfaces(plan: KotlinTypeProjectionPlan): List<io.github.composefluent.winrt.metadata.WinRTTypeDefinition> =
         plan.type.implementedInterfaces
-            .filter { implemented -> isPublicRuntimeClassInterface(plan, implemented.interfaceName) }
+            .filter { implemented -> plan.isPublicRuntimeClassInterface(implemented.interfaceName) }
             .mapNotNull { implemented -> plan.typesByQualifiedName[implemented.interfaceName.rawWinRTTypeName()] }
             .distinctBy { it.qualifiedName }
 
@@ -190,17 +190,6 @@ internal class KotlinExpectActualProjectionRenderer(
                 )
             }
             .distinctBy { it.qualifiedName }
-
-    private fun isPublicRuntimeClassInterface(
-        plan: KotlinTypeProjectionPlan,
-        interfaceName: String,
-    ): Boolean {
-        val rawName = interfaceName.rawWinRTTypeName()
-        val descriptor = plan.classMemberMergeDescriptor
-            ?.interfaceDescriptors
-            ?.firstOrNull { it.interfaceTypeName == rawName }
-        return descriptor?.let { !it.isOverridableInterface && !it.isProtectedInterface } ?: true
-    }
 
     private fun String.rawWinRTTypeName(): String =
         substringBefore('<').removeSuffix("?")
@@ -529,7 +518,6 @@ internal class KotlinExpectActualProjectionRenderer(
         }
         addJvmRuntimeClassInterfaceForwards(builder, plan, delegatedInterfaceNames = proxyTypesByName.keys)
         builder.addType(baseRenderer.buildMetadataCompanionShell(plan, emptyList(), emptyList(), emptyList(), normalizeSealedWrapperInputs = false))
-        baseRenderer.appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata))
         return builder.build()
     }
 

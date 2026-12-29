@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
 import io.github.composefluent.winrt.metadata.WinRTActivationShape
@@ -131,7 +132,11 @@ class KotlinProjectionInterfaceTest {
     fun generator_emits_metadata_for_empty_exclusive_interfaces_with_native_projection() {
         val model = emptyExclusiveFactoryModel()
 
-        val contents = KotlinProjectionGenerator().generate(model).single().contents
+        assertTrue(KotlinProjectionGenerator().generate(model).isEmpty())
+        val contents = KotlinProjectionGenerator(
+            projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), publicExclusiveTo = true),
+        ).generate(model).single().contents
+        assertTrue(contents.contains("public interface IWidgetFactory"))
 
         contents.assertContainsAll(
             "private class NativeProjection(", "public companion object Metadata",
@@ -145,7 +150,8 @@ class KotlinProjectionInterfaceTest {
     fun generator_keeps_empty_interface_native_projection_in_generated_source_when_support_files_are_enabled() {
         val model = emptyExclusiveFactoryModel()
 
-        val filesByName = KotlinProjectionGenerator(emitSupportFiles = true)
+        val filesByName = KotlinProjectionGenerator(emitSupportFiles = true,
+            projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), idicExclusiveTo = true))
             .generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
         val interfaceContents = filesByName.getValue("IWidgetFactory.kt").contents
@@ -749,7 +755,7 @@ class KotlinProjectionInterfaceTest {
         assertTrue(
             supportContents,
             Regex(
-                "internal val (metadata_[a-f0-9]+): WinRTListProjection\\.Descriptor<String> " +
+                "public val (metadata_[a-f0-9]+): WinRTListProjection\\.Descriptor<String> " +
                     "get\\(\\) = MetadataLayer_[0-9]+\\.metadata_[a-f0-9]+",
             ).containsMatchIn(normalizedSupport),
         )
@@ -861,7 +867,7 @@ class KotlinProjectionInterfaceTest {
         val interfaceContents = filesByName.getValue("IChildWidget.kt").contents
 
         interfaceContents.assertContainsAll(
-            "private class NativeProjection(", "private var _iBaseWidgetCache:", "override fun reset()",
+            "private class NativeProjection(", "@JvmField", "@JvmSynthetic", "internal var _iBaseWidgetCache:", "override fun reset()",
             "override val title: String", "override fun activate(): Boolean", "override val count: Int",
         )
         interfaceContents.assertExcludesAll("_defaultInterface")
@@ -1019,7 +1025,7 @@ class KotlinProjectionInterfaceTest {
         val generatedContents = filesByName.combinedContents()
 
         widgetContents.assertContainsAll(
-            "private val _iWidgetStatics: IUnknownReference by lazy(LazyThreadSafetyMode.PUBLICATION)",
+            "_iWidgetStaticsCache ?: _iWidgetStaticsMake()",
             "fun iWidgetStatics(): IUnknownReference", "fun parse(`value`: String): Widget",
         )
         assertTrue(generatedContents, generatedContents.projectionCallSiteCount() > 0)
@@ -1039,7 +1045,7 @@ class KotlinProjectionInterfaceTest {
             "public companion object Metadata", "val staticToken: DependencyProperty?",
             "STATIC_STATICTOKEN_GETTER_SLOT", "val changed: WinRTEvent<EventHandler<Int>>",
             "__winrtEventChangedCache ?: __winrtEventChangedMake()",
-            "WinRTEventProjectionHelper_", ".createEvent_", "StaticInterfaces.iWidgetStatics()",
+            "WinRTEventProjectionHelper_", ".createEvent_", "Metadata.iWidgetStatics()",
             "STATIC_CHANGED_ADD_SLOT",
         )
     }
@@ -1110,7 +1116,7 @@ class KotlinProjectionInterfaceTest {
         val clipboard = filesByName.getValue("Clipboard.kt").contents
         clipboard.assertContainsAll(
             "static WinRT class shell", "companion object Metadata", "fun getContent(): DataPackageView",
-            "fun setContent(content: DataPackage?)", "fun clear()", "StaticInterfaces.iClipboardStatics()",
+            "fun setContent(content: DataPackage?)", "fun clear()", "Metadata.iClipboardStatics()",
         )
         val generatedContents = filesByName.combinedContents()
         assertTrue(generatedContents, generatedContents.projectionCallSiteCount() > 0)
@@ -1120,7 +1126,7 @@ class KotlinProjectionInterfaceTest {
         val standardDataFormats = filesByName.getValue("StandardDataFormats.kt").contents
         standardDataFormats.assertContainsAll(
             "val text: String",
-            "StaticInterfaces.iStandardDataFormatsStatics()",
+            "Metadata.iStandardDataFormatsStatics()",
             "STATIC_TEXT_GETTER_SLOT",
         )
     }
@@ -1899,7 +1905,7 @@ class KotlinProjectionInterfaceTest {
         val widgetContents = filesByName.getValue("Widget.kt").contents
         val colorContents = filesByName.getValue("Color.kt").contents
 
-        assertTrue(widgetContents.contains("internal fun createWithId("))
+        assertTrue(widgetContents.contains("internal fun __winrtFactory_createWithId("))
         assertEquals(1, widgetContents.projectionCallSiteCount())
         val normalizedWidget = widgetContents.normalizedSource()
         assertTrue(widgetContents, normalizedWidget.contains("val __winrtCallSiteArgument2: Int = WidgetKind.Metadata.toAbi(kind)"))

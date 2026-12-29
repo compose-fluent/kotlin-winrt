@@ -68,7 +68,7 @@ class NativeInstanceMemberDemand private constructor(
             constructionTypes: Set<String>? = null, staticMembers: Set<String>? = null,
             abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand =
             create(
-                KotlinProjectionPlanner().plan(model).associateBy { it.type.qualifiedName },
+                KotlinProjectionPlanner().declarations(model).types.associateBy { it.type.qualifiedName },
                 members, exposedTypes, constructionTypes, staticMembers, abiOnlyInterfaces,
             )
 
@@ -121,7 +121,7 @@ class NativeInstanceMemberDemand private constructor(
                     inputs[slot]?.member = Member(owner, name)
                     if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
                         val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot } ?: continue
-                        val modifiers = runtimeClassMemberModifiers(plan, binding)
+                        val modifiers = plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
                         alias(name, method.projectedRuntimeClassMethodName(plan, modifiers, producerForType))
                         // Legacy manifests cannot distinguish protected callbacks from an exposed hierarchy.
                         if (constructionTypes == null && KModifier.PROTECTED in modifiers) families.keep(Member(owner, name))

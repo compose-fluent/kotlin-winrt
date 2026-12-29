@@ -287,7 +287,7 @@ class KotlinProjectionMemberTest {
             "fun addReset(handler: WidgetHandler?): EventRegistrationToken",
             "public val reset: WinRTEvent<WidgetHandler>",
             "public fun removeReset(token: EventRegistrationToken)",
-            "public const val FACTORY_INTERFACE: String = \"Sample.Foundation.IWidgetFactory\"",
+            "_factoryInterfaceCache ?: _factoryInterfaceMake()",
             "Projections.registerDefaultInterfaceType(Widget::class, IWidget::class, DEFAULT_INTERFACE_IID)",
         )
         widgetContents.assertExcludesAll("fun addUpdated(handler: WidgetHandler?): EventRegistrationToken {\n        return __handlerHandle.createReference().use")
@@ -1365,7 +1365,9 @@ class KotlinProjectionMemberTest {
             ),
         )
 
-        val filesByName = KotlinProjectionGenerator().generate(model).associateBy { it.relativePath.substringAfterLast('/') }
+        val context = WinRTMetadataProjectionContext(sources = emptyList(), publicExclusiveTo = true)
+        val filesByName = KotlinProjectionGenerator(projectionContext = context).generate(model)
+            .associateBy { it.relativePath.substringAfterLast('/') }
         val supportsBackdrop = filesByName.getValue("ICompositionSupportsSystemBackdrop.kt").contents
 
         supportsBackdrop.assertContainsAll(
@@ -1376,6 +1378,7 @@ class KotlinProjectionMemberTest {
         supportsBackdrop.assertExcludesAll("SYSTEMBACKDROP_GETTER_SLOT")
 
         val expectActualSources = KotlinProjectionGenerator(
+            projectionContext = context,
             generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm,
         ).generate(model).joinToString("\n") { it.contents }
         assertTrue(expectActualSources, expectActualSources.contains("var systemBackdrop: SystemBackdrop?"))
@@ -1442,7 +1445,9 @@ class KotlinProjectionMemberTest {
             ),
         )
 
-        val sources = KotlinProjectionGenerator().generate(model).associateBy { it.relativePath.substringAfterLast('/') }
+        val sources = KotlinProjectionGenerator(
+            projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), publicExclusiveTo = true),
+        ).generate(model).associateBy { it.relativePath.substringAfterLast('/') }
         val supportsBackdrop = sources.getValue("ICompositionSupportsSystemBackdrop.kt").contents
         val forwarder = sources.getValue("IBackdropForwarder.kt").contents
 

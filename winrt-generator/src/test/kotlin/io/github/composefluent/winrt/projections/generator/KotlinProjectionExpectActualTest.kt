@@ -410,7 +410,7 @@ class KotlinProjectionExpectActualTest {
         common.assertContainsAll("public interface IWidget : IWidgetBase")
         common.assertExcludesAll("public expect interface IWidget")
         jvm.assertContainsAll(
-            "private var _iWidgetBaseCache:", "override fun reset()", "IWidgetBase.Metadata.RESET_SLOT",
+            "internal var _iWidgetBaseCache:", "override fun reset()", "IWidgetBase.Metadata.RESET_SLOT",
             "override val count: Int", "IWidgetBase.Metadata.COUNT_GETTER_SLOT",
             "override fun rename(`value`: String): String", "IWidget.Metadata.RENAME_SLOT",
         )
@@ -871,7 +871,7 @@ class KotlinProjectionExpectActualTest {
         source.assertContainsAll(
             "@WinRTActivationInt32Getter", "internal fun __winrtActivateUnpublished()",
             "AppInfo(reference, false)",
-            "this(null, true, 0L, false, ActivationFactory._activationFactory)",
+            "this(null, true, 0L, false, Metadata._activationFactory)",
             "AppInfo(null, false, 0L, false, _activationFactory)",
         )
         for (ordinary in listOf(project(agile = null), project(agile = 3L), project("Boolean"),
@@ -923,7 +923,7 @@ class KotlinProjectionExpectActualTest {
         // CsWinRT code_writers.h keeps secondary interface caches in nullable fields.
         // A constructor must not allocate Lazy/initializer objects for an unused forwarder.
         contents.assertContainsAll(
-            "private var _iAppInfoProjectionCache: IAppInfo? = null",
+            "internal var _iAppInfoProjectionCache: IAppInfo? = null",
             "get() = _iAppInfoProjectionCache ?: _iAppInfoProjectionMake()",
             "IAppInfo.Metadata.wrap(_iAppInfo)", "publishGeneratedWinRTValue(",
         )
