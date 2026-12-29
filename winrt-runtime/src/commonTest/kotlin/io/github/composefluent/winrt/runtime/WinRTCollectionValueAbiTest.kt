@@ -9,6 +9,70 @@ import kotlin.test.assertTrue
 /** Independent ABI fixtures for CsWinRT IListMethods<T,TAbi> and IDictionaryMethods<K,KAbi,V,VAbi>. */
 class WinRTCollectionValueAbiTest {
     private data class TextRecord(val text: String)
+    private data class RangeRecord(val start: Int, val length: Int)
+    private data class PackedColor(val rgba: Int)
+
+    @Test
+    fun packed_struct_vector_and_map_arguments_pass_packed_register_words() {
+        val name = "Test.CollectionRange"
+        val signature = WinRTTypeSignature.struct(name, WinRTTypeSignature.int32(), WinRTTypeSignature.int32())
+        val struct = object : NativeStructAdapter<RangeRecord> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("Start", NativeStructScalarKind.INT32),
+                NativeScalarFieldSpec("Length", NativeStructScalarKind.INT32),
+            )
+            override fun read(source: RawAddress) =
+                RangeRecord(PlatformAbi.readInt32(source), PlatformAbi.readInt32(RawAddress(source.value + 4)))
+            override fun write(value: RangeRecord, destination: RawAddress) {
+                PlatformAbi.writeInt32(destination, value.start)
+                PlatformAbi.writeInt32(RawAddress(destination.value + 4), value.length)
+            }
+        }
+        WinRTValueBoxingRegistration.registerPackedStruct(
+            RangeRecord::class, name, signature.render(), struct, emptyArray<RangeRecord>()::class,
+        ) { (start, length) -> (length.toLong() shl 32) or start.toUInt().toLong() }
+        val adapter = WinRTReferenceValueAdapters.valueType(RangeRecord::class, name, signature)
+        val range = RangeRecord(28, 11)
+        assertEquals(ComAbiValueKind.Int64, adapter.valueAbi?.collectionArgumentKind)
+        assertEquals(ComAbiValueKind.Struct(struct.layout.abiLayout), adapter.elementAbiKind)
+        adapter.withElementWord(range) { word ->
+            assertEquals(0x0000000b0000001cL, word)
+        }
+        assertNativeVector(adapter, RangeRecord(0, 1), range, ComAbiValueKind.Struct(struct.layout.abiLayout),
+            { address, value -> struct.write(value, address) }, { struct.read(it as RawAddress) })
+
+        val colorName = "Test.CollectionPackedColor"
+        val colorSignature = WinRTTypeSignature.struct(colorName, WinRTTypeSignature.int32())
+        val colorStruct = object : NativeStructAdapter<PackedColor> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("Rgba", NativeStructScalarKind.INT32),
+            )
+            override fun read(source: RawAddress) = PackedColor(PlatformAbi.readInt32(source))
+            override fun write(value: PackedColor, destination: RawAddress) {
+                PlatformAbi.writeInt32(destination, value.rgba)
+            }
+        }
+        WinRTValueBoxingRegistration.registerPackedStruct(
+            PackedColor::class, colorName, colorSignature.render(), colorStruct, emptyArray<PackedColor>()::class,
+        ) { it.rgba.toUInt().toLong() }
+        val colorAdapter = WinRTReferenceValueAdapters.valueType(PackedColor::class, colorName, colorSignature)
+        assertEquals(ComAbiValueKind.Int32, colorAdapter.valueAbi?.collectionArgumentKind)
+        assertNativeVector(colorAdapter, PackedColor(0x11223344), PackedColor(0x7f665544),
+            ComAbiValueKind.Struct(colorStruct.layout.abiLayout),
+            { address, value -> colorStruct.write(value, address) }, { colorStruct.read(it as RawAddress) })
+
+        // Verify outgoing packed-struct key+value calls against a managed COM IMap host
+        // whose inbound vtable expects by-value Struct carriers.
+        val mapId = WinRTCollectionInterfaceIds.map(signature, colorSignature)
+        val backing = mutableMapOf(RangeRecord(0, 1) to PackedColor(0x01020304))
+        WinRTMapReference(WinRTDictionaryProjection.fromManaged(backing, adapter, colorAdapter), mapId).use { map ->
+            assertTrue(map.hasElementKey(RangeRecord(0, 1), adapter))
+            assertEquals(PackedColor(0x01020304), map.lookupElement(RangeRecord(0, 1), adapter, colorAdapter))
+            map.insertElement(range, PackedColor(0x7f665544), adapter, colorAdapter)
+            assertEquals(PackedColor(0x7f665544), backing[range])
+            assertEquals(PackedColor(0x7f665544), map.lookupElement(range, adapter, colorAdapter))
+        }
+    }
 
     private enum class ChainResult(val abiValue: Int) { Untrusted(1), Expired(3), InvalidName(7) }
 

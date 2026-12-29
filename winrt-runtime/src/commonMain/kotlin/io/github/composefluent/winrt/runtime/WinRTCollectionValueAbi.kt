@@ -167,6 +167,8 @@ internal class CollectionArgumentCalls(private val kind: ComAbiValueKind) {
 }
 
 private val pointerArgumentCalls = CollectionArgumentCalls(ComAbiValueKind.Pointer)
+private val WinRTReferenceValueAdapter<*>.collectionArgumentKind: ComAbiValueKind
+    get() = valueAbi?.collectionArgumentKind ?: ComAbiValueKind.Pointer
 private val WinRTReferenceValueAdapter<*>.argumentCalls: CollectionArgumentCalls
     get() = valueAbi?.collectionCalls ?: pointerArgumentCalls
 
@@ -327,7 +329,7 @@ private fun <V> WinRTMapReference.insertWithKey(
 ) {
     valueAdapter.withElementWord(value) { valueWord ->
         if (keyAdapter.valueAbi == null && valueAdapter.valueAbi == null) insert(RawAddress(keyWord), RawAddress(valueWord))
-        else insertWords(keyWord, valueWord, keyAdapter.argumentCalls.insert(valueAdapter.elementAbiKind))
+        else insertWords(keyWord, valueWord, keyAdapter.argumentCalls.insert(valueAdapter.collectionArgumentKind))
     }
 }
 

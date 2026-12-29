@@ -257,7 +257,22 @@ internal class WinRTValueAdapter<T : Any>(
     val propertyType: PropertyType? get() = descriptor.propertyType
     val propertyTypeArray: PropertyType? get() = descriptor.propertyTypeArray
     val isNumericScalar: Boolean get() = descriptor.isNumericScalar
-    val collectionCalls by lazy { CollectionArgumentCalls(abiKind) }
+    // Win64 passes 1, 2, 4 and 8-byte structs by value in general-purpose integer registers.
+    // When argumentWordWriter packs a struct directly into one word, outgoing collection calls
+    // use that integer carrier directly instead of writing to scratch storage and reading back.
+    val collectionArgumentKind: ComAbiValueKind
+        get() = if (argumentWordWriter != null && abiKind is ComAbiValueKind.Struct) {
+            when (abiLayout.byteSize) {
+                1L -> ComAbiValueKind.Int8
+                2L -> ComAbiValueKind.Int16
+                4L -> ComAbiValueKind.Int32
+                8L -> ComAbiValueKind.Int64
+                else -> abiKind
+            }
+        } else {
+            abiKind
+        }
+    val collectionCalls by lazy { CollectionArgumentCalls(collectionArgumentKind) }
 
     fun tryWritePackedArray(value: Any, countOut: RawAddress, dataOut: RawAddress): Boolean =
         packedArrayWriter?.write(value, abiLayout.byteSize, countOut, dataOut) == true
