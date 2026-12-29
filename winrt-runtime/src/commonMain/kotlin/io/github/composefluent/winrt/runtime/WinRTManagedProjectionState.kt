@@ -4,6 +4,7 @@ import kotlinx.atomicfu.atomic
 import kotlin.reflect.KClass
 
 /** Optional state for handwritten implementations and explicit state consumers. */
+@InternalWinRTApi
 class WinRTManagedProjectionState {
     private val binding = atomic<WinRTManagedProjectionStateBinding?>(null)
 
@@ -96,10 +97,12 @@ class WinRTManagedProjectionState {
  * default method across the complete projection hierarchy; specialized manual implementations can
  * still opt into the null default when direct state access is useful.
  */
+@InternalWinRTApi
 interface WinRTManagedProjectionStateAccess {
     fun winRTManagedProjectionState(): WinRTManagedProjectionState? = null
 }
 
+@InternalWinRTApi
 interface WinRTManagedProjectionStateOwner : WinRTManagedProjectionStateAccess
 
 // Only compiler-owned slots can publish a compact owner without a separate
@@ -108,6 +111,7 @@ interface WinRTManagedProjectionStateOwner : WinRTManagedProjectionStateAccess
 interface WinRTCompiledProjectionLifetimeOwner : WinRTManagedProjectionLifetimeOwner
 
 /** Compiler hook implemented only when the owner's exact runtime class is statically known. */
+@InternalWinRTApi
 interface WinRTManagedProjectionTypeOwner : WinRTManagedProjectionStateOwner {
     fun winRTManagedProjectionImplementationType(): KClass<*>
 }
@@ -117,6 +121,7 @@ interface WinRTManagedProjectionTypeOwner : WinRTManagedProjectionStateOwner {
  * managed owner, never on its separately accessible state. Retaining a state
  * snapshot must not prevent collection of an otherwise abandoned CCW owner.
  */
+@InternalWinRTApi
 interface WinRTManagedProjectionLifetimeOwner : WinRTManagedProjectionStateOwner {
     fun winRTAttachManagedProjectionFinalization(registration: Any)
 

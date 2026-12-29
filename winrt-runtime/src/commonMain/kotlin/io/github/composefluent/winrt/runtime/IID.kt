@@ -45,10 +45,10 @@ object IID {
     val ICommand: Guid = guidOf("E5AF3542-CA67-4081-995B-709DD13792DF")
     val IGlobalInterfaceTable: Guid = guidOf("00000146-0000-0000-C000-000000000046")
     // Definition IIDs are also required as compile-time annotation arguments.
-    const val EVENT_HANDLER_GENERIC = "9DE1C535-6AE1-11E0-84E1-18A905BCC53F"
-    const val TYPED_EVENT_HANDLER_GENERIC = "9DE1C534-6AE1-11E0-84E1-18A905BCC53F"
+    const val EVENT_HANDLER_GENERIC = WinRTEventInterfaceIds.EVENT_HANDLER_GENERIC
+    const val TYPED_EVENT_HANDLER_GENERIC = WinRTEventInterfaceIds.TYPED_EVENT_HANDLER_GENERIC
     /** The closed Windows.Foundation.EventHandler<Object> IID used by ICommand. */
-    val EventHandler: Guid = guidOf("C50898F6-C536-5F47-8583-8B2C2438A13B")
+    val EventHandler: Guid = guidOf(WinRTEventInterfaceIds.EVENT_HANDLER)
     val DispatcherQueueHandler: Guid = guidOf("2E0872A9-4E29-5F14-B688-FB96D5F9D5F8")
     val IReference: Guid = guidOf("61C17706-2D65-11E0-9AE8-D48564015472")
     val IBindableVectorView: Guid = guidOf("346DD6E7-976E-4BC3-815D-ECE243BC0F33")

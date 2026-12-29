@@ -441,6 +441,7 @@ private const val UNBOUND_DELEGATE = -1
 private const val CANCELLED_DELEGATE = -2
 private const val CLEARED_STANDARD_DELEGATE = -3
 
+@InternalWinRTApi
 actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: WinRTObjectReferenceOwner?) :
     WinRTProjectedReference(owner as ComPtr?) {
     private val leases = atomic(UNBOUND_DELEGATE)

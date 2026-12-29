@@ -105,6 +105,7 @@ private inline fun <T> ComObjectReference.externalCall(call: (RawComPtr) -> T): 
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmReadPacked32(target: WinRTObjectBase<*>, slot: Int): Int {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return readPacked32Fallback(target, slot)
@@ -124,6 +125,7 @@ private fun readEmbeddedPacked32(target: WinRTObjectBase<*>, bits: Long, slot: I
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmReadPacked32(reference: ComObjectReference, slot: Int): Int {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return readPacked32Slow(reference, slot)
@@ -143,6 +145,7 @@ private fun readPacked32Slow(reference: ComObjectReference, slot: Int) =
     reference.externalCall { checkedPacked32(it.value, slot) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmWriteI32(target: WinRTObjectBase<*>, slot: Int, value: Int): Unit {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return writeI32Fallback(target, slot, value)
@@ -162,6 +165,7 @@ private fun writeEmbeddedI32(target: WinRTObjectBase<*>, bits: Long, slot: Int, 
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmWriteI32(reference: ComObjectReference, slot: Int, value: Int): Unit {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return writeI32Slow(reference, slot, value)
@@ -181,6 +185,7 @@ private fun writeI32Slow(reference: ComObjectReference, slot: Int, value: Int) =
     reference.externalCall { checkedWriteI32(it.value, slot, value) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeNoArgs(target: WinRTObjectBase<*>, slot: Int): Unit {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return invokeNoArgsFallback(target, slot)
@@ -200,6 +205,7 @@ private fun invokeEmbeddedNoArgs(target: WinRTObjectBase<*>, bits: Long, slot: I
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeNoArgs(reference: ComObjectReference, slot: Int): Unit {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return invokeNoArgsSlow(reference, slot)
@@ -237,6 +243,7 @@ internal actual fun invokeLiteralHString(bits: Long, slot: Int, input: Long) {
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeInspectable(target: WinRTObjectBase<*>, slot: Int, value: Any?) {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return invokeInspectableFallback(target, slot, value)
@@ -256,6 +263,7 @@ private fun invokeEmbeddedInspectable(target: WinRTObjectBase<*>, bits: Long, sl
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeInspectable(reference: ComObjectReference, slot: Int, value: Any?) {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return invokeInspectableExternal(reference, slot, value)

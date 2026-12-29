@@ -10,6 +10,7 @@ private const val IREFERENCE_ARRAY_GENERIC_INTERFACE = "61C17707-2D65-11E0-9AE8-
  * `IReferenceArray<T>`, and `IPropertyValue` support without making those structs
  * built-in runtime public model types.
  */
+@InternalWinRTApi
 object WinRTValueBoxingRegistration {
     private val delegateProjections = ConcurrentCacheMap<KClass<*>, WinRTDelegateBoxingProjection<*>>()
     private val delegateProjectionsByRuntimeClassName = ConcurrentCacheMap<String, WinRTDelegateBoxingProjection<*>>()

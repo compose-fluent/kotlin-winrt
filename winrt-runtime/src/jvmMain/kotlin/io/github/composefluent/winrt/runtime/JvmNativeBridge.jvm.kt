@@ -318,6 +318,7 @@ internal object JvmNativeBridge {
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmGetString(instance: RawComPtr, slot: Int): String {
     if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getString(instance.asRawAddress().value, slot)
     return withVtablePointerResult(instance, slot) { hr, handle ->
@@ -328,6 +329,7 @@ internal fun winRTJvmGetString(instance: RawComPtr, slot: Int): String {
 internal actual fun projectedStringGetAt(instance: RawComPtr, slot: Int, index: UInt): String =
     winRTJvmGetIndexedString(instance, slot, index)
 
+@InternalWinRTApi
 internal fun winRTJvmGetIndexedString(instance: RawComPtr, slot: Int, index: UInt): String {
     if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getIndexedString(instance.asRawAddress().value, slot, index.toInt())
     return withVtablePointerResult(instance, slot, index) { hr, handle ->
@@ -337,9 +339,11 @@ internal fun winRTJvmGetIndexedString(instance: RawComPtr, slot: Int, index: UIn
 
 // External inline projections can call this stable runtime seam without referencing bridge internals.
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmPackedGetter(instance: RawComPtr, slot: Int): Long =
     winRTJvmPackedGetterBits(instance.value, slot)
 
+@InternalWinRTApi
 internal fun winRTJvmPackedGetterBits(bits: Long, slot: Int): Long {
     if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getPacked32(bits, slot)
     return packedGetterFfm(RawComPtr(bits), slot)
@@ -456,27 +460,33 @@ internal actual object PlatformValueBox {
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeVoid(instance: RawComPtr, slot: Int): Int =
     winRTJvmInvokeVoidBits(instance.value, slot)
 
+@InternalWinRTApi
 internal fun winRTJvmInvokeVoidBits(bits: Long, slot: Int): Int =
     if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeVoid(bits, slot)
     else ComVtableInvoker.invoke(RawComPtr(bits), slot)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeI32(instance: RawComPtr, slot: Int, arg: Int): Int =
     winRTJvmInvokeI32Bits(instance.value, slot, arg)
 
+@InternalWinRTApi
 internal fun winRTJvmInvokeI32Bits(bits: Long, slot: Int, arg: Int): Int =
     if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI32(bits, slot, arg)
     else ComVtableInvoker.invokeArgs(RawComPtr(bits), slot, arg)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokeI64(instance: RawComPtr, slot: Int, arg: Long): Int =
     if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, arg)
     else ComVtableInvoker.invokeArgs(instance, slot, arg)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmInvokePtr(instance: RawComPtr, slot: Int, arg: Long): Int =
     if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokePtr(instance.value, slot, arg)
     else ComVtableInvoker.invokeArgs(instance, slot, RawAddress(arg))

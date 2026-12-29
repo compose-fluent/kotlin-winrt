@@ -304,6 +304,7 @@ open class WinRTAsyncActionWithProgressReference<TProgress> internal constructor
     }
 }
 
+@InternalWinRTApi
 object WinRTAsyncProjectionInterop {
     // The generated output codec transfers one ABI reference, including on failure.
     // Like C++/WinRT's take_ownership_from_abi, keep an agile result in its primary owner.

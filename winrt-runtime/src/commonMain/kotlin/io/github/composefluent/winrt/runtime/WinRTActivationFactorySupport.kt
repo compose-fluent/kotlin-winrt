@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 fun interface WinRTActivationFactory {
     /** Returns an owned reference to the runtime class's default interface. */
     fun activateInstance(): ComObjectReference

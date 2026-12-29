@@ -46,6 +46,7 @@ internal fun beginOtherOwnedCall(
 @PublishedApi
 internal fun endManagedProjectionCall(call: ManagedProjectionCall, target: Any) = call.endCall(target)
 
+@InternalWinRTApi
 sealed class WinRTProjectionMarshaler private constructor(final override val abi: RawAddress) : AutoCloseable, ManagedProjectionCall {
 
     final override fun endCall(target: Any) = releaseManagedCall(target)
@@ -205,6 +206,7 @@ internal fun prepareProjectedInterfaceCall(
     return null
 }
 
+@InternalWinRTApi
 fun winRTProjectionMarshaler(
     value: Any?,
     projectedTypeName: String,
@@ -212,6 +214,7 @@ fun winRTProjectionMarshaler(
 ): WinRTProjectionMarshaler =
     winRTProjectionMarshaler(value, WinRTTypeHandle(projectedTypeName, interfaceId))
 
+@InternalWinRTApi
 fun winRTProjectionMarshaler(
     value: Any?,
     typeHandle: WinRTTypeHandle,
@@ -223,6 +226,7 @@ fun winRTProjectionMarshaler(
  * [releaseWinRTProjectionCallMarshaler] in its finally block. A managed CCW can therefore
  * return its cached lease without allocating a second object to retain the same input.
  */
+@InternalWinRTApi
 fun winRTProjectionCallMarshaler(
     value: Any?,
     typeHandle: WinRTTypeHandle,
@@ -253,6 +257,7 @@ private fun managedProjectionMarshaler(
 )
 
 /** Releases a compiler-scoped input while its original managed value is still reachable. */
+@InternalWinRTApi
 public inline fun releaseWinRTProjectionCallMarshaler(
     marshaler: WinRTProjectionMarshaler,
     value: Any?,
@@ -269,6 +274,7 @@ public inline fun releaseWinRTProjectionCallMarshaler(
     }
 }
 
+@InternalWinRTApi
 fun acquireBorrowedInterfaceReference(
     pointer: RawAddress,
     interfaceId: Guid,
@@ -296,6 +302,7 @@ internal fun acquireBorrowedInterfaceReference(
     )
 }
 
+@InternalWinRTApi
 fun acquireBorrowedInspectableReference(pointer: RawAddress): IInspectableReference? {
     if (PlatformAbi.isNull(pointer)) return null
     val result = tryQueryOwnedInterface(pointer, IID.IInspectable)
@@ -303,6 +310,7 @@ fun acquireBorrowedInspectableReference(pointer: RawAddress): IInspectableRefere
     return createReferenceForOwnedInterfaceResult(result, IID.IInspectable, createReference = ::InspectableReference)
 }
 
+@InternalWinRTApi
 public inline fun winRTManagedProjectionMarshalerOrNull(
     value: Any?,
     typeHandle: WinRTTypeHandle,
@@ -318,6 +326,7 @@ public inline fun winRTManagedProjectionMarshalerOrNull(
  * Composable objects keep their existing raw outer-ABI path; native wrappers and cold CCWs return
  * null so the caller can use the normal projection marshaler.
  */
+@InternalWinRTApi
 public inline fun tryAcquireWinRTManagedProjectionCallLease(
     value: Any?,
     typeHandle: WinRTTypeHandle,
@@ -341,6 +350,7 @@ public inline fun tryAcquireWinRTManagedProjectionCallLease(
 }
 
 /** Uses statically dispatched projected-interface state without classifying [knownManagedValue]. */
+@InternalWinRTApi
 public inline fun tryAcquireWinRTManagedProjectionCallLease(
     knownManagedValue: Any,
     managedState: WinRTManagedProjectionState?,
@@ -356,6 +366,7 @@ public inline fun tryAcquireWinRTManagedProjectionCallLease(
     return ComWrappersSupport.tryAcquireCachedCCWCallLease(knownManagedValue, typeHandle.interfaceId)
 }
 
+@InternalWinRTApi
 public inline fun releaseWinRTManagedProjectionCallLease(
     lease: WinRTProjectionMarshaler,
     knownManagedValue: Any,
@@ -367,6 +378,7 @@ public inline fun releaseWinRTManagedProjectionCallLease(
  * Borrows a CCW pointer for one projected call while [value] remains strongly reachable.
  * A null pointer means the caller must use the normal owned-marshaler or RCW path.
  */
+@InternalWinRTApi
 public inline fun tryBorrowWinRTManagedProjectionAbi(
     value: Any?,
     typeHandle: WinRTTypeHandle,
@@ -401,6 +413,7 @@ public inline fun tryBorrowWinRTManagedProjectionAbi(
 }
 
 /** Uses statically dispatched projected-interface state without classifying [knownManagedValue]. */
+@InternalWinRTApi
 public inline fun tryBorrowWinRTManagedProjectionAbi(
     knownManagedValue: Any,
     managedState: WinRTManagedProjectionState?,
@@ -435,6 +448,7 @@ public inline fun tryBorrowWinRTManagedProjectionAbi(
  * retained by the common cache while the caller keeps [value] strongly reachable.  A null pointer
  * means that the caller must use its owned marshaler fallback.
  */
+@InternalWinRTApi
 public inline fun tryBorrowWinRTManagedInspectableAbi(value: Any?): RawAddress {
     if (value == null) {
         return PlatformAbi.nullPointer

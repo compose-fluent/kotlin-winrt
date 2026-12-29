@@ -713,6 +713,7 @@ internal object XamlSystemProjectionMappings {
 }
 
 internal object ICommandProjection
+@InternalWinRTApi
 object INotifyPropertyChangedProjection {
     fun fromAbi(reference: IUnknownReference): INotifyPropertyChanged =
         createPropertyChangedNotifierObject(reference.asInspectable())
@@ -728,6 +729,7 @@ object INotifyPropertyChangedProjection {
         }
 }
 internal object INotifyCollectionChangedProjection
+@InternalWinRTApi
 object INotifyDataErrorInfoProjection {
     fun fromAbi(reference: IUnknownReference): INotifyDataErrorInfo =
         createDataErrorInfoObject(reference.asInspectable())
@@ -1638,6 +1640,7 @@ private fun decodeXamlEventObject(pointer: RawAddress): Any? =
         else -> argument
     }
 
+@InternalWinRTApi
 fun PropertyChangedEventArgsFromAbi(argument: Any?): PropertyChangedEventArgs =
     decodePropertyChangedEventArgsArgument(argument)
         ?: error("PropertyChangedEventArgs ABI value is null")

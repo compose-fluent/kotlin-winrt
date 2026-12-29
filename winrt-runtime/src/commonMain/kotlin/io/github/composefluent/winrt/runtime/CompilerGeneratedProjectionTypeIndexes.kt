@@ -19,6 +19,7 @@ internal fun clearGeneratedProjectionTypeOwnersForTests() = GeneratedProjectionT
 }
 
 @Suppress("UNCHECKED_CAST")
+@InternalWinRTApi
 public fun registerGeneratedProjectionTypeIndex(
     kClass: KClass<*>,
     projectedTypeName: String,
@@ -29,6 +30,7 @@ public fun registerGeneratedProjectionTypeIndex(
 }
 
 @Suppress("UNCHECKED_CAST")
+@InternalWinRTApi
 public fun registerGeneratedProjectionTypeIndex(
     kClass: KClass<*>,
     projectedTypeName: String,

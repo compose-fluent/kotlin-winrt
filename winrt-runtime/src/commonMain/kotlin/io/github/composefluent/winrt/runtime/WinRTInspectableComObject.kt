@@ -4,6 +4,7 @@ import kotlin.concurrent.atomics.AtomicArray
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.atomicfu.atomic
 
+@InternalWinRTApi
 class WinRTInspectableMethodDefinition private constructor(
     val signature: ComMethodSignature,
     internal val handler: (Any?, List<Any?>) -> Int,
@@ -124,11 +125,13 @@ class WinRTInspectableMethodDefinition private constructor(
     }
 }
 
+@InternalWinRTApi
 enum class WinRTComInterfaceBaseKind {
     IUnknown,
     IInspectable,
 }
 
+@InternalWinRTApi
 data class WinRTInspectableInterfaceDefinition(
     val interfaceId: Guid,
     val methods: List<WinRTInspectableMethodDefinition>,

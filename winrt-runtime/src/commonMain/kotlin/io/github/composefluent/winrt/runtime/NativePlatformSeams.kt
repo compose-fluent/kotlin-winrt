@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
+@InternalWinRTApi
 expect class NativeScope : AutoCloseable {
     override fun close()
 }
@@ -194,6 +195,7 @@ internal inline fun winRTStringLength(value: String): Int = value.length
  * A native allocation whose backing memory is owned and can be freed by closing this handle.
  * This is used when transferring ownership of heap allocations (e.g. array marshalling).
  */
+@InternalWinRTApi
 expect class OwnedNativeAllocation : AutoCloseable {
     val pointer: RawAddress
 
@@ -234,6 +236,7 @@ internal expect fun rememberManagedComHostLayout(
 
 internal expect fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation)
 
+@InternalWinRTApi
 expect class NativeCallbackHandle : AutoCloseable {
     val pointer: RawAddress
 
@@ -287,6 +290,7 @@ internal expect fun copyPackedArrayToAbi(values: DoubleArray, destination: RawAd
 internal expect fun copyPackedArrayToAbi(values: CharArray, destination: RawAddress)
 internal expect fun copyPackedArrayToAbi(values: BooleanArray, destination: RawAddress)
 
+@InternalWinRTApi
 expect object PlatformAbi {
     val nullPointer: RawAddress
     val nullComPtr: RawComPtr
@@ -383,19 +387,24 @@ expect object PlatformAbi {
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline val PlatformAbi.hStringHeaderSizeBytes: Long
     get() = io.github.composefluent.winrt.runtime.hStringHeaderSizeBytes
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.samePointer(first: RawAddress, second: RawAddress): Boolean = first.value == second.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.samePointer(first: RawComPtr, second: RawComPtr): Boolean = first.value == second.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.pointerKey(pointer: RawAddress): Long = pointer.value
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun PlatformAbi.pointerKey(pointer: RawComPtr): Long = pointer.value
 
 internal expect fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int?
@@ -623,6 +632,7 @@ internal inline fun <T> withIidResultScratch(
     return consume(hResult, result)
 }
 
+@InternalWinRTApi
 expect object WinRTPlatformApi {
     fun roGetActivationFactoryRaw(runtimeClassId: RawAddress, interfaceId: Guid): NativePointerResult
 
@@ -718,6 +728,7 @@ expect object WinRTPlatformApi {
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 inline fun WinRTPlatformApi.checkSucceededRaw(result: Int) {
     HResult(result).requireSuccess()
 }

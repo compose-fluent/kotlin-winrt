@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 /** Opaque ownership token passed only between the RCW runtime and generated projection factories. */
+@InternalWinRTApi
 sealed interface WinRTObjectReferenceOwner
 
 // Acquire one owned count and determine its apartment policy before attaching it.
@@ -10,6 +11,7 @@ internal expect fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectRefer
  * A generated callback adapter retains the non-null delegate pointer supplied by the caller.
  * Its callable Kotlin object owns the reference, including any apartment-specific state.
  */
+@InternalWinRTApi
 abstract class WinRTBorrowedDelegateReference protected constructor(pointer: RawAddress, interfaceId: Guid) :
     // The callback itself is the reference. An agile handler needs only its
     // embedded count and finalizer, while apartment-bound handlers keep a ComPtr.
@@ -23,6 +25,7 @@ abstract class WinRTBorrowedDelegateReference protected constructor(pointer: Raw
  * A Kotlin fun-interface implementation can also be that reference, avoiding a separate wrapper.
  * A generated agile delegate can own its ABI address and call count directly on Native.
  */
+@InternalWinRTApi
 abstract class WinRTProjectedReference internal constructor(
     owner: ComPtr?,
 ) : IUnknownReference(owner), IWinRTObject {
@@ -35,12 +38,14 @@ abstract class WinRTProjectedReference internal constructor(
 }
 
 /** Projections whose closed type varies per instance keep its handle in the wrapper. */
+@InternalWinRTApi
 abstract class WinRTProjectedObjectReference(
     owner: WinRTObjectReferenceOwner,
     final override val primaryTypeHandle: WinRTTypeHandle,
 ) : WinRTProjectedReference(owner)
 
 /** A generated fixed-signature delegate adopts one ABI result after its constructor succeeds. */
+@InternalWinRTApi
 expect abstract class WinRTGeneratedDelegateReference(owner: WinRTObjectReferenceOwner?) : WinRTProjectedReference {
     @PublishedApi internal fun materializeOwner(): ComPtr
     internal fun existingBindingOwner(): ComPtr?

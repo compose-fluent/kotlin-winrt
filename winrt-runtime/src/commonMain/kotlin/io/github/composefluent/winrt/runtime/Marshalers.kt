@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
+@InternalWinRTApi
 enum class WinRTAbiCategory {
     BLITTABLE,
     VALUE,
@@ -11,6 +12,7 @@ enum class WinRTAbiCategory {
     DELEGATE,
 }
 
+@InternalWinRTApi
 class WinRTAbiArray internal constructor(
     val length: Int,
     val data: RawAddress,
@@ -100,6 +102,7 @@ internal abstract class MarshalerCodec<T> {
     abstract fun disposeAbiArray(length: Int, data: RawAddress)
 }
 
+@InternalWinRTApi
 class Marshaler<T> internal constructor(
     val abiCategory: WinRTAbiCategory,
     private val codec: MarshalerCodec<T>,
@@ -197,6 +200,7 @@ class Marshaler<T> internal constructor(
     }
 }
 
+@InternalWinRTApi
 object MarshalBlittable {
     private inline fun <reified T : Any> Any.requireAbiType(name: String): T =
         this as? T ?: error("Expected ABI $name, got '${abiTypeName(this)}'.")
@@ -440,6 +444,7 @@ object MarshalBlittable {
     })
 }
 
+@InternalWinRTApi
 object MarshalString {
     fun marshaler(): Marshaler<String> = descriptor
 
@@ -471,6 +476,7 @@ object MarshalString {
         )
 }
 
+@InternalWinRTApi
 object MarshalInterface {
     fun <T : Any> of(
         typeHandle: WinRTTypeHandle,
@@ -510,6 +516,7 @@ object MarshalInterface {
         )
 }
 
+@InternalWinRTApi
 object MarshalInspectable {
     fun <T : Any> of(
         expectedType: KClass<T>,
@@ -590,6 +597,7 @@ object MarshalInspectable {
         )
 }
 
+@InternalWinRTApi
 object MarshalGenericParameter {
     // The ABI operations project the runtime value. The descriptor itself stores no T.
     @Suppress("UNCHECKED_CAST")
@@ -615,6 +623,7 @@ object MarshalGenericParameter {
         )
 }
 
+@InternalWinRTApi
 object MarshalReferenceValueAdapter {
     fun <T> of(adapter: WinRTReferenceValueAdapter<T>): Marshaler<T> =
         if (adapter.valueAbi != null) valueElementMarshaler(adapter) else pointerMarshaler(
@@ -644,6 +653,7 @@ object MarshalReferenceValueAdapter {
         )
 }
 
+@InternalWinRTApi
 object MarshalDelegate {
     fun createMarshaler(value: WinRTDelegateReference?): WinRTDelegateReference? =
         value?.let { WinRTDelegateReference.fromAbi(it.acquireOwnedPointer().asRawAddress(), it.descriptor) }

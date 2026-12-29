@@ -91,13 +91,17 @@ internal inline fun winRTProjectionInboundNativeCapture(thisWord: Long): Long =
 internal expect fun platformReadNativeCapturePayload(thisWord: Long): Long
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeCaptureFloatBits(value: Float): Long = value.toRawBits().toLong()
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeCaptureDoubleBits(value: Double): Long = value.toRawBits()
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeCaptureBitsFloat(bits: Long): Float = Float.fromBits(bits.toInt())
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeCaptureBitsDouble(bits: Long): Double = Double.fromBits(bits)

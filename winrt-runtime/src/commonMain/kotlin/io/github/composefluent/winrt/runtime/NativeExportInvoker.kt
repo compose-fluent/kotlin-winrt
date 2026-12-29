@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 expect object WinRTNativeExportInvoker {
     fun invokeHResultAddressAddress(
         function: RawAddress,

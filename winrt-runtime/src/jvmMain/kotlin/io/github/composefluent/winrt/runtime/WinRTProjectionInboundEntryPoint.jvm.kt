@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  * explicit lifetime is necessary because an upcall target itself retains its declaring class loader.
  * Without a scope, generated inbound stubs retain the existing process lifetime.
  */
+@InternalWinRTApi
 class WinRTJvmProjectionInboundScope(classLoader: ClassLoader) : AutoCloseable {
     private var release: (() -> Unit)? = WinRTProjectionInboundJvmEntryPoints.open(classLoader)
 
@@ -133,6 +134,7 @@ private object WinRTProjectionInboundJvmEntryPoints {
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmProjectionInboundEntryPoint(
     ownerClassName: String,
     methodName: String,
@@ -145,6 +147,7 @@ internal fun winRTJvmProjectionInboundEntryPoint(
 
 /** Binary bridge for projections generated before the caller Lookup became explicit. */
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTJvmProjectionInboundEntryPoint(ownerClassName: String, methodName: String): RawAddress {
     val caller = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).callerClass
     // Old classpath projections remain valid. Closed JPMS modules must be recompiled to pass their

@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 object NativeStringMarshaller {
     fun createMarshaler(value: String?): ReferencedHString? =
         if (value.isNullOrEmpty()) {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+@InternalWinRTApi
 fun interface WinRTAsyncResultWriter<T> {
     fun writeResult(value: T, resultOut: RawAddress)
 }

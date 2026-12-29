@@ -222,6 +222,9 @@ kotlin {
     }
 
     sourceSets {
+        configureEach {
+            languageSettings.optIn("io.github.composefluent.winrt.runtime.InternalWinRTApi")
+        }
         if (buildBridge) jvmMain.get().resources.srcDir(buildJvmNativeBridgeWinX64)
         commonTest {
             kotlin.srcDir(callSiteIntegrationSources)
@@ -245,6 +248,7 @@ kotlin {
         }
 
         jvmTest {
+            kotlin.srcDir("src/jvmTestSupport/kotlin")
             dependencies {
                 implementation(kotlin("test-junit"))
                 implementation(libs.junit)
@@ -259,6 +263,9 @@ kotlin {
 tasks.named("cinteropWinrtComMingwX64") {
     inputs.files(
         "src/nativeInterop/cinterop/kotlin_winrt_com.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_debug.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_development.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_development_pipe.h",
         "src/nativeInterop/cinterop/type_name_match.h",
         "src/nativeInterop/cinterop/com_agility.h",
         "src/nativeInterop/cinterop/kotlin_winrt_async_handler.h",

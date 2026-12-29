@@ -215,7 +215,7 @@ internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = values.a
 internal actual inline fun scalarCallbackValues(count: Int, read: (Int) -> Any?): List<Any?> =
     when (count) {
         2 -> WinRTDelegateAbiMarshaller.ArgumentPair(read(0), read(1))
-        else -> Array(count, read).asList()
+        else -> Array(count) { read(it) }.asList()
     }
 
 // Kotlin/Native's listOf(element) builds two arrays and an iterator. A decoded
@@ -520,6 +520,7 @@ internal actual inline fun tryConsumeOwnedRuntimeClassRcw(
 internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? =
     ComWrappersSupport.findRcwCandidateForOwnedRuntimeClass(pointer)
 
+@InternalWinRTApi
 actual class NativeScope internal constructor(
     private val ownsAllocations: Boolean,
 ) : AutoCloseable {
@@ -560,6 +561,7 @@ actual class NativeScope internal constructor(
     }
 }
 
+@InternalWinRTApi
 actual open class OwnedNativeAllocation internal constructor(
     private val allocationPointer: COpaquePointer,
     private val basePointer: NativePtr,
@@ -1148,6 +1150,7 @@ private const val scopedNativeHStringResultOffsetBytes: Long = 8L
 private const val scopedNativeHStringHeaderOffsetBytes: Long = 16L
 
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@InternalWinRTApi
 actual class NativeCallbackHandle internal constructor(
     actual val pointer: RawAddress,
     private val onClose: () -> Unit,
@@ -1268,6 +1271,7 @@ internal actual fun copyPackedArrayToAbi(values: BooleanArray, destination: RawA
 }
 
 @Suppress("NOTHING_TO_INLINE")
+@InternalWinRTApi
 actual object PlatformAbi {
     actual val nullPointer: RawAddress get() = RawAddress.Null
     actual val nullComPtr: RawComPtr get() = RawComPtr.Null
@@ -1601,6 +1605,7 @@ internal inline fun <reified T : CPointed> RawAddress.asCPointer(): CPointer<T> 
 internal fun throwNullNativePointer(): Nothing =
     error("Cannot dereference a null native pointer.")
 
+@InternalWinRTApi
 actual object WinRTPlatformApi {
     init {
         if (kotlin.native.Platform.isDebugBinary) {

@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 object WinRTDelegateBridge {
     /**
      * Borrows a projected callback argument for immediate ABI decoding.
@@ -251,6 +252,7 @@ object WinRTDelegateBridge {
  * intentionally a tiny common helper: the compiler owns the IID and value-kind
  * composition, while the runtime owns descriptor validation and caching.
  */
+@InternalWinRTApi
 fun createWinRTDelegateDescriptor(
     interfaceId: Guid,
     returnKind: WinRTDelegateValueKind,
@@ -264,6 +266,7 @@ fun createWinRTDelegateDescriptor(
 
 /** Preserves CsWinRT's statically determined parameter types at the callback boundary. */
 @kotlin.jvm.JvmOverloads
+@InternalWinRTApi
 fun createWinRTTypedDelegateDescriptor(
     interfaceId: Guid,
     returnKind: WinRTDelegateValueKind,
@@ -280,6 +283,7 @@ fun createWinRTTypedDelegateDescriptor(
     returnStructAdapter = returnStructAdapter,
 )
 
+@InternalWinRTApi
 class WinRTDelegateArgumentMarshaler internal constructor(
     private val handle: WinRTDelegateHandle?,
     private val reference: ComObjectReference?,

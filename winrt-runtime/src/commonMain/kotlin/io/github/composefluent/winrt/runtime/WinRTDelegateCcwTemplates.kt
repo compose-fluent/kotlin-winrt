@@ -262,6 +262,7 @@ internal object WinRTDelegateInvocationSupport {
         }
 }
 
+@InternalWinRTApi
 class WinRTDelegateReference internal constructor(
     comPtr: ComPtr,
     val descriptor: WinRTDelegateDescriptor,

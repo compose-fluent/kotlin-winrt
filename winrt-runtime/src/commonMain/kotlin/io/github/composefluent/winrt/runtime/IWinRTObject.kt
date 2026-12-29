@@ -6,6 +6,7 @@ import kotlinx.atomicfu.atomic
  * Compiler hook for final generated RCWs whose projected interfaces always use their native
  * identity. Authored and composable objects can select a managed or outer identity at call time.
  */
+@InternalWinRTApi
 interface WinRTNativeProjectionInput : IWinRTObject
 
 interface IWinRTObject {

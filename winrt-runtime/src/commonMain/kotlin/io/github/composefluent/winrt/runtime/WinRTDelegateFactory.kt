@@ -8,6 +8,7 @@ package io.github.composefluent.winrt.runtime
  * code owns the augmented interface table and each instance's lifetime. Closed
  * generic adapters can instead implement the shared compatibility callback.
  */
+@InternalWinRTApi
 class WinRTDelegateFactory private constructor(
     private val descriptor: WinRTDelegateDescriptor,
     private val abiEntryPoint: RawAddress?,

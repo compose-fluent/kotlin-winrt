@@ -7,12 +7,6 @@ import kotlin.reflect.KClass
 annotation class WinRTProjectedInterface
 
 @Retention(AnnotationRetention.RUNTIME)
-@Target(AnnotationTarget.CLASS, AnnotationTarget.PROPERTY_GETTER)
-annotation class WinRTGuid(
-    val value: String,
-)
-
-@Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS)
 annotation class ProjectedRuntimeClass(
     val defaultInterfaceProperty: String = "",

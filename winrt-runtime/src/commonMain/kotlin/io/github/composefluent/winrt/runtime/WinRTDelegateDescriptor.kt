@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
+@InternalWinRTApi
 data class WinRTDelegateDescriptor(
     val interfaceId: Guid,
     val parameterKinds: List<WinRTDelegateValueKind>,
@@ -119,6 +120,7 @@ private fun WinRTDelegateValueKind.isSupportedDelegateReturnKind(): Boolean =
  * can acquire the same projected object while its Invoke is running. A reusable factory
  * and its generated invoke block must never retain their privately constructed wrapper.
  */
+@InternalWinRTApi
 abstract class WinRTTemporaryDelegateInvocation protected constructor(
     @PublishedApi internal val type: WinRTTypeHandle,
     internal val factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,

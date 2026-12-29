@@ -11,6 +11,7 @@ import kotlin.reflect.KClass
  * while the remaining value-classification and adapter tables stay behind target seams until the
  * broader `ValueBoxing` owner is fully migrated.
  */
+@InternalWinRTApi
 object WinRTReferenceProjection {
     /** BoxToUnmanaged<T> for a generated closed value (the CsWinRT struct constraint includes primitives). */
     @JvmInline
@@ -175,6 +176,7 @@ object WinRTReferenceProjection {
         }
 }
 
+@InternalWinRTApi
 object WinRTReferenceProjectionInterop {
     @Suppress("UNCHECKED_CAST")
     fun <T> getReferenceValue(
@@ -246,6 +248,7 @@ object WinRTReferenceProjectionInterop {
     }
 }
 
+@InternalWinRTApi
 object WinRTReferenceArrayProjection {
     fun createMarshaler(
         value: Any?,
@@ -282,6 +285,7 @@ object WinRTReferenceArrayProjection {
 }
 
 
+@InternalWinRTApi
 object WinRTPropertyValueProjection {
     fun createMarshaler(value: Any?): WinRTProjectionMarshaler? =
         createOwnedPropertyValueHost(value)?.let { host ->

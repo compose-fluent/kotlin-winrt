@@ -6,6 +6,7 @@ package io.github.composefluent.winrt.runtime
  * Segments fit one CONSTANT_Utf8 even if every code unit needs three modified UTF-8 bytes.
  * Equal hashes stay in producer order. Callers must compare full keys before dispatch.
  */
+@InternalWinRTApi
 class JvmProjectionIndex(val segments: Array<String>) {
     val size = if (segments.isEmpty()) 0 else segments.lastIndex * ROWS + segments.last().length / WIDTH
 

@@ -7,6 +7,7 @@ import kotlin.concurrent.atomics.AtomicReference
 /**
  * Lazily publishes a projected object reference using the same single-field fast path as CsWinRT.
  */
+@InternalWinRTApi
 class WinRTObjectReferenceCache<T : AutoCloseable>(
     private val createReference: () -> T,
 ) {
@@ -28,6 +29,7 @@ class WinRTObjectReferenceCache<T : AutoCloseable>(
  * compare/exchange body here makes that Make function shared across generated
  * projections while preserving exactly-once ownership transfer for losers.
  */
+@InternalWinRTApi
 public fun <T : AutoCloseable> publishWinRTObjectReference(
     cachedReference: AtomicReference<T?>,
     candidate: T,
@@ -52,6 +54,7 @@ internal val generatedObjectReferencePublicationLock = WinRTProjectionLock()
  * reentrant QI cannot deadlock. Release a distinct loser after leaving the lock:
  * closing an interface can run arbitrary COM callbacks.
  */
+@InternalWinRTApi
 public inline fun <T : AutoCloseable> publishGeneratedWinRTObjectReference(
     candidate: T,
     crossinline readCachedReference: () -> T?,
@@ -75,6 +78,7 @@ public inline fun <T : AutoCloseable> publishGeneratedWinRTObjectReference(
  * the generated object-reference cache: candidate construction stays outside the
  * lock and the field is written exactly once under the shared cold-path lock.
  */
+@InternalWinRTApi
 public inline fun <T : Any> publishGeneratedWinRTValue(
     candidate: T,
     crossinline readCachedValue: () -> T?,
@@ -95,6 +99,7 @@ public inline fun <T : Any> publishGeneratedWinRTValue(
  * Lazily creates and publishes one owned reference for the runtime cache
  * wrapper retained by non-generated callers.
  */
+@InternalWinRTApi
 public inline fun <T : AutoCloseable> getOrCreateWinRTObjectReference(
     cachedReference: AtomicReference<T?>,
     createReference: () -> T,

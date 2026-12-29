@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
+@InternalWinRTApi
 class WinRTDelegateHandle internal constructor(
     val descriptor: WinRTDelegateDescriptor,
     callback: ((List<Any?>) -> Any?)?,

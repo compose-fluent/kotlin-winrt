@@ -19,6 +19,12 @@ static inline void kotlin_winrt_co_task_mem_free(uint64_t address) {
     CoTaskMemFree((void *)(uintptr_t)address);
 }
 
+static inline uint64_t kotlin_winrt_module_handle_from_address(uint32_t flags, uint64_t address) {
+    HMODULE module = NULL;
+    if (!GetModuleHandleExW((DWORD)flags, (LPCWSTR)(uintptr_t)address, &module)) return 0;
+    return (uint64_t)(uintptr_t)module;
+}
+
 static inline int32_t kotlin_winrt_property_read(uint64_t receiver, int32_t slot, int32_t kind, uint64_t storage) {
     return kw_property_read(receiver, slot, kind, storage);
 }

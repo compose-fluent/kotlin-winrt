@@ -68,6 +68,7 @@ internal actual inline fun winRTConsumeOwnedHStringScalarResult(
     return consumeOwnedHString(handle)
 }
 
+@InternalWinRTApi
 actual class NativeScope internal constructor(
     internal val arena: Arena,
     private val onClose: () -> Unit,
@@ -77,6 +78,7 @@ actual class NativeScope internal constructor(
     }
 }
 
+@InternalWinRTApi
 actual class OwnedNativeAllocation internal constructor(
     internal val segment: MemorySegment,
     private val allocationAddress: Long,
@@ -482,6 +484,7 @@ private const val hStringInitialCharCapacity: Int = 16
 private const val maxScratchReadChars: Int = 256
 
 @OptIn(ExperimentalAtomicApi::class)
+@InternalWinRTApi
 actual class NativeCallbackHandle internal constructor(
     actual val pointer: RawAddress,
     private val onClose: () -> Unit,
@@ -619,6 +622,7 @@ internal actual fun copyPackedArrayToAbi(values: BooleanArray, destination: RawA
     for (index in values.indices) ALL_MEMORY.set(ValueLayout.JAVA_BYTE, base + index, if (values[index]) 1 else 0)
 }
 
+@InternalWinRTApi
 actual object PlatformAbi {
     private val char16Layout = ValueLayout.JAVA_CHAR_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
     private val guidWordLayout = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)

@@ -45,6 +45,7 @@ internal sealed class ManagedComMethodCallback : (List<Any?>) -> Int {
     }
 }
 
+@InternalWinRTApi
 expect object ComVtableInvoker {
     fun invokePointer(
         instance: RawComPtr,

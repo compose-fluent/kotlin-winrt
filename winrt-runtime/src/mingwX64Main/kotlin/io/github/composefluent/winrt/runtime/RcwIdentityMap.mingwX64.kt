@@ -41,7 +41,7 @@ private const val RESUME_SWEEP = 2
 // A dead COM owner is released after tracing. Its external weak node is freed
 // on the following collection. Allow room for both cohorts in the shard budget.
 // A retained population still has to double before it requests another GC.
-private const val INITIAL_OWNERS_PER_SHARD = 512
+internal const val INITIAL_OWNERS_PER_SHARD = 512
 private const val OWNED_COM_COLLECTION_BUDGET_PER_SHARD = INITIAL_OWNERS_PER_SHARD
 
 // Closed interfaces share one table. Give it the same initial population

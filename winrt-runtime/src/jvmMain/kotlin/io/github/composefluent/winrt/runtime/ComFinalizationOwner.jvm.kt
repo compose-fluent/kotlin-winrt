@@ -204,6 +204,7 @@ internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(remove
     }
 }
 
+@InternalWinRTApi
 actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: WinRTObjectReferenceOwner?) :
     WinRTProjectedReference(owner as ComPtr?) {
     private val leases = atomic(UNBOUND)

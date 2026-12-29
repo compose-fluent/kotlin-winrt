@@ -20,6 +20,7 @@ inline fun <reified T : Any> Any.asWinRT(): T {
 }
 
 @WinRTProjectionLookup
+@InternalWinRTApi
 fun requireRegisteredWinRTInterfaceTypeHandle(type: KClass<*>): WinRTTypeHandle {
     val typeId = WinRTTypeRegistry.findByClass(type)
     val iid = typeId?.iid

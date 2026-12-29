@@ -7,4 +7,5 @@ package io.github.composefluent.winrt.runtime
  */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
+@InternalWinRTApi
 annotation class WinRTProjectionLookup

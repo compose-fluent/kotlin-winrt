@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
+@InternalWinRTApi
 actual fun <T> winRTProjectionLazy(initializer: () -> T): Lazy<T> =
     WinRTProjectionPublicationLazy(initializer)
 

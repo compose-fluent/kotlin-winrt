@@ -18,6 +18,7 @@ import kotlinx.atomicfu.atomic
  * Reference elements use pointer marshalers; value elements reuse the registered typed ABI
  * descriptor used by value boxing. Collection behavior is shared by all generated projections.
  */
+@InternalWinRTApi
 open class WinRTReferenceValueAdapter<T>(
     val projectedTypeName: String,
     val typeSignature: WinRTTypeSignature,
@@ -162,6 +163,7 @@ open class WinRTReferenceValueAdapter<T>(
     }
 }
 
+@InternalWinRTApi
 object WinRTReferenceValueAdapters {
     private data class GeneratedRuntimeClassMapping(val projectedType: KClass<*>, val typeHandle: WinRTTypeHandle)
     private data class NullableMapping(val underlying: Any?)
@@ -648,6 +650,7 @@ object WinRTReferenceValueAdapters {
         )
 }
 
+@InternalWinRTApi
 object WinRTGenericParameterProjection {
     @Suppress("UNCHECKED_CAST")
     fun <T> fromAbi(pointer: RawAddress): T {
@@ -793,6 +796,7 @@ internal class CollectionLayouts<T>(private val element: WinRTReferenceValueAdap
         }
 }
 
+@InternalWinRTApi
 object WinRTIterableProjection {
     fun <T> referenceAdapter(name: String, element: WinRTReferenceValueAdapter<T>): WinRTReferenceValueAdapter<Iterable<T>> {
         val signature = WinRTCollectionInterfaceIds.iterableSignature(element.typeSignature)
@@ -878,6 +882,7 @@ object WinRTIterableProjection {
     }
 }
 
+@InternalWinRTApi
 object WinRTIteratorProjection {
     fun <T> referenceAdapter(
         name: String,
@@ -977,6 +982,7 @@ object WinRTIteratorProjection {
     }
 }
 
+@InternalWinRTApi
 object WinRTReadOnlyListProjection {
     fun <T> referenceAdapter(name: String, element: WinRTReferenceValueAdapter<T>): WinRTReferenceValueAdapter<List<T>> {
         val signature = WinRTCollectionInterfaceIds.vectorViewSignature(element.typeSignature)
@@ -1143,6 +1149,7 @@ object WinRTReadOnlyListProjection {
 private fun throwNegativeListIndex(): Nothing =
     throw IllegalArgumentException("index must be non-negative.")
 
+@InternalWinRTApi
 object WinRTListProjection {
     fun <T> referenceAdapter(name: String, element: WinRTReferenceValueAdapter<T>): WinRTReferenceValueAdapter<MutableList<T>> {
         val closed = descriptor(element)
@@ -1409,6 +1416,7 @@ object WinRTListProjection {
 }
 
 /** Reads one transferred ABI result using the metadata of a closed collection type. */
+@InternalWinRTApi
 fun interface WinRTClosedCollectionReader<out T> {
     fun fromAbi(pointer: RawAddress): T?
 }
@@ -1509,6 +1517,7 @@ private inline fun <K> WinRTCollectionReferenceBase.containsProjectedKey(
     else -> adapter.withInputAbi(key) { hasKey(it) }
 }
 
+@InternalWinRTApi
 object WinRTReadOnlyDictionaryProjection {
     fun <K, V> referenceAdapter(
         name: String,
@@ -1659,6 +1668,7 @@ private fun <K, V> wrapMap(
     keys, values, type, iteration,
 )
 
+@InternalWinRTApi
 object WinRTDictionaryProjection {
     fun <K, V> referenceAdapter(
         name: String,
@@ -1891,6 +1901,7 @@ private fun <K, V> readPair(
 
 private data class EntryProjectionMapping(val key: Any?, val value: Any?)
 
+@InternalWinRTApi
 fun <K, V> winRTKeyValuePairAdapter(
     keyAdapter: WinRTReferenceValueAdapter<K>,
     valueAdapter: WinRTReferenceValueAdapter<V>,

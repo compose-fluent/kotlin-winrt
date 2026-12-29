@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 /** The generated equivalent of cswinrt's GC.KeepAlive on the receiver after the ABI call. */
+@InternalWinRTApi
 inline fun <T> withWinRTAbiReference(reference: ComObjectReference, block: (RawComPtr) -> T): T =
     try {
         block(reference.pointer)
@@ -9,6 +10,7 @@ inline fun <T> withWinRTAbiReference(reference: ComObjectReference, block: (RawC
     }
 
 /** Pooled, cleared storage for one scalar out value; conversion remains in generated source. */
+@InternalWinRTApi
 inline fun <T> withWinRTScalarResult(block: (RawAddress) -> T): T {
     val frame = acquireNativeScalarScratchFrame()
     return try {
@@ -19,6 +21,7 @@ inline fun <T> withWinRTScalarResult(block: (RawAddress) -> T): T {
 }
 
 /** Storage/lifetime only; generated abi_marshaler code owns the layout and conversion. */
+@InternalWinRTApi
 inline fun <T> withWinRTStructStorage(sizeBytes: Long, alignmentBytes: Long, block: (RawAddress) -> T): T {
     val frame = acquireNativeStructScratchFrame(sizeBytes, alignmentBytes, clear = true)
     return try {
@@ -29,6 +32,7 @@ inline fun <T> withWinRTStructStorage(sizeBytes: Long, alignmentBytes: Long, blo
 }
 
 /** Borrowed HSTRING reference, matching cswinrt MarshalString.CreateMarshaler/DisposeMarshaler. */
+@InternalWinRTApi
 inline fun <T> withWinRTHStringReference(value: String?, block: (RawAddress) -> T): T {
     if (value.isNullOrEmpty()) return block(PlatformAbi.nullPointer)
     val frame = acquireInitializedNativeHStringReferenceFrame(value)
@@ -40,6 +44,7 @@ inline fun <T> withWinRTHStringReference(value: String?, block: (RawAddress) -> 
 }
 
 /** Owned HSTRING output lifetime; generated code performs HRESULT checking and conversion. */
+@InternalWinRTApi
 inline fun <T> withWinRTOwnedHStringResult(block: (RawAddress) -> T): T {
     val frame = acquireNativeScalarScratchFrame()
     return try {

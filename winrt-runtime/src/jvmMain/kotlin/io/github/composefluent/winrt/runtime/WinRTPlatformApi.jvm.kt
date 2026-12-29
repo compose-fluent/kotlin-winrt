@@ -18,6 +18,7 @@ import java.nio.file.Path
  * This owner keeps FFM carriers (`MemorySegment`, `Arena`, `SymbolLookup`, `MethodHandle`) on the hot path
  * instead of routing them through wrapper types.
  */
+@InternalWinRTApi
 actual object WinRTPlatformApi {
     private const val loadLibrarySearchSystem32 = 0x00000800
     private const val getModuleHandleExFlagFromAddress = 0x00000004

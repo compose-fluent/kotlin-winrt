@@ -21,6 +21,7 @@ internal fun borrowOtherInspectable(value: WinRTManagedProjectionLifetimeOwner, 
     }
 }
 
+@InternalWinRTApi
 interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
@@ -105,6 +106,7 @@ internal fun endInspectableInput(reference: Any?) {
 }
 
 /** The generated synchronous System.Object call owns this QI reference until its finally block. */
+@InternalWinRTApi
 fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
     if (value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
         value is WinRTComposableObject || value is WinRTProjectedDelegate || value is ComObjectReference ||
@@ -113,6 +115,7 @@ fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
     return value.nativeObject.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
 }
 
+@InternalWinRTApi
 fun releaseWinRTNativeInspectableInput(pointer: RawAddress, value: Any?) {
     try {
         disposeComAbi(pointer)
@@ -121,6 +124,7 @@ fun releaseWinRTNativeInspectableInput(pointer: RawAddress, value: Any?) {
     }
 }
 
+@InternalWinRTApi
 class WinRTObjectMarshaler internal constructor(
     val abi: RawAddress,
     private val owner: AutoCloseable?,
@@ -136,6 +140,7 @@ class WinRTObjectMarshaler internal constructor(
     }
 }
 
+@InternalWinRTApi
 object WinRTObjectMarshaller {
     fun createMarshaler(
         value: Any?,
@@ -529,5 +534,6 @@ internal object ProjectedDelegateCcwCache {
     }
 }
 
+@InternalWinRTApi
 fun winRTObjectMarshaler(value: Any?): WinRTObjectMarshaler =
     WinRTObjectMarshaller.createMarshaler(value)

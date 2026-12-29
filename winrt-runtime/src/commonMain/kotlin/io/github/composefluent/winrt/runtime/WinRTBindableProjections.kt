@@ -82,6 +82,7 @@ private fun retainBindableInput(pointer: RawAddress): RawAddress {
     return pointer
 }
 
+@InternalWinRTApi
 object WinRTBindableIterableProjection {
     class FromAbiHelper internal constructor(
         private val iterable: WinRTBindableIterableReference,
@@ -130,6 +131,7 @@ object WinRTBindableIterableProjection {
         checkNotNull(fromAbi(reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableIterable)))
 }
 
+@InternalWinRTApi
 object WinRTBindableIteratorProjection {
     class FromAbiHelper internal constructor(
         private val iterator: WinRTBindableIteratorReference,
@@ -195,6 +197,7 @@ object WinRTBindableIteratorProjection {
     }
 }
 
+@InternalWinRTApi
 object WinRTBindableVectorViewProjection {
     class FromAbiHelper internal constructor(
         private val vectorView: WinRTBindableVectorViewReference,
@@ -248,6 +251,7 @@ object WinRTBindableVectorViewProjection {
         checkNotNull(fromAbi(reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVectorView)))
 }
 
+@InternalWinRTApi
 object WinRTBindableVectorProjection {
     class FromAbiHelper internal constructor(
         private val vector: WinRTBindableVectorReference,

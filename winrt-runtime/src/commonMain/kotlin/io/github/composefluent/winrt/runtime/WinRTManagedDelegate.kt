@@ -10,6 +10,7 @@ import kotlinx.atomicfu.atomic
  * this storage instead of allocating a global weak-key entry. Native ownership
  * still lives in the CCW's inbound binding, independently of this cache.
  */
+@InternalWinRTApi
 abstract class WinRTManagedDelegateStorage protected constructor() {
     // Generated static adapters know their CCW definition before marshaling.
     // A getter keeps that type-level metadata out of each adapter's fields.
@@ -41,6 +42,7 @@ abstract class WinRTManagedDelegateStorage protected constructor() {
  * inherit [WinRTManagedDelegateStorage] directly and keep their captures in that
  * object; function-reference adapters retain the backend's callback equality.
  */
+@InternalWinRTApi
 abstract class WinRTManagedDelegate<T : Any> protected constructor(
     protected val managedDelegate: T,
 ) : WinRTManagedDelegateStorage() {

@@ -12,6 +12,7 @@ internal enum class ComReleaseOrigin {
 }
 
 /** Releases an owned ABI reference in the caller's COM context. A null pointer represents an empty field. */
+@InternalWinRTApi
 fun disposeComAbi(pointer: RawAddress) {
     if (!PlatformAbi.isNull(pointer)) {
         WinRTPlatformApi.releaseRaw(pointer)

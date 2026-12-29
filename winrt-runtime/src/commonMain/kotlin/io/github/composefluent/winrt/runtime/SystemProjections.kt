@@ -79,6 +79,7 @@ internal object ExceptionProjection {
  * Public generator-facing facade for the built-in custom ABI mappings mirrored from
  * `.cswinrt/src/WinRT.Runtime/Projections.cs`.
  */
+@InternalWinRTApi
 object WinRTSystemProjectionMarshalers {
     fun dateTimeFromAbi(source: RawAddress): Instant =
         DateTimeProjection.fromAbi(PlatformAbi.readInt64(source))

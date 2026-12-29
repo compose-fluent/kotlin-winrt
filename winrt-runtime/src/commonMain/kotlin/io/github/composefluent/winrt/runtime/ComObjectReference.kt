@@ -673,6 +673,7 @@ open class IUnknownReference : ComObjectReference {
 
 }
 
+@InternalWinRTApi
 fun acquireInterfaceReference(instance: ComObjectReference, iid: Guid): IUnknownReference =
     instance.ownInterfaceReference(checkNotNull(instance.querySecondary(iid, required = true)))
 
@@ -681,6 +682,7 @@ fun acquireInterfaceReference(instance: ComObjectReference, iid: Guid): IUnknown
  * CsWinRT code_writers.h write_class uses objRef.As(defaultInterface.IID)
  * before storing _inner; IInspectable identity need not have that interface's vtable.
  */
+@InternalWinRTApi
 fun castOwnedInspectableReference(instance: IInspectableReference, iid: Guid): IInspectableReference {
     if (instance.interfaceId == iid) return instance
     return try {

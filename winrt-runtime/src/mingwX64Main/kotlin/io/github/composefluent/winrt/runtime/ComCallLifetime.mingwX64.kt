@@ -42,6 +42,7 @@ internal actual inline fun endComCall(reference: ComObjectReference) =
     reference.endCallWithState(reference.callOwner?.eagerSupport)
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeHResultNoArgs(instance: RawComPtr, slot: Int): Int =
     kotlin_winrt_invoke_no_args(instance.value.toULong(), slot)
 
@@ -76,10 +77,12 @@ private inline fun <T> ComObjectReference.externalCall(call: (RawComPtr) -> T): 
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeHResultWord(instance: RawComPtr, slot: Int, arg: Long): Int =
     kotlin_winrt_invoke_ptr(instance.value.toULong(), slot, arg.toULong())
 
 @PublishedApi
+@InternalWinRTApi
 internal inline fun winRTNativeWideResultWord(instance: RawComPtr, slot: Int, arg: Long): Vector128 =
     kotlin_winrt_wide_result_word(instance.value.toULong(), slot, arg.toULong())
 
@@ -120,6 +123,7 @@ private fun readPacked32Fallback(target: WinRTObjectBase<*>, slot: Int) =
     target.nativeObject.withFallbackPointer { checkedPacked32(it, slot) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadPacked32(target: WinRTObjectBase<*>, slot: Int): Int {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return readPacked32Fallback(target, slot)
@@ -132,6 +136,7 @@ internal fun winRTNativeReadPacked32(target: WinRTObjectBase<*>, slot: Int): Int
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadPacked32(reference: ComObjectReference, slot: Int): Int {
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return readPacked32Slow(reference, slot)
@@ -152,6 +157,7 @@ private fun writeI32Fallback(target: WinRTObjectBase<*>, slot: Int, value: Int) 
     target.nativeObject.withFallbackPointer { checkedWriteI32(it, slot, value) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeWriteI32(target: WinRTObjectBase<*>, slot: Int, value: Int): Unit {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return writeI32Fallback(target, slot, value)
@@ -162,6 +168,7 @@ internal fun winRTNativeWriteI32(target: WinRTObjectBase<*>, slot: Int, value: I
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeWriteI32(reference: ComObjectReference, slot: Int, value: Int): Unit {
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return writeI32Slow(reference, slot, value)
@@ -180,6 +187,7 @@ private fun invokeNoArgsFallback(target: WinRTObjectBase<*>, slot: Int) =
     target.nativeObject.withFallbackPointer { checkedNoArgs(it, slot) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeInvokeNoArgs(target: WinRTObjectBase<*>, slot: Int): Unit {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return invokeNoArgsFallback(target, slot)
@@ -190,6 +198,7 @@ internal fun winRTNativeInvokeNoArgs(target: WinRTObjectBase<*>, slot: Int): Uni
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeInvokeNoArgs(reference: ComObjectReference, slot: Int): Unit {
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return invokeNoArgsSlow(reference, slot)
@@ -250,6 +259,7 @@ private inline fun readStringHandle(bits: Long, slot: Int): Long {
 }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadOwnedString(target: WinRTObjectBase<*>, slot: Int): String {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return readOwnedStringSlow(target, slot)
@@ -271,6 +281,7 @@ private fun readOwnedStringSlow(target: WinRTObjectBase<*>, slot: Int): String =
     winRTNativeReadOwnedString(target.nativeObject, slot)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadOwnedString(reference: ComObjectReference, slot: Int): String {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return readOwnedStringSlow(reference, slot)
@@ -292,6 +303,7 @@ private fun readOwnedStringSlow(reference: ComObjectReference, slot: Int): Strin
     reference.externalCall { consumeOwnedHString(RawAddress(readStringHandle(it.value, slot))) }
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadOwnedTypeName(target: WinRTObjectBase<*>, slot: Int): KClass<*>? {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return readOwnedTypeNameSlow(target, slot)
@@ -309,6 +321,7 @@ private fun readOwnedTypeNameSlow(target: WinRTObjectBase<*>, slot: Int): KClass
     winRTNativeReadOwnedTypeName(target.nativeObject, slot)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeReadOwnedTypeName(reference: ComObjectReference, slot: Int): KClass<*>? {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return readOwnedTypeNameSlow(reference, slot)
@@ -341,6 +354,7 @@ internal actual fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any? {
 // The receiver outlives argument preparation and cleanup. Resolve its current
 // apartment only after the argument is ready, as in the expanded recipe.
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot: Int, value: Any?, arg: Int) {
     val state = receiver.beginCallWithState()
     try {
@@ -372,6 +386,7 @@ internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot:
 private fun createInspectableInputSlow(value: Any) = WinRTObjectMarshaller.createInputMarshaler(value)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeInvokeInspectable(target: WinRTObjectBase<*>, slot: Int, value: Any?) {
     val bits = target.embeddedPointerBits
     if (bits == 0L) return invokeInspectableFallback(target, slot, value)
@@ -389,6 +404,7 @@ private fun invokeInspectableFallback(target: WinRTObjectBase<*>, slot: Int, val
     winRTNativeInvokeInspectable(target.nativeObject, slot, value)
 
 @PublishedApi
+@InternalWinRTApi
 internal fun winRTNativeInvokeInspectable(reference: ComObjectReference, slot: Int, value: Any?) {
     val bits = reference.embeddedCallPointer.value
     if (bits == 0L) return invokeInspectableExternal(reference, slot, value)

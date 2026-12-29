@@ -100,6 +100,7 @@ private object Win64ExecutableMemory {
         checkNotNull(GetProcAddress(appMemory, "VirtualProtectFromApp")).reinterpret()
 }
 
+@InternalWinRTApi
 actual object ComVtableInvoker {
     actual fun invokePointer(
         instance: RawComPtr,

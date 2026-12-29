@@ -4,6 +4,7 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 @OptIn(ExperimentalAtomicApi::class)
+@InternalWinRTApi
 class WinRTComposableObjectReference internal constructor(
     val instance: IInspectableReference,
     val inner: IInspectableReference?,

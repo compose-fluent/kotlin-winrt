@@ -8,6 +8,7 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.reflect.KClass
 
+@InternalWinRTApi
 data class WinRTCcwDefinition(
     val interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
     val defaultInterfaceId: Guid,
@@ -78,6 +79,7 @@ internal fun mergeCcwDefinitions(definitions: List<WinRTCcwDefinition>): WinRTCc
     )
 }
 
+@InternalWinRTApi
 class SingleInterfaceOptimizedObject(
     primaryTypeHandle: WinRTTypeHandle,
     nativeObject: ComObjectReference,
@@ -86,6 +88,7 @@ class SingleInterfaceOptimizedObject(
         get() = false
 }
 
+@InternalWinRTApi
 object ComWrappersSupport {
     @OptIn(ExperimentalAtomicApi::class)
     private val ccwHostCacheGeneration = AtomicInt(0)

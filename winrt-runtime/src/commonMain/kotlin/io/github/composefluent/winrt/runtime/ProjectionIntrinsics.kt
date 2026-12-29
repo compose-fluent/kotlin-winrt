@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 /** The fixed runtime-owned subset of the shared projection call-site contract. */
+@InternalWinRTApi
 object WinRTProjectionIntrinsic {
     @WinRTProjectionCallSite
     fun getString(reference: ComObjectReference, slot: Int): String = TODO("Lowered while building winrt-runtime")

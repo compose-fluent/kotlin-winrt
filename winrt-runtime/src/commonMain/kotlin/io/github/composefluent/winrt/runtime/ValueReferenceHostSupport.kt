@@ -32,6 +32,7 @@ internal class CachedReferenceHostDefinition(
  * C++/WinRT reference<T> knows its box layout statically. Retain Kotlin registry
  * replacement, but resolve its IID/type/descriptor maps only after a change.
  */
+@InternalWinRTApi
 class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
     private val interfaceId: Guid,
     private val declaredType: KClass<T>,

@@ -12,6 +12,7 @@ import java.lang.invoke.MethodType
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
+@InternalWinRTApi
 actual object ComVtableInvoker {
     private object PointerResult {
         val handle = Linker.nativeLinker().downcallHandle(FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS))

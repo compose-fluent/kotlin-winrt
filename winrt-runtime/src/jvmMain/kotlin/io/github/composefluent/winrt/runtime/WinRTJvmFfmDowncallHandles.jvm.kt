@@ -13,6 +13,7 @@ import java.lang.invoke.MethodHandle
  * Previously compiled projections link the public segment handles and the original factory.
  * New projections initialize only the raw-word factory and the signatures they actually call.
  */
+@InternalWinRTApi
 object WinRTJvmFfmDowncallHandles {
     @JvmField
     val ALL_MEMORY: MemorySegment = MemorySegment.NULL.reinterpret(Long.MAX_VALUE)

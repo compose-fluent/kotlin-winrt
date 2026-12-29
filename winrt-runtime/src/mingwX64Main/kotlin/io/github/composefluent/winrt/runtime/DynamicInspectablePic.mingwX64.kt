@@ -2,23 +2,26 @@
 
 package io.github.composefluent.winrt.runtime
 
-import kotlinx.cinterop.*
-import platform.windows.GetModuleHandleExW
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_module_handle_from_address
+import kotlinx.cinterop.staticCFunction
 import platform.windows.GetModuleHandleW
-import platform.windows.HMODULEVar
 
 private fun runtimeImageProbe() = Unit
 
-internal actual fun pinExternalInspectableTable(table: Long): Boolean = memScoped {
-    val module = alloc<HMODULEVar>()
+internal actual fun pinExternalInspectableTable(table: Long): Boolean {
     // FROM_ADDRESS | UNCHANGED_REFCOUNT for classification, then FROM_ADDRESS | PIN.
-    if (GetModuleHandleExW(6u, table.toCPointer(), module.ptr) == 0) return false
-    val owner = module.value ?: return false
-    if (owner == GetModuleHandleW(null)) return false
-    if (GetModuleHandleExW(6u, staticCFunction(::runtimeImageProbe).reinterpret(), module.ptr) == 0 ||
-        module.value == owner) return false
+    val owner = kotlin_winrt_module_handle_from_address(6u, table.toULong())
+    if (owner == 0UL) return false
+    if (owner == (GetModuleHandleW(null)?.rawValue?.toLong() ?: 0L).toULong()) return false
+    val self = kotlin_winrt_module_handle_from_address(
+        6u,
+        staticCFunction(::runtimeImageProbe).rawValue.toLong().toULong(),
+    )
+    if (self == 0UL || self == owner) return false
     for (name in excludedInspectableModules) {
-        if (GetModuleHandleW(name) == owner) return ExcludedInspectablePage.reject(table)
+        if ((GetModuleHandleW(name)?.rawValue?.toLong() ?: 0L).toULong() == owner) {
+            return ExcludedInspectablePage.reject(table)
+        }
     }
-    GetModuleHandleExW(5u, table.toCPointer(), module.ptr) != 0 && module.value == owner
+    return kotlin_winrt_module_handle_from_address(5u, table.toULong()) == owner
 }

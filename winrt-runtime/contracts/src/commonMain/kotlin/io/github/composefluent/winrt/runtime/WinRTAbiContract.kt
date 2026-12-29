@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 /** Versioned producer facts. Consumers must ignore unknown versions and capabilities. */
 @Retention(AnnotationRetention.BINARY)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.CONSTRUCTOR, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER, AnnotationTarget.FUNCTION)
+@InternalWinRTApi
 annotation class WinRTAbiContract(
     val kind: String,
     val slot: Int = -1,

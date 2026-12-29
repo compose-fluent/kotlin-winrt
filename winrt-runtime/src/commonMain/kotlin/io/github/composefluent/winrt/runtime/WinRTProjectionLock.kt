@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 /**
  * Public projection-support wrapper around the runtime platform lock.
  */
+@InternalWinRTApi
 class WinRTProjectionLock {
     private val lock = PlatformLock()
 

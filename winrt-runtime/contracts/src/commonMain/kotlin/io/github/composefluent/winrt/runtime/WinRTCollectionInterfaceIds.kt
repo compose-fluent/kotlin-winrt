@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 object WinRTCollectionInterfaceIds {
     @get:WinRTGuid("02B51929-C1C4-4A7E-8940-0312B5C18500")
     val iKeyValuePair: Guid = Guid("02B51929-C1C4-4A7E-8940-0312B5C18500")

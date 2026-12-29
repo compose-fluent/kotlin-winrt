@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@InternalWinRTApi
 sealed class ComAbiValueKind {
     data object Pointer : ComAbiValueKind()
     data object Int8 : ComAbiValueKind()
@@ -10,6 +11,7 @@ sealed class ComAbiValueKind {
     data object Double : ComAbiValueKind()
     data class Struct(val layout: NativeAbiLayout) : ComAbiValueKind()
 }
+@InternalWinRTApi
 data class ComMethodSignature(
     val explicitParameterKinds: List<ComAbiValueKind> = emptyList(),
     val resultKind: ComAbiValueKind = ComAbiValueKind.Int32,
