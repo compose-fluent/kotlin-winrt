@@ -14,6 +14,31 @@ class ProjectionContractJvmTest {
     }
 
     @Test
+    fun foldedFactoriesUseVolatileFieldsAndColdInitializers() {
+        val type = Class.forName("windows.foundation.Uri", false, javaClass.classLoader)
+        val metadata = type.declaredClasses.single { it.simpleName == "Metadata" }
+        assertFalse(type.declaredClasses.any { it.simpleName in setOf("ActivationFactory", "StaticInterfaces") })
+        val methods = listOf(type, metadata).flatMap { owner ->
+            val resource = owner.name.substringAfterLast('.') + ".class"
+            ClassFile.of().parse(checkNotNull(owner.getResourceAsStream(resource)).use { it.readBytes() }).methods()
+        }
+        for (property in listOf("_activationFactory", "_factoryInterface", "_iUriEscapeStatics")) {
+            val flags = type.getDeclaredField(property + "Cache").modifiers
+            assertTrue(java.lang.reflect.Modifier.isStatic(flags) && java.lang.reflect.Modifier.isVolatile(flags))
+            val getter = methods.single { it.methodName().stringValue().substringBefore('$') == "get$property" }
+            val instructions = getter.code().orElseThrow().elementStream().toList()
+            assertFalse(instructions.any { it is java.lang.classfile.instruction.InvokeDynamicInstruction ||
+                it is java.lang.classfile.instruction.NewObjectInstruction })
+            assertTrue(instructions.filterIsInstance<InvokeInstruction>().any { it.name().stringValue() == property + "Make" })
+        }
+        for (method in methods.filter { it.methodName().stringValue() == "<clinit>" }) {
+            val calls = method.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
+            assertFalse(calls.any { it.owner().asInternalName().endsWith("/ActivationFactory") ||
+                it.name().stringValue().endsWith("Make") })
+        }
+    }
+
+    @Test
     fun binary_contract_and_consumers_survive_separate_projection_compilation() {
         fun model(name: String) = ClassFile.of().parse(
             checkNotNull(javaClass.getResourceAsStream("$name.class")).use { it.readBytes() },
@@ -43,9 +68,9 @@ class ProjectionContractJvmTest {
         assertTrue("winRTCompareManagedBinding" in calls("ManagedEvents", "winRTCompareAndSetManagedProjectionBinding"))
         assertFalse(managed.fields().any { it.fieldType().stringValue().contains("WinRTManagedProjectionState") })
         assertTrue(calls("ManagedEvents", "<init>") == listOf("<init>"))
-        val activation = model("/benchmarkcomponent/EventOperations\$ActivationFactory").methods()
+        val activation = model("/benchmarkcomponent/EventOperations\$Metadata").methods()
             .single { it.methodName().stringValue().startsWith("__winrtActivateRaw_createInstance") }
-        val operations = calls("/benchmarkcomponent/EventOperations\$ActivationFactory", activation.methodName().stringValue())
+        val operations = calls("/benchmarkcomponent/EventOperations\$Metadata", activation.methodName().stringValue())
         assertTrue("winRTReadManagedProjectionBinding" in operations)
         assertFalse("winRTManagedProjectionState" in operations.takeWhile { it != "winRTReadManagedProjectionBinding" })
 
@@ -74,8 +99,8 @@ class ProjectionContractJvmTest {
 
         // Only delegating constructors can rely on immediate identity registration.
         fun checkPublication(owner: String, factoryMethod: String, helper: String) {
-            val factory = "$owner\$ActivationFactory"
-            val specialized = "__winrtPublish_$factoryMethod"
+            val factory = "$owner\$Metadata"
+            val specialized = "__winrtPublish___winrtFactory_$factoryMethod"
             assertTrue(model(owner).methods().filter { it.methodName().stringValue() == "<init>" }.any {
                 it.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
                     .any { call -> call.name().stringValue().contains(specialized) }

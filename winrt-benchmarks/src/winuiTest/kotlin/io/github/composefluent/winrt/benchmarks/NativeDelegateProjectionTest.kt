@@ -92,18 +92,18 @@ class NativeDelegateProjectionTest {
             WinRTProjectionSupportIntrinsic.ensureInitialized()
             val component = ClassWithMarshalingRoutines()
             try {
-                val throughInterface: benchmarkcomponent.IClassWithMarshalingRoutines = component
+                val unbound = ClassWithMarshalingRoutines::callForInt
                 val throughReference = component::callForInt
                 var calls = 0
                 val callback = ProvideInt { ++calls }
                 component.callForInt(callback)
                 assertEquals(1, component.intProperty)
-                throughInterface.callForInt(callback)
+                unbound(component, callback)
                 assertEquals(2, component.intProperty)
                 throughReference(callback)
                 assertEquals(3, component.intProperty)
                 component.callForInt(ProvideInt {
-                    throughInterface.callForInt(callback)
+                    unbound(component, callback)
                     component.intProperty + 10
                 })
                 assertEquals(14, component.intProperty)
