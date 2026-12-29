@@ -18,6 +18,19 @@ class GeneratedProjectionOwnershipTest {
     @AfterTest fun cleanup() = WinRTTypeRegistry.clearForTests()
 
     @OptIn(InternalWinRTApi::class)
+    @Test fun exclusive_default_uses_owner_identity_and_keeps_winmd_signature() {
+        val name = "Ownership.Widget"
+        val iid = Guid("11111111-2222-3333-4444-555555555555")
+        val handle = WinRTTypeHandle(name, iid)
+        registerGeneratedProjectionTypeIndex(First::class, name, "RuntimeClass", "")
+        Projections.registerGeneratedRuntimeClass(First::class, handle, "", First::class, "Ownership.IWidget", "{$iid}")
+        assertSame(WinRTTypeRegistry.findByClass(First::class), WinRTTypeRegistry.findByTypeHandle(handle))
+        assertEquals("Ownership.IWidget", Projections.tryGetDefaultInterfaceTypeNameForRuntimeClassName(name))
+        assertEquals(iid, GuidGenerator.getIID(First::class))
+        assertEquals("rc($name;{$iid})", GuidGenerator.getSignature(First::class))
+    }
+
+    @OptIn(InternalWinRTApi::class)
     @Test fun generated_class_enriches_sparse_indexes_once_and_keeps_dynamic_aliases() {
         val name = "Ownership.Typed"
         val handle = WinRTTypeHandle(name, Guid("00000000-0000-0000-c000-000000000046"))
