@@ -11,7 +11,20 @@ val defaultVersion = versions.getProperty("default")
 val supported = versions.getProperty("supported").split(',')
 require(defaultVersion in supported) { "Default Kotlin compiler $defaultVersion must be supported" }
 
-for (version in supported - defaultVersion) {
+val requestedTasks = gradle.startParameter.taskNames
+val publishes = requestedTasks.any { it.substringAfterLast(':').startsWith("publish") }
+val nativePublication = providers.gradleProperty("kotlinWinRT.nativePublication")
+    .map(String::toBooleanStrict).orElse(publishes)
+val matrixTasks = listOf(
+    "publish", "compilerCompatibility", "IdeToolchain", "validateProjectReviewRemediation",
+    "validateWinRTSplitProjectionPublication", "compiler-kotlin-", "lowering-kotlin-",
+)
+val enableMatrix = providers.gradleProperty("kotlinWinRT.enableCompilerMatrix").orNull.toBoolean() ||
+    providers.gradleProperty("kotlin.native.version").orElse(defaultVersion).get() != defaultVersion ||
+    nativePublication.get() ||
+    requestedTasks.any { task -> matrixTasks.any { task.contains(it, ignoreCase = true) } }
+
+for (version in if (enableMatrix) supported - defaultVersion else emptyList()) {
     val suffix = version.replace('.', '-')
     val compilerPath = "${compiler.path}:compiler-kotlin-$suffix"
     val loweringPath = "${lowering.path}:lowering-kotlin-$suffix"

@@ -50,11 +50,15 @@ allprojects {
     group = "io.github.compose-fluent"
     version = winrtVersion
 
+    val parallelTests = path in setOf(
+        ":winrt-metadata", ":winrt-generator", ":winrt-compiler-plugin",
+        ":winrt-compiler-plugin:callsite-contract", ":winrt-compiler-plugin:callsite-lowering",
+    )
     tasks.withType<Test>().configureEach {
-        maxParallelForks = 1
+        maxParallelForks = if (parallelTests) (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4) else 1
         minHeapSize = "64m"
-        maxHeapSize = "128m"
-        jvmArgs("-XX:+UseSerialGC")
+        maxHeapSize = if (parallelTests) "512m" else "128m"
+        jvmArgs(if (parallelTests) "-XX:+UseParallelGC" else "-XX:+UseSerialGC")
         systemProperty(
             "io.github.composefluent.winrt.enableProbe",
             providers.gradleProperty("io.github.composefluent.winrt.enableProbe").orNull ?: "false",
