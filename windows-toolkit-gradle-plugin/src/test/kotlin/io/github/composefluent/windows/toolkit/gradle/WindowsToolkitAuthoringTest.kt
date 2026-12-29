@@ -777,7 +777,7 @@ class WindowsToolkitAuthoringTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":consumer:generateWinRTIdentity")?.outcome)
 
         val producerRoot = projectDir.resolve("producer/build/generated/kotlin-winrt/reference/src")
-        val helperPath = producerRoot.resolve("windows/graphics/display/DisplayInformationInterop.kt")
+        val helperPath = producerRoot.resolve("kotlin-winrt-business-overlays/windows/graphics/display/DisplayInformationInterop.kt")
         assertTrue("Producer must generate the exact-type COM helper", Files.exists(helperPath))
         val producerManifest = producerRoot.resolve("kotlin-winrt-support/source-additions.tsv")
         val producerManifestNames = readGeneratedSourceAdditionTypeNames(listOf(producerManifest.toFile())).toSet()
@@ -1493,6 +1493,7 @@ class WindowsToolkitAuthoringTest {
         assertCompilerPluginRejectsGeneratedAuthoredSource(
             sourceFile = "src/commonMain/kotlin/sample/MalformedProjectionCallSite.kt",
             sourceText = """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 @WinRTProjectionCallSite
@@ -1508,6 +1509,7 @@ class WindowsToolkitAuthoringTest {
         assertCompilerPluginRejectsGeneratedAuthoredSource(
             sourceFile = "src/commonMain/kotlin/sample/MismatchedProjectionCallSite.kt",
             sourceText = """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 @WinRTProjectionCallSite
@@ -1523,6 +1525,7 @@ class WindowsToolkitAuthoringTest {
         assertCompilerPluginRejectsGeneratedAuthoredSource(
             sourceFile = "src/commonMain/kotlin/sample/MissingResultContractProjectionCallSite.kt",
             sourceText = """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 data class UndeclaredResult(val value: Int)
@@ -1539,6 +1542,7 @@ class WindowsToolkitAuthoringTest {
         assertCompilerPluginRejectsGeneratedAuthoredSource(
             sourceFile = "src/commonMain/kotlin/sample/MissingStructCodecProjectionCallSite.kt",
             sourceText = """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 @WinRTProjectionAbiType(name = "sample.SampleStruct", kind = WinRTProjectionAbiTypeKind.STRUCT, size = 16, alignment = 8)
@@ -1582,6 +1586,7 @@ class WindowsToolkitAuthoringTest {
                     def target = outputFile.get().asFile
                     target.parentFile.mkdirs()
                     target.text = ${"'''"}
+                    @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                     package sample
 
                     import io.github.composefluent.winrt.runtime.ComObjectReference
@@ -1678,10 +1683,10 @@ class WindowsToolkitAuthoringTest {
                     if (!allContents.contains("WinRTJvmFfmDowncallHandles")) {
                         throw new GradleException("KMP JVM class did not lower projection intrinsic to JVM FFM")
                     }
-                    if (!allContents.contains("kotlinWinRTExactHResultHandle_int32_address")) {
+                    if (!allContents.contains("kotlinWinRTExactHResultHandle_int32_int64")) {
                         throw new GradleException("KMP JVM UInt32,Object intrinsic did not use an exact shared FFM handle")
                     }
-                    if (!allContents.contains("kotlinWinRTExactHResultHandle_address_address")) {
+                    if (!allContents.contains("kotlinWinRTExactHResultHandle_int64_int64")) {
                         throw new GradleException("KMP JVM String,Object intrinsic did not use an exact shared FFM handle")
                     }
                     if (!contents.contains("acquireNativeScalarScratchFrame")) {
@@ -1690,8 +1695,8 @@ class WindowsToolkitAuthoringTest {
                     if (!contents.contains("getPointer")) {
                         throw new GradleException("KMP JVM scalar intrinsic did not pass the result frame's native carrier directly")
                     }
-                    if (!contents.contains("readInt16")) {
-                        throw new GradleException("KMP JVM scalar intrinsic did not read the result through the typed frame carrier")
+                    if (!contents.contains("winRTJvmReadPacked32")) {
+                        throw new GradleException("KMP JVM scalar intrinsic did not lower to the packed 32-bit JVM bridge")
                     }
                     if (!contents.contains("readPointer")) {
                         throw new GradleException("KMP JVM HSTRING intrinsic did not read the result through the reusable frame")
@@ -1712,8 +1717,7 @@ class WindowsToolkitAuthoringTest {
                     def runtimeOwnedContents = new String(runtimeOwnedClassFile.bytes, "ISO-8859-1")
                     // Runtime intrinsics publish their compiled inline ABI body. Kotlin's
                     // inliner must retain that implementation in a consuming compilation.
-                    if (!runtimeOwnedContents.contains("kotlinWinRTAbiInvoke_") ||
-                        !runtimeOwnedContents.contains("acquireNativeScalarScratchFrame")) {
+                    if (!runtimeOwnedContents.contains("winRTJvmReadPacked32")) {
                         throw new GradleException("KMP JVM runtime-owned call lost its compiled inline ABI body")
                     }
                     def hasSupportFallback = false
@@ -1868,6 +1872,7 @@ class WindowsToolkitAuthoringTest {
                     def target = outputFile.get().asFile
                     target.parentFile.mkdirs()
                     target.text = ${"'''"}
+                    @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                     package app
 
                     import io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic
@@ -1914,7 +1919,7 @@ class WindowsToolkitAuthoringTest {
                     ).get().asFile.text
                     [
                         "Windows.Foundation.IClosable",
-                        "Windows.Foundation.IUriRuntimeClass",
+                        "Windows.Foundation.Uri",
                         "Windows.Foundation.IAsyncAction",
                     ].each { typeName ->
                         if (!mergedProjectionRegistrar.contains(typeName)) {
@@ -1972,13 +1977,15 @@ class WindowsToolkitAuthoringTest {
                         throw new GradleException("Expected one compiler-generated projection support initializer method in the projection output")
                     }
                     def generatedInitializer = generatedInitializers[0]
+                    if (!generatedInitializer.contains("Windows.Foundation.IAsyncAction")) {
+                        throw new GradleException("Compiler-generated initializer did not include local Windows.Foundation.IAsyncAction")
+                    }
                     [
-                        "Windows.Foundation.IClosable",
-                        "Windows.Foundation.IUriRuntimeClass",
-                        "Windows.Foundation.IAsyncAction",
-                    ].each { typeName ->
-                        if (!generatedInitializer.contains(typeName)) {
-                            throw new GradleException("Compiler-generated initializer did not include " + typeName)
+                        "WinRTProjectionSupportAnchor_winrt_base_library_dll",
+                        "WinRTProjectionSupportAnchor_winrt_library_dll",
+                    ].each { dependencyAnchor ->
+                        if (!generatedInitializer.contains(dependencyAnchor)) {
+                            throw new GradleException("Compiler-generated initializer did not link dependency anchor " + dependencyAnchor)
                         }
                     }
 
