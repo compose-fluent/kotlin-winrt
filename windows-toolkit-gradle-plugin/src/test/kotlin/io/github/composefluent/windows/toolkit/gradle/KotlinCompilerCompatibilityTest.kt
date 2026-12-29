@@ -121,7 +121,8 @@ class KotlinCompilerCompatibilityTest {
                     include ':winrt-projections'
                 """.trimIndent(), java.nio.file.StandardOpenOption.APPEND)
                 val buildScript = Files.readString(directory.resolve("build.gradle"))
-                write(directory, "build.gradle", "")
+                // The module name includes the group, which otherwise defaults to the changing root name.
+                write(directory, "build.gradle", "subprojects { group = 'sample.projections' }")
                 write(directory, "winrt-projections/build.gradle", buildScript + "\n" + """
                     windows { packageReferences { winmd '${metadata.toString().replace('\\', '/')}' } }
                 """.trimIndent())
