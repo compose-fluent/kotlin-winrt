@@ -55,7 +55,12 @@ class ProjectionVisibilityTest {
 
     @Test
     fun identity_preserves_internal_ownership_and_records_visibility() {
-        // CsWinRT code_writers.h write_interface keeps exclusive interfaces internal.
+        // Dependency ownership still needs the ABI descriptor, even when
+        // the Kotlin declaration and compiler registration are absent.
+        val files = KotlinProjectionGenerator(emitSupportFiles = true).generate(projectionVisibilityModel())
+        assertFalse(files.any { it.relativePath.endsWith("IQueryOptionsAdditionalSearchSources.kt") })
+        assertFalse(files.single { it.relativePath.endsWith("projection-registrar.tsv") }
+            .contents.contains(HIDDEN_QUERY_INTERFACE))
         fun descriptors(renderer: KotlinProjectionSupportRenderer) =
             KotlinProjectionGenerator(emitSupportFiles = true, supportRenderer = renderer)
                 .generate(projectionVisibilityModel())

@@ -114,17 +114,30 @@ abstract class MergeWinRTCompilerSupportTask : DefaultTask() {
                 }
             }
         }
+        // Keep the conventional merged table for non-compiler consumers. Give
+        // the compiler distinct manifest inputs so ownership survives the merge.
+        val registrars = sourceRows.keys.filter { it.kind == "projection-registrar" }
+        val registrarFiles = mutableMapOf<CompilerSupportSourceKey, String>()
+        if (registrars.map { it.owner }.distinct().size > 1) {
+            registrars.sortedWith(compareBy({ it.owner }, { it.sourceFile }, { it.className }))
+                .forEachIndexed { index, key ->
+                    val file = "projection-registrar-$index.tsv"
+                    registrarFiles[key] = file
+                    sourceFileRows[file] = sourceRows.getValue(key)
+                }
+        }
         val sourceFileEntryCounts = sourceFileRows.mapValues { (_, lines) ->
             lines.drop(1).distinct().size
         }
         val manifestRows = mutableListOf(COMPILER_SUPPORT_MANIFEST_HEADER_WITH_OWNER)
         sourceRows.toSortedMap(compareBy<CompilerSupportSourceKey> { it.kind }.thenBy { it.className }.thenBy { it.sourceFile }.thenBy { it.owner })
             .forEach { (key, lines) ->
+                val source = registrarFiles[key] ?: key.sourceFile
                 manifestRows += listOf(
                     key.kind,
                     key.className,
-                    key.sourceFile,
-                    sourceFileEntryCounts.getValue(key.sourceFile).toString(),
+                    source,
+                    sourceFileEntryCounts.getValue(source).toString(),
                     key.owner,
                 ).joinToString("\t")
             }

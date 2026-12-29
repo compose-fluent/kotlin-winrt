@@ -4,11 +4,87 @@ import org.gradle.testfixtures.ProjectBuilder
 import org.junit.Assert.*
 import org.junit.Test
 import org.objectweb.asm.*
+import kotlin.reflect.full.functions
+import kotlin.reflect.full.memberProperties
+
+@Target(AnnotationTarget.PROPERTY)
+annotation class ReflectionMarker
+
+class ReflectionSample(@ReflectionMarker val label: String?) {
+    fun echo(input: String): String = input
+}
 
 class StripPrebuiltProjectionBytecodeTaskTest {
+    @Test fun preservesKotlinReflection() {
+        val original = ReflectionSample::class.java
+        val raw = original.getResourceAsStream("/" + original.name.replace('.', '/') + ".class")!!.use { it.readBytes() }
+        val bytes = stripProjectionClass(ClassReader(raw))
+        val stripped = object : ClassLoader(original.classLoader) {
+            fun load() = defineClass(original.name, bytes, 0, bytes.size)
+        }.load()
+        for (type in listOf(original.kotlin, stripped.kotlin)) {
+            val property = type.memberProperties.single { it.name == "label" }
+            assertTrue(property.returnType.isMarkedNullable)
+            assertEquals(ReflectionMarker::class, property.annotations.single().annotationClass)
+            val instance = type.constructors.single().call(null)
+            assertNull(property.call(instance))
+            val echo = type.functions.single { it.name == "echo" }
+            assertFalse(echo.returnType.isMarkedNullable)
+            assertEquals("ok", echo.call(instance, "ok"))
+        }
+    }
+
+    @Test fun stripsOnlyCompileTimeAnnotationsAndEmptySyntheticCarriers() {
+        val runtime = "Lio/github/composefluent/winrt/runtime/"
+        val writer = ClassWriter(0)
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "Example", null, "java/lang/Object", null)
+        writer.visitAnnotation("${runtime}WinRTProjectedInterface;", false).visitEnd()
+        writer.visitField(0, "label", "Ljava/lang/String;", null, null).apply {
+            visitAnnotation("Lorg/jetbrains/annotations/Nullable;", false).visitEnd()
+            visitEnd()
+        }
+        writer.visitMethod(Opcodes.ACC_ABSTRACT, "compute", "(I)V", null, null).apply {
+            visitAnnotation("${runtime}WinRTProjectionCallSite;", false).visitEnd()
+            visitParameterAnnotation(0, "${runtime}WinRTProjectionParameter;", false).visitEnd()
+            visitParameterAnnotation(0, "Lorg/jetbrains/annotations/NotNull;", false).visitEnd()
+            visitEnd()
+        }
+        fun carrier(name: String, annotation: String? = null, synthetic: Boolean = true, code: Boolean = false) {
+            val flags = Opcodes.ACC_STATIC or (if (synthetic) Opcodes.ACC_SYNTHETIC else 0)
+            writer.visitMethod(flags, "$name\$annotations", "()V", null, null).apply {
+                visitAnnotation("Lkotlin/PublishedApi;", false).visitEnd()
+                visitAnnotation("${runtime}InternalWinRTApi;", false).visitEnd()
+                if (annotation != null) visitAnnotation(annotation, true).visitEnd()
+                visitCode()
+                visitInsn(Opcodes.NOP)
+                if (code) {
+                    visitInsn(Opcodes.ICONST_0)
+                    visitInsn(Opcodes.POP)
+                }
+                visitInsn(Opcodes.RETURN)
+                visitMaxs(1, 0)
+                visitEnd()
+            }
+        }
+        carrier("getEmpty")
+        carrier("getVersion", "${runtime}WinRTContractVersion;")
+        carrier("getLegacy", "Lkotlin/Deprecated;")
+        carrier("real", synthetic = false)
+        carrier("body", code = true)
+        writer.visitEnd()
+        val text = stripProjectionClass(ClassReader(writer.toByteArray())).toString(Charsets.ISO_8859_1)
+        for (removed in listOf("Nullable;", "NotNull;", "WinRTProjectedInterface;", "WinRTProjectionCallSite;",
+            "WinRTProjectionParameter;", "InternalWinRTApi;", "PublishedApi;", "getEmpty\$annotations")) {
+            assertFalse(removed, removed in text)
+        }
+        for (kept in listOf("WinRTContractVersion;", "Deprecated;", "getVersion\$annotations",
+            "getLegacy\$annotations", "real\$annotations", "body\$annotations")) assertTrue(kept, kept in text)
+    }
+
     private fun fixture(name: String, access: Int = 0, published: Boolean = false): ByteArray {
         val writer = ClassWriter(0)
         writer.visit(Opcodes.V17, access, name, null, "java/lang/Object", null)
+        if (name.endsWith("\$1")) writer.visitInnerClass(name, null, null, access)
         writer.visitSource("Sample.kt", "SMAP\nSample.kt\nKotlin\n*E\n")
         writer.visitAnnotation("Lkotlin/Metadata;", true).visitEnd()
         if (published) writer.visitAnnotation("Lkotlin/PublishedApi;", false).visitEnd()
@@ -58,7 +134,7 @@ class StripPrebuiltProjectionBytecodeTaskTest {
         task.outputDirectory.set(output)
         val raw = fixture("Sample", Opcodes.ACC_PUBLIC)
         input.resolve("Sample.class").writeBytes(raw)
-        val module = input.resolve("META-INF/sample-winrt-projection.kotlin_module")
+        val module = input.resolve("META-INF/winrt_0123456789ab.kotlin_module")
         module.parentFile.mkdirs()
         module.writeBytes(byteArrayOf(0, -1, 42))
         output.resolve("stale.class").createNewFile()
@@ -94,6 +170,17 @@ class StripPrebuiltProjectionBytecodeTaskTest {
             val bytes = stripProjectionClass(ClassReader(fixture(name, access, published)))
             return "Lkotlin/Metadata;" in bytes.toString(Charsets.ISO_8859_1)
         }
+        val support = "io/github/composefluent/winrt/projections/support/"
+        for (helper in listOf("WinRTClosedProjection_X", "WinRTEventProjectionHelper_X",
+            "WinRTEventProjectionHelpers_X", "_EventSource_X", "CcwHolder_X",
+            "ProjectedInterfaceCcwDefinitionHolder_X", "WinRTProjectionIndex_X",
+            "WinRTModulePlatformAbiCall_X\$Metadata_0", "Sample\$NativeProjection", "Sample\$EntrySnapshot")) {
+            assertFalse(helper, retained(support + helper, Opcodes.ACC_PUBLIC))
+            assertTrue(helper, retained(support + helper + "\$Metadata", Opcodes.ACC_PUBLIC))
+        }
+        assertFalse(retained("Sample\$Metadata\$1", Opcodes.ACC_PUBLIC))
+        assertTrue(retained("Sample\$Metadata", Opcodes.ACC_PUBLIC))
+        assertTrue(retained("example/WinRTClosedProjection_X", Opcodes.ACC_PUBLIC))
         assertTrue(retained("Public", Opcodes.ACC_PUBLIC))
         assertTrue(retained("Public_EventSource_Foo", Opcodes.ACC_PUBLIC))
         assertTrue(retained("Sample\$Metadata"))

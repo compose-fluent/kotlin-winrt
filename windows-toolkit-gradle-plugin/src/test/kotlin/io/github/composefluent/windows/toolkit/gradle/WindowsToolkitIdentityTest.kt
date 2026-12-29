@@ -496,8 +496,8 @@ class WindowsToolkitIdentityTest {
         assertTrue(Files.readString(outputRoot.resolve("authored.tsv")).contains("sample.LocalTypeDetails"))
         assertContainsAll(manifest,
             "kind\tclassName\tsourceFile\tentries\towner",
-            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tlocal.jar",
-            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tdependency.jar",
+            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar-1.tsv\t1\tlocal.jar",
+            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar-0.tsv\t1\tdependency.jar",
             "future-support\tio.github.composefluent.winrt.projections.support.FutureSupport",
         )
         assertTrue(
@@ -515,6 +515,10 @@ class WindowsToolkitIdentityTest {
         )
         assertContainsNone(manifest, "WinRTGenericTypeInstantiationRegistry")
         assertContainsAll(projectionSupport, "Windows.Foundation.Uri", "Windows.System.Display.DisplayRequest")
+        assertEquals(Files.readAllLines(localRoot.resolve("projection-registrar.tsv")),
+            Files.readAllLines(outputRoot.resolve("projection-registrar-1.tsv")))
+        assertEquals(Files.readAllLines(dependencyRoot.resolve("projection-registrar.tsv")),
+            Files.readAllLines(outputRoot.resolve("projection-registrar-0.tsv")))
         assertContainsAll(genericSupport, "Windows.Foundation.IReference`1<Int>", "Windows.Foundation.IReference`1<String>")
         assertContainsAll(futureSupport, "alpha\tbeta")
         val xamlResources = Files.readString(outputRoot.resolve("xaml-component-resources.tsv"))

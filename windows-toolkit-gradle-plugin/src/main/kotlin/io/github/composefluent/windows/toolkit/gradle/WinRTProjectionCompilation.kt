@@ -28,11 +28,18 @@ import org.jetbrains.kotlin.gradle.tasks.CInteropProcess
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import java.io.File
 import java.nio.file.Path
+import java.security.MessageDigest
 import org.gradle.jvm.tasks.Jar
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JavaToolchainService
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 import kotlin.io.path.isDirectory
+
+internal fun projectionModuleName(group: String, artifactName: String): String {
+    val identity = "$group:$artifactName"
+    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+    return "winrt_" + digest.take(6).joinToString("") { "%02x".format(it) }
+}
 
 /** Shared KMP source roots need the final output locations without selecting a producer task.
  * Each compiler depends explicitly on its own generator and merger. */
@@ -94,6 +101,7 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
         val projectionOutput = project.layout.buildDirectory.dir(
             "classes/kotlin-winrt/projection/${businessTask.name}",
         )
+        val projectGroup = project.group.toString()
         fun registerProjectionCompilation(
             name: String,
             producer: ProjectionProducer,
@@ -124,7 +132,7 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
                     // The projection is owned by its published artifact, independently
                     // of the importing application's root name (KGP's default prefix).
                     projectionAuthoringTargetArtifactName.map { artifactName ->
-                        "${artifactName.removeSuffix(".jar")}-winrt-projection"
+                        projectionModuleName(projectGroup, artifactName)
                     },
                 )
             }
@@ -266,7 +274,7 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
                 // paths while preserving the static projection bytecode.
                 jar.from(projectionClasses) { spec ->
                     spec.include("**/*.class")
-                    spec.include("META-INF/*-winrt-projection.kotlin_module")
+                    spec.include("META-INF/winrt_*.kotlin_module")
                 }
                 jar.dependsOn(projectionTask)
             }
@@ -524,7 +532,10 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
             // A reference KLIB and its implementation must have the same unique module name.
             // Capture the compiler INPUT, not a task-backed output provider: reference production
             // must never acquire an implicit dependency on the implementation compiler.
-            val projectionModuleName = projection.compileTaskProvider.get().compilerOptions.moduleName.get()
+            val projectionModuleName = projectionModuleName(
+                project.group.toString(), kotlinWinRTAuthoringTargetArtifactName(project).get(),
+            )
+            projection.compileTaskProvider.configure { it.compilerOptions.moduleName.set(projectionModuleName) }
             projectionReference.compileTaskProvider.configure { it.compilerOptions.moduleName.set(projectionModuleName) }
             project.configurations.getByName(projectionReference.compileDependencyConfigurationName)
                 .extendsFrom(project.configurations.getByName(projection.compileDependencyConfigurationName))

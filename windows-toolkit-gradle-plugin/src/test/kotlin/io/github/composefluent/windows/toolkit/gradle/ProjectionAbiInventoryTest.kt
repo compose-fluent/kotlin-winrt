@@ -13,6 +13,15 @@ import kotlin.metadata.jvm.*
 import kotlinx.serialization.json.*
 
 class ProjectionAbiInventoryTest {
+    @Test fun projection_module_names_are_short_and_artifact_specific() {
+        val artifacts = listOf("windows-sdk", "windows-app-sdk", "windows-webview2")
+        val names = artifacts.map { projectionModuleName("sdk", "$it.jar") }
+        assertEquals(artifacts.size, names.toSet().size)
+        names.forEach { assertEquals(true, it.matches(Regex("winrt_[0-9a-f]{12}"))) }
+        assertEquals(names.first(), projectionModuleName("sdk", "windows-sdk.jar"))
+        assertNotEquals(names.first(), projectionModuleName("user", "windows-sdk.jar"))
+    }
+
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun binary_fingerprint_is_ordered_and_independent_from_producer_release_version() {
