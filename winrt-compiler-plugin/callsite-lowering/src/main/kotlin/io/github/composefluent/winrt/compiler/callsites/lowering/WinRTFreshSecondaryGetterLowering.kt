@@ -20,7 +20,6 @@ import org.jetbrains.kotlin.ir.builders.irTry
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrCall
@@ -32,7 +31,6 @@ import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isSubtypeOfClass
 import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.ir.util.getAnnotation
-import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -125,9 +123,9 @@ private fun IrCall.lowerActivatedGetter(
 }
 
 /** Like C++/WinRT's consume shim, borrow the secondary interface for this full expression. */
-internal fun lowerFreshSecondaryGetters(module: IrModuleFragment, plugin: IrPluginContext) {
+internal fun lowerFreshSecondaryGetters(files: Iterable<IrFile>, plugin: IrPluginContext) {
     val toInt = plugin.irBuiltIns.longClass.owner.functions.single { it.name.asString() == "toInt" }.symbol
-    module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
+    files.transformProjectionFiles(object : IrElementTransformerVoidWithContext() {
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
             val target = call.symbol.owner

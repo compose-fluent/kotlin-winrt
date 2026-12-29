@@ -22,6 +22,7 @@ import org.jetbrains.kotlin.ir.builders.irGetObject
 import org.jetbrains.kotlin.ir.builders.irInt
 import org.jetbrains.kotlin.ir.builders.irLong
 import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
@@ -70,7 +71,8 @@ private val readMutableSize = CallableId(runtimePackage, Name.identifier("readTe
 private val readViewSize = CallableId(runtimePackage, Name.identifier("readTemporaryVectorViewSize"))
 
 /** Only an immediately consumed result can use the owned interface within the calling apartment. */
-internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext, native: Boolean) {
+internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext, native: Boolean): Set<IrFile> {
+    val mapFiles = linkedSetOf<IrFile>()
     val consumption = ProjectionConsumptionPlanner(native = native, temporaryResults = true)
     val typeSystem by lazy { IrTypeSystemContextImpl(plugin.irBuiltIns) }
     val noInlineName = FqName("kotlin.native.NoInline")
@@ -378,6 +380,10 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
 
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
+            // Every retained lookup requires get, or add for a literal append.
+            when (call.symbol.owner.name.asString()) {
+                "get", "add" -> mapFiles += currentFile
+            }
             if (call.arguments.size == 2 && (call.arguments[1] as? IrConst)?.value is String &&
                 call.symbol.owner.correspondingPropertySymbol?.owner?.setter == call.symbol.owner &&
                 call.superQualifierSymbol == null) {
@@ -456,4 +462,5 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             return safeInvocation(block)?.takeIf { it.type == block.type } ?: block
         }
     })
+    return mapFiles
 }

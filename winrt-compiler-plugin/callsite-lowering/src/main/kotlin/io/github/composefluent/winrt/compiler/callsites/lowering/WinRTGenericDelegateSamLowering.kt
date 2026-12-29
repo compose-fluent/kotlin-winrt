@@ -29,7 +29,6 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
@@ -62,7 +61,6 @@ import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
-import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
@@ -74,7 +72,7 @@ import org.jetbrains.kotlin.name.Name
  * Generic declarations additionally need a descriptor composed from IR arguments.
  */
 internal fun lowerWinRTGenericDelegateSamReferences(
-    moduleFragment: IrModuleFragment,
+    files: Iterable<IrFile>,
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String>,
 ): Map<IrCall, FreshDelegateAdapter> {
@@ -82,7 +80,7 @@ internal fun lowerWinRTGenericDelegateSamReferences(
     val descriptorFields = mutableMapOf<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>()
     val closures = mutableMapOf<IrFile, ClosureAnnotator>()
     val singletonDelegates = mutableMapOf<IrFile, MutableList<IrProperty>>()
-    moduleFragment.transformChildrenVoid(
+    files.transformProjectionFiles(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 // The bootstrap and full plugins can run this lowering on the same
@@ -91,11 +89,10 @@ internal fun lowerWinRTGenericDelegateSamReferences(
                 val annotation = expression.type.classOrNull?.owner?.annotations?.singleOrNull {
                     it.type.classFqName?.asString() == WINRT_DELEGATE_TYPE_ANNOTATION_FQ_NAME
                 }
+                if (annotation == null) return super.visitCall(expression)
                 val calledName = expression.symbol.owner.fqNameWhenAvailable?.asString()
-                if (annotation != null && (
-                        annotation.stringArgument("adapterFunction") == calledName ||
-                            annotation.stringArgument("inlineAdapterFunction") == calledName
-                        )) return expression
+                if (annotation.stringArgument("adapterFunction") == calledName ||
+                    annotation.stringArgument("inlineAdapterFunction") == calledName) return expression
                 return super.visitCall(expression)
             }
 

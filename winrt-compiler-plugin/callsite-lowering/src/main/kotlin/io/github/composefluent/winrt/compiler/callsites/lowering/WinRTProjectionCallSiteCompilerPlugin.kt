@@ -63,6 +63,8 @@ import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrBlock
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
@@ -131,20 +133,33 @@ fun lowerWinRTProjectionCallSites(
 ) {
     lowerWinRTAuthoredEventInitialization(moduleFragment, pluginContext)
     lowerWinRTManagedProjectionStateOwners(moduleFragment, pluginContext)
-    lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    val freshAdapters = lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    lowerWinRTProjectionReads(moduleFragment, pluginContext)
+    val samFiles = lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
+    val freshAdapters = lowerWinRTGenericDelegateSamReferences(samFiles, pluginContext, guidSignaturesByKotlinClass)
+    val candidates = lowerWinRTProjectionReads(moduleFragment, pluginContext)
     val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
-    lowerFreshSecondaryGetters(moduleFragment, pluginContext)
-    lowerScopedActivationArguments(moduleFragment, pluginContext)
-    lowerTemporaryProjectionCalls(moduleFragment, pluginContext, pluginContext.platform?.isNative() == true)
-    lowerRetainedMapLookups(moduleFragment, pluginContext)
+    lowerFreshSecondaryGetters(candidates.fresh, pluginContext)
+    lowerScopedActivationArguments(candidates.scoped, pluginContext)
+    val mapFiles = lowerTemporaryProjectionCalls(moduleFragment, pluginContext, pluginContext.platform?.isNative() == true)
+    lowerRetainedMapLookups(mapFiles, pluginContext)
     val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
     val annotatedFunctions = mutableListOf<Pair<IrSimpleFunction, IrFunctionAccessExpression>>()
     val abiFunctions = mutableListOf<IrSimpleFunction>()
     val inlineCallSites = mutableListOf<InlineProjectionCallSite>()
+    val inbound = InboundCallSites()
     moduleFragment.acceptChildrenVoid(
         object : IrVisitorVoid() {
+            private lateinit var file: IrFile
+
+            override fun visitFile(declaration: IrFile) {
+                file = declaration
+                super.visitFile(declaration)
+            }
+
+            override fun visitCall(expression: IrCall) {
+                inbound.collect(expression, file)
+                super.visitCall(expression)
+            }
+
             private fun collectInlineCallSites(statements: List<IrStatement>) {
                 statements.forEachIndexed { index, statement ->
                     val result = statement as? IrVariable ?: return@forEachIndexed
@@ -175,6 +190,7 @@ fun lowerWinRTProjectionCallSites(
             }
 
             override fun visitSimpleFunction(declaration: IrSimpleFunction) {
+                inbound.collect(declaration)
                 if (declaration.annotations.any {
                     it.type.classFqName?.asString() == "io.github.composefluent.winrt.runtime.WinRTAbiCallSite"
                 }) abiFunctions += declaration
@@ -203,7 +219,7 @@ fun lowerWinRTProjectionCallSites(
         runCatching { lowerWinRTAbiCallSite(function, pluginContext, context.directBackend) }
             .onFailure { pluginContext.reportError(function, "cannot lower fixed ABI signature: ${it.message}") }
     }
-    lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
+    inbound.lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
 
     if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) {
         lowerPublishingConstructors(moduleFragment, pluginContext)
@@ -304,16 +320,34 @@ fun lowerWinRTProjectionCallSites(
     lowerPublishingConstructors(moduleFragment, pluginContext)
 }
 
-@OptIn(UnsafeDuringIrConstructionAPI::class)
+// Keep the file on the context stack even when only a subset needs a transformer.
+internal fun Iterable<IrFile>.transformProjectionFiles(transformer: IrElementTransformerVoidWithContext) {
+    for (file in this) file.transform(transformer, null)
+}
+
+private class ActivationCandidates {
+    val fresh = linkedSetOf<IrFile>()
+    val scoped = linkedSetOf<IrFile>()
+}
+
 private fun lowerWinRTProjectionReads(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
-) {
+): ActivationCandidates {
+    val candidates = ActivationCandidates()
     val consumption = if (pluginContext.platform?.isJvm() == true) ProjectionConsumptionPlanner(native = false) else null
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val call = super.visitCall(expression) as IrCall
+                // Post-order includes constructors produced by enum reads. A fresh
+                // getter replacement returns Int and cannot introduce a scoped setter.
+                if (call.arguments.size == 1 && call.type == pluginContext.irBuiltIns.intType &&
+                    call.arguments[0] is IrConstructorCall) candidates.fresh += currentFile
+                if (call.arguments.size == 2 && call.type == pluginContext.irBuiltIns.unitType) {
+                    val input = call.arguments[1]?.setterArgument()
+                    if (input is IrConstructorCall || input is IrClassReference) candidates.scoped += currentFile
+                }
                 if (consumption != null) {
                     (call.operandComparedToNull(pluginContext) as? IrCall)
                         ?.lowerDelegateNullTest(consumption, Use.CompareNull, pluginContext, currentFile, currentScope?.scope?.scopeOwnerSymbol)
@@ -362,6 +396,7 @@ private fun lowerWinRTProjectionReads(
             }
         },
     )
+    return candidates
 }
 
 private fun DeclarationIrBuilder.integralConstant(valueBits: Long, type: IrType): IrExpression? =

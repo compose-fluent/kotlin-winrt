@@ -192,6 +192,12 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             required = false,
         ),
         CliOption(
+            optionName = "isolatedProjection",
+            valueDescription = "<true|false>",
+            description = "Compile only generated projection declarations and their ABI support.",
+            required = false,
+        ),
+        CliOption(
             optionName = "projectionSupportMode",
             valueDescription = "<embedded|external>",
             description = "Whether imported projection support is emitted in this compilation or supplied by a cached projection artifact.",
@@ -236,6 +242,8 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             configuration.put(COMPILER_SUPPORT_MANIFEST_KEY, value)
         } else if (option.optionName == "compilerSupportClassOutputDirectory") {
             configuration.put(COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY, value)
+        } else if (option.optionName == "isolatedProjection") {
+            configuration.put(ISOLATED_PROJECTION_KEY, value.toBooleanStrict())
         } else if (option.optionName == "projectionSupportMode") {
             configuration.put(PROJECTION_SUPPORT_MODE_KEY, value)
         } else if (option.optionName == "compilerSupportReferenceOutputDirectory") {
@@ -268,6 +276,7 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             CompilerConfigurationKey("kotlin-winrt compiler support manifest")
         val COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt compiler support class output directory")
+        internal val ISOLATED_PROJECTION_KEY = CompilerConfigurationKey<Boolean>("kotlin-winrt isolated projection")
         val PROJECTION_SUPPORT_MODE_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt projection support mode")
         val COMPILER_SUPPORT_REFERENCE_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
@@ -317,7 +326,11 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
             IrGenerationExtension.registerExtension(XamlPageBodies(declarations, false, registrars, export?.incremental == true))
         }
         IrGenerationExtension.registerExtension(projection)
-        IrGenerationExtension.registerExtension(XamlConstruction())
+        // The isolated projection source roots exclude XAML pages and their callers.
+        // Preserve finalization whenever the compilation synthesizes XAML declarations.
+        if (declarations != null || configuration.get(KotlinWinRTCommandLineProcessor.ISOLATED_PROJECTION_KEY) != true) {
+            IrGenerationExtension.registerExtension(XamlConstruction())
+        }
     }
 }
 
@@ -363,9 +376,13 @@ class KotlinWinRTIrGenerationExtension(
         // before emitting support. Validate before rewriting constructors/intrinsics. Invalid
         // authored types have no generated registrar; lowering them first hides the
         // actionable authoring diagnostic behind a missing-support exception.
-        val winRTTypes = inputs.types.orEmpty()
-        val generatedSourceRoot = generatedSourceRootFromMetadataIndex(metadataIndexPath)
         val sourceState = inputs.sourceState
+        val projectionOnly = sourceState == null && moduleFragment.files.isNotEmpty() && moduleFragment.files.all {
+            it.isKotlinWinRTGeneratedFile() && !it.hasWinRTFileMarker("KOTLIN_WINRT_BUSINESS_OVERLAY")
+        }
+        // No authored declarations or cached source facts can request the authoring index.
+        val winRTTypes = if (projectionOnly) emptyMap() else inputs.types.orEmpty()
+        val generatedSourceRoot = generatedSourceRootFromMetadataIndex(metadataIndexPath)
         val localCandidates = mutableMapOf<IrClass, KotlinWinRTAuthoredTypeCandidate>()
         val current = moduleFragment.files.associate { file ->
             val name = file.fileEntry.name
@@ -421,7 +438,9 @@ class KotlinWinRTIrGenerationExtension(
             pluginContext = pluginContext,
             guidSignaturesByKotlinClass = guidSignaturesForLowering(projectionRegistrarEntries),
         )
-        if (nativeTarget) lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initialize = null)
+        // References retain inline bodies and ABI bridges. Observe authoring calls
+        // during the required projection traversal instead of assuming stubs lack them.
+        var hasAuthoringCalls = nativeTarget && lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initialize = null)
         // Record demand before emitting registration literals and initializer dispatch tables.
         val discoveries = if (usagePath != null || !nativeTarget) files.associateWith { file ->
             collector.discover(file, nameBasedTypes[file].orEmpty(), trackLookups = !nativeTarget)
@@ -533,7 +552,7 @@ class KotlinWinRTIrGenerationExtension(
                     ownerIdentity = projectionSupportOwnerIdentity,
                 )
             }
-            lowerProjectionSupportIntrinsicCalls(
+            hasAuthoringCalls = lowerProjectionSupportIntrinsicCalls(
                 moduleFragment = moduleFragment,
                 pluginContext = pluginContext,
                 initialize = projectionSupportInitialize,
@@ -542,6 +561,10 @@ class KotlinWinRTIrGenerationExtension(
                     Name.identifier("kotlinWinRTProjectionSupportInitialize_" +
                         projectionSupportInitializerHash(projectionRegistrarEntries, projectionSupportOwnerIdentity)),
             )
+        }
+        if (projectionOnly && !hasAuthoringCalls && authoringRegistrarEntries.isEmpty()) {
+            writeAuthoring()
+            return
         }
         lowerAuthoringSupportIntrinsicCalls(
             moduleFragment = moduleFragment,
@@ -1412,7 +1435,8 @@ class KotlinWinRTIrGenerationExtension(
         initialize: IrSimpleFunctionSymbol?,
         lookups: Set<IrExpression> = emptySet(),
         externalWrapperName: Name? = null,
-    ) {
+    ): Boolean {
+        var hasAuthoringCalls = false
         // Business IR is incremental. A helper attached to the first dirty file leaves other
         // files calling a stale facade when that file is compiled on its own or removed.
         val wrappers = mutableMapOf<IrFile, IrSimpleFunction>()
@@ -1451,7 +1475,10 @@ class KotlinWinRTIrGenerationExtension(
 
                 override fun visitCall(expression: IrCall): IrExpression {
                     val call = super.visitCall(expression) as IrCall
-                    if (!call.isProjectionSupportEnsureInitializedCall()) return installForLookup(call)
+                    if (!call.isProjectionSupportEnsureInitializedCall()) {
+                        if (call.isAuthoringSupportEnsureInitializedCall()) hasAuthoringCalls = true
+                        return installForLookup(call)
+                    }
                     val builderScope = currentScope?.scope?.scopeOwnerSymbol
                         ?: return call.also {
                             pluginContext.reportUnloweredCompilerPluginIntrinsic(
@@ -1464,6 +1491,7 @@ class KotlinWinRTIrGenerationExtension(
             },
         )
         wrappers.forEach { (file, function) -> file.declarations += function }
+        return hasAuthoringCalls
     }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)

@@ -15,7 +15,7 @@ import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFunction
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -68,9 +68,9 @@ private val runtimeClassAnnotation = witnessRuntime.child(Name.identifier("Windo
 private val repeatId = CallableId(FqName("kotlin"), Name.identifier("repeat"))
 
 /** Borrow the caller's existing strong local across a lookup that must return before it can be compared. */
-internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginContext) {
+internal fun lowerRetainedMapLookups(files: Iterable<IrFile>, plugin: IrPluginContext) {
     val builtins = plugin.irBuiltIns
-    for (file in module.files) {
+    for (file in files) {
         val finder = plugin.finderForSource(file)
         fun helper(name: String) = finder.findFunctions(CallableId(witnessRuntime, Name.identifier(name)))
             .singleOrNull()?.owner?.takeUnless { it.isSuspend }

@@ -8,11 +8,13 @@ import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.jvm.lower.getFileClassInfo
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -20,6 +22,8 @@ import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.starProjectedType
 import org.jetbrains.kotlin.ir.util.classId
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
+import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.name.*
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
@@ -146,11 +150,16 @@ internal class JvmProjectionRegistration private constructor(
         val tables = JvmProjectionIndex.encode(records)
         val constants = listOf(records, tables.names.segments.asList(),
             tables.classes.segments.asList(), tables.interfaces.segments.asList())
+        // Imported registrations can dwarf the local projection. Bound the constant
+        // pool independently of the number of source anchors (which is local only).
+        val split = constants.sumOf { values -> values.sumOf { it.length.toLong() } } > 200_000
         create.body = DeclarationIrBuilder(context, create.symbol).irBlockBody {
+            val arrays = constants.mapIndexed { i, values ->
+                if (!split) irVararg(context.irBuiltIns.stringType, values.map { irString(it) })
+                else indexArray(context, file, hash, i, values)
+            }
             +irReturn(irCall(moduleFactory).apply {
-                constants.forEachIndexed { i, values ->
-                    arguments[i] = irVararg(context.irBuiltIns.stringType, values.map { irString(it) })
-                }
+                arrays.forEachIndexed { i, array -> arguments[i] = array }
                 arguments[4] = IrFunctionExpressionImpl(create.startOffset, create.endOffset,
                     moduleFactory.owner.parameters[4].type, dispatch, IrStatementOrigin.LAMBDA)
             })
@@ -180,6 +189,65 @@ internal class JvmProjectionRegistration private constructor(
         }
         file.declarations += function
         return function.symbol
+    }
+
+    // Fill each final array once, directly from constant strings. No concatenation,
+    // decoding, extra arrays or change to the block/slot dispatch at lookup time.
+    private fun IrBlockBodyBuilder.indexArray(
+        context: IrPluginContext,
+        file: IrFile,
+        hash: String,
+        table: Int,
+        values: List<String>,
+    ): IrExpression {
+        val builtIns = context.irBuiltIns
+        val type = moduleFactory.owner.parameters[table].type
+        val result = irTemporary(irCall(builtIns.arrayOfNulls, type).apply {
+            typeArguments[0] = builtIns.stringType
+            arguments[0] = irInt(values.size)
+        }, "index$table")
+        val set = builtIns.arrayClass.owner.functions.single { it.name.asString() == "set" }
+        var start = 0
+        while (start < values.size) {
+            // Modified UTF-8 takes at most three bytes per UTF-16 code unit.
+            var end = start
+            var units = 0
+            while (end < values.size && units + values[end].length <= 240_000 && end - start < 1024) {
+                units += values[end++].length
+            }
+            check(end > start) { "Oversized WinRT registration string" }
+            val holder = context.irFactory.buildClass {
+                kind = ClassKind.CLASS
+                name = Name.identifier("WinRTProjectionIndex_${hash}_${table}_$start")
+                visibility = DescriptorVisibilities.PRIVATE
+                modality = Modality.FINAL
+            }.apply {
+                parent = file
+                superTypes = listOf(builtIns.anyType)
+                createThisReceiverParameter()
+            }
+            val fill = context.irFactory.buildFun {
+                name = Name.identifier("fill")
+                returnType = builtIns.unitType
+                visibility = DescriptorVisibilities.INTERNAL
+                modality = Modality.FINAL
+            }.apply { parent = holder }
+            val array = fill.addValueParameter("array", type)
+            fill.body = DeclarationIrBuilder(context, fill.symbol).irBlockBody {
+                for (index in start until end) {
+                    +irCall(set.symbol).apply {
+                        arguments[0] = irGet(array)
+                        arguments[1] = irInt(index)
+                        arguments[2] = irString(values[index])
+                    }
+                }
+            }
+            holder.declarations += fill
+            file.declarations += holder
+            +irCall(fill.symbol).apply { arguments[0] = irGet(result) }
+            start = end
+        }
+        return irGet(result)
     }
 
     private fun resolver(context: IrPluginContext, owner: IrSimpleFunction, block: JvmProjectionBlock): IrFunctionExpressionImpl {

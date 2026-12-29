@@ -70,35 +70,32 @@ import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
-internal fun lowerWinRTProjectionInboundCallSites(
+private val inboundEntryPointName = Name.identifier(WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME.substringAfterLast('.'))
+
+internal class InboundCallSites {
+    val semanticFunctions = mutableListOf<IrSimpleFunction>()
+    val markers = mutableListOf<IrCall>()
+    val markerFiles = mutableSetOf<IrFile>()
+
+    fun collect(function: IrSimpleFunction) {
+        if (function.annotations.any(::isInboundCallSiteAnnotation)) semanticFunctions += function
+    }
+
+    fun collect(call: IrCall, file: IrFile) {
+        if (call.symbol.owner.name == inboundEntryPointName &&
+            call.symbol.owner.fqNameWhenAvailable?.asString() == WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME) {
+            markers += call
+            markerFiles += file
+        }
+    }
+}
+
+internal fun InboundCallSites.lowerWinRTProjectionInboundCallSites(
     moduleFragment: IrModuleFragment,
     pluginContext: org.jetbrains.kotlin.backend.common.extensions.IrPluginContext,
     context: WinRTCallSiteLoweringContext,
-    nativeCaptureFunctions: Set<IrSimpleFunction> = emptySet(),
+    nativeCaptureFunctions: Set<IrSimpleFunction>,
 ) {
-    val semanticFunctions = mutableListOf<IrSimpleFunction>()
-    val markers = mutableListOf<IrCall>()
-    moduleFragment.acceptChildrenVoid(
-        object : IrVisitorVoid() {
-            override fun visitElement(element: IrElement) {
-                element.acceptChildrenVoid(this)
-            }
-
-            override fun visitCall(expression: IrCall) {
-                if (expression.symbol.owner.fqNameWhenAvailable?.asString() == WINRT_PROJECTION_INBOUND_ENTRY_POINT_FQ_NAME) {
-                    markers += expression
-                }
-                super.visitCall(expression)
-            }
-
-            override fun visitSimpleFunction(declaration: IrSimpleFunction) {
-                if (declaration.annotations.any(::isInboundCallSiteAnnotation)) {
-                    semanticFunctions += declaration
-                }
-                super.visitSimpleFunction(declaration)
-            }
-        },
-    )
     if (semanticFunctions.isEmpty()) {
         if (markers.isNotEmpty()) pluginContext.reportInboundMarkerError(
             "requires a reference to a local @WinRTProjectionInboundCallSite function",
@@ -165,7 +162,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
     }
 
     val consumedAliases = mutableSetOf<IrVariable>()
-    moduleFragment.transformChildrenVoid(
+    markerFiles.transformProjectionFiles(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val transformed = super.visitCall(expression) as IrCall

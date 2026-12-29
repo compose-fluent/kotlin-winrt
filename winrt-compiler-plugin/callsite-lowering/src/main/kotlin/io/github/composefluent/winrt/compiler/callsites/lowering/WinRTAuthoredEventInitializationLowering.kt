@@ -8,7 +8,6 @@ import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
@@ -29,13 +28,13 @@ import org.jetbrains.kotlin.name.Name
 /** C++/WinRT's empty event has no allocated handler graph. Prove that same empty state here. */
 internal fun lowerWinRTAuthoredEventInitialization(module: IrModuleFragment, context: IrPluginContext) {
     val candidates = mutableListOf<Pair<IrClass, List<IrProperty>>>()
-    module.acceptChildrenVoid(object : IrVisitorVoid() {
-        override fun visitElement(element: IrElement) = element.acceptChildrenVoid(this)
-        override fun visitClass(declaration: IrClass) {
-            deferredEventFields(declaration)?.let { candidates += declaration to it }
-            super.visitClass(declaration)
+    // deferredEventFields requires an IrFile parent, so local and nested classes
+    // cannot match. Keep the full read rewrite below when a candidate exists.
+    for (file in module.files) {
+        for (owner in file.declarations.filterIsInstance<IrClass>()) {
+            deferredEventFields(owner)?.let { candidates += owner to it }
         }
-    })
+    }
     if (candidates.isEmpty()) return
     // Older runtimes without the initialization helper keep eager fields.
     val lock = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),

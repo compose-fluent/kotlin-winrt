@@ -261,6 +261,29 @@ class CallSiteCompilationBoundaryTest {
     }
 
     @Test
+    fun overlay_resolves_async_metadata_only_from_friend_projection_support() = inDirectory { root ->
+        val library = compile(root, "projection", """
+            package io.github.composefluent.winrt.projections.support
+            import io.github.composefluent.winrt.runtime.*
+            internal object WinRTModulePlatformAbiCall_windows_sdk_dll_Abi_14 {
+                @WinRTProjectionAbiType(name="Windows.Foundation.IAsyncAction",
+                    kind=WinRTProjectionAbiTypeKind.COM_REFERENCE, reference=WinRTProjectionAbiReferenceKind.UNKNOWN)
+                @WinRTProjectionAbiCodec(role=WinRTProjectionAbiCodecRole.FROM_ABI,
+                    type="Windows.Foundation.IAsyncAction", consumesOwnedAbi=true)
+                internal fun decode(pointer: RawAddress): WinRTAsyncActionReference? = null
+            }
+        """.trimIndent())
+        for (friend in listOf(false, true)) {
+            compile(root, "overlay-$friend", """
+                package windows.graphics.printing
+                import io.github.composefluent.winrt.runtime.*
+                @WinRTProjectionCallSite(returnAbiType="Windows.Foundation.IAsyncAction")
+                fun read(receiver: ComObjectReference, slot: Int): WinRTAsyncActionReference? = TODO()
+            """.trimIndent(), library, friend, expected = if (friend) ExitCode.OK else ExitCode.COMPILATION_ERROR)
+        }
+    }
+
+    @Test
     fun top_level_dependency_codec_keeps_friend_visibility() = inDirectory { root ->
         val library = compile(root, "top-library", """
             package boundary.library

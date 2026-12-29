@@ -20,7 +20,6 @@ import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.util.isSubtypeOfClass
 import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.ir.util.getAnnotation
-import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -33,15 +32,15 @@ private fun IrClass.isFinalProjection() =
     kind == ClassKind.CLASS && modality == Modality.FINAL && typeParameters.isEmpty() &&
         (getAnnotation(metadataType)?.arguments?.getOrNull(1) as? IrGetEnumValue)?.symbol?.owner?.name?.asString() == "RuntimeClass"
 
-private tailrec fun IrExpression.setterArgument(): IrExpression = when {
+internal tailrec fun IrExpression.setterArgument(): IrExpression = when {
     this is IrTypeOperatorCall && operator == IrTypeOperator.IMPLICIT_CAST -> argument.setterArgument()
     else -> this
 }
 
 /** Only consume a class literal or the constructor expression itself. A local, even one used just
  * once, may have exposed its wrapper before the call. */
-internal fun lowerScopedActivationArguments(module: IrModuleFragment, plugin: IrPluginContext) {
-    module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
+internal fun lowerScopedActivationArguments(files: Iterable<IrFile>, plugin: IrPluginContext) {
+    files.transformProjectionFiles(object : IrElementTransformerVoidWithContext() {
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
             if (call.arguments.size != 2 || call.type != plugin.irBuiltIns.unitType || call.superQualifierSymbol != null) return call

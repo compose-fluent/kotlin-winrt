@@ -1202,6 +1202,13 @@ internal class WinRTProjectionCallSitePlanner(
         }
     }
 
+    // Overlay sources have no declarations in the generated support package. Resolve
+    // through each source finder so incremental lookups still belong to the caller.
+    private fun IrModuleFragment.abiLookupPackages(): Map<FqName, List<IrFile>> =
+        files.groupBy { it.packageFqName }.toMutableMap().apply {
+            if (files.isNotEmpty()) putIfAbsent(FqName("io.github.composefluent.winrt.projections.support"), files)
+        }
+
     private fun indexFirPackageSiblings(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
@@ -1212,8 +1219,7 @@ internal class WinRTProjectionCallSitePlanner(
         val moduleData = module.moduleData
         val symbolProvider = module.session.symbolProvider
         val symbolNames = symbolProvider.symbolNamesProvider
-        moduleFragment.files
-            .groupBy { file -> file.packageFqName }
+        moduleFragment.abiLookupPackages()
             .forEach { (packageName, lookupFiles) ->
                 symbolNames.getTopLevelClassifierNamesInPackage(packageName)
                     .orEmpty()
@@ -1261,8 +1267,7 @@ internal class WinRTProjectionCallSitePlanner(
                 dependency === module || module.shouldSeeInternalsOf(dependency)
             }
         }
-        moduleFragment.files
-            .groupBy { file -> file.packageFqName }
+        moduleFragment.abiLookupPackages()
             .forEach { (packageName, lookupFiles) ->
                 module.getPackage(packageName)
                     .memberScope
