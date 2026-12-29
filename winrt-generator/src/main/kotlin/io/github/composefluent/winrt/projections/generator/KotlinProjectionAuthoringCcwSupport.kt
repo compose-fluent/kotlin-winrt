@@ -38,20 +38,6 @@ private fun authoredCcwAbiBindingUnsupportedReason(
 ): String? =
     when (binding.kind) {
         KotlinProjectionAbiValueKind.Unit,
-        KotlinProjectionAbiValueKind.String,
-        KotlinProjectionAbiValueKind.Boolean,
-        KotlinProjectionAbiValueKind.Int8,
-        KotlinProjectionAbiValueKind.UInt8,
-        KotlinProjectionAbiValueKind.Int16,
-        KotlinProjectionAbiValueKind.UInt16,
-        KotlinProjectionAbiValueKind.Int32,
-        KotlinProjectionAbiValueKind.UInt32,
-        KotlinProjectionAbiValueKind.Int64,
-        KotlinProjectionAbiValueKind.UInt64,
-        KotlinProjectionAbiValueKind.Float,
-        KotlinProjectionAbiValueKind.Double,
-        KotlinProjectionAbiValueKind.Char16,
-        KotlinProjectionAbiValueKind.GuidValue,
         KotlinProjectionAbiValueKind.Enum,
         KotlinProjectionAbiValueKind.Object,
         KotlinProjectionAbiValueKind.PropertyValue,
@@ -114,7 +100,7 @@ private fun authoredCcwAbiBindingUnsupportedReason(
             } else {
                 "${binding.describeAbiKind()} uses unsupported authored ABI shape"
             }
-        else -> "${binding.describeAbiKind()} uses unsupported authored ABI shape"
+        else -> if (binding.kind.isScalarOrString()) null else "${binding.describeAbiKind()} uses unsupported authored ABI shape"
     }
 
 private fun authoredCcwArrayElementBindingIsSupported(

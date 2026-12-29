@@ -196,9 +196,6 @@ fun redirectedWinUIXamlProjectionSurfaceTypeReferences(type: WinRTTypeRef): List
 internal fun KotlinProjectionRenderer.redirectedAbiTypeName(typeName: String): String =
     redirectedWinUIXamlAbiTypeName(typeName, useWinUIXamlTypeRedirects)
 
-internal fun KotlinProjectionRenderer.redirectedAbiTypeExpression(typeName: String): String =
-    redirectedWinUIXamlAbiTypeExpression(typeName, useWinUIXamlTypeRedirects)
-
 internal fun KotlinProjectionRenderer.resolveStructFieldTypeName(
     plan: KotlinTypeProjectionPlan,
     typeName: String,

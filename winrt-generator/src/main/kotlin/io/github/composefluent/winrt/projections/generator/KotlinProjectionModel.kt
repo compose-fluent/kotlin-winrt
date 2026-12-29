@@ -229,7 +229,6 @@ internal val WINRT_DELEGATE_VALUE_KIND_CLASS_NAME = ClassName("io.github.compose
 internal val WINRT_EVENT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTEvent")
 internal val WINRT_OBJECT_MARSHALLER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaller")
 internal val WINRT_PROJECTED_DELEGATE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectedDelegate")
-internal val WINRT_EVENT_SOURCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "EventSource")
 internal val WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.projections.support", "WinRTEventProjectionHelpers")
 internal val WINRT_CLOSABLE_OBJECT_CLASS_NAME = ClassName("windows.foundation", "WinRTClosableObject")

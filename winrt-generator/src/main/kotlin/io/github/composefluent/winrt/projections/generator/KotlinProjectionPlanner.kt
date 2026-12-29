@@ -460,7 +460,7 @@ internal fun KotlinProjectionMappedType.requireCollectionArguments(
 internal fun WinRTIntegralType.isSupportedProjectedEnumAbi(): Boolean =
     true
 
-internal fun KotlinProjectionAbiTypeBinding.isSupportedReadOnlyCollectionElementBinding(): Boolean = when (kind) {
+internal fun KotlinProjectionAbiValueKind.isScalarOrString(): Boolean = when (this) {
     KotlinProjectionAbiValueKind.String,
     KotlinProjectionAbiValueKind.Boolean,
     KotlinProjectionAbiValueKind.Int8,
@@ -474,7 +474,11 @@ internal fun KotlinProjectionAbiTypeBinding.isSupportedReadOnlyCollectionElement
     KotlinProjectionAbiValueKind.Float,
     KotlinProjectionAbiValueKind.Double,
     KotlinProjectionAbiValueKind.Char16,
-    KotlinProjectionAbiValueKind.GuidValue,
+    KotlinProjectionAbiValueKind.GuidValue -> true
+    else -> false
+}
+
+internal fun KotlinProjectionAbiTypeBinding.isSupportedReadOnlyCollectionElementBinding(): Boolean = when (kind) {
     KotlinProjectionAbiValueKind.ProjectedInterface,
     KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
     KotlinProjectionAbiValueKind.Object,
@@ -491,7 +495,7 @@ internal fun KotlinProjectionAbiTypeBinding.isSupportedReadOnlyCollectionElement
     KotlinProjectionAbiValueKind.GenericParameter -> true
     KotlinProjectionAbiValueKind.MappedKeyValuePair -> typeArguments.size == 2
     KotlinProjectionAbiValueKind.Enum -> enumUnderlyingType?.isSupportedProjectedEnumAbi() == true
-    else -> false
+    else -> kind.isScalarOrString()
 }
 
 internal fun KotlinProjectionAbiTypeBinding.isSupportedReadOnlyCollectionKeyBinding(): Boolean =

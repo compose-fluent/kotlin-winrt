@@ -922,7 +922,10 @@ class KotlinProjectionGenerator(
             require(binding != null) {
                 "Generator requires ${plan.projectionContractSubject()} event ${event.name} add binding $bindingName to be present before projection rendering."
             }
-            validateEventAddAccessorBindingContract(plan, event, bindingName, binding)
+            validateEventAccessorBindingContract(
+                plan, event, bindingName, binding.returnBinding, binding.parameterBindings,
+                binding.marshalerPlanDescriptor, binding.suppressHResultCheck, add = true,
+            )
         }
         if (event.hasNativeProjectionRemoveAccessor()) {
             val bindingName = "${event.name.uppercase()}_REMOVE_SLOT"
@@ -930,7 +933,10 @@ class KotlinProjectionGenerator(
             require(binding != null) {
                 "Generator requires ${plan.projectionContractSubject()} event ${event.name} remove binding $bindingName to be present before projection rendering."
             }
-            validateEventRemoveAccessorBindingContract(plan, event, bindingName, binding)
+            validateEventAccessorBindingContract(
+                plan, event, bindingName, binding.returnBinding, binding.parameterBindings,
+                binding.marshalerPlanDescriptor, binding.suppressHResultCheck, add = false,
+            )
         }
     }
 
@@ -945,7 +951,10 @@ class KotlinProjectionGenerator(
             require(binding != null) {
                 "Generator requires runtime class ${plan.type.qualifiedName} static event ${event.name} add binding $bindingName to be present before projection rendering."
             }
-            validateEventAddAccessorBindingContract(plan, event, bindingName, binding)
+            validateEventAccessorBindingContract(
+                plan, event, bindingName, binding.returnBinding, binding.parameterBindings,
+                binding.marshalerPlanDescriptor, binding.suppressHResultCheck, add = true,
+            )
         }
         if (event.hasNativeProjectionRemoveAccessor()) {
             val bindingName = "STATIC_${event.name.uppercase()}_REMOVE_SLOT"
@@ -953,7 +962,10 @@ class KotlinProjectionGenerator(
             require(binding != null) {
                 "Generator requires runtime class ${plan.type.qualifiedName} static event ${event.name} remove binding $bindingName to be present before projection rendering."
             }
-            validateEventRemoveAccessorBindingContract(plan, event, bindingName, binding)
+            validateEventAccessorBindingContract(
+                plan, event, bindingName, binding.returnBinding, binding.parameterBindings,
+                binding.marshalerPlanDescriptor, binding.suppressHResultCheck, add = false,
+            )
         }
     }
 
@@ -968,41 +980,7 @@ class KotlinProjectionGenerator(
         }
     }
 
-    private fun validateEventAddAccessorBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        bindingName: String,
-        binding: KotlinProjectionInstanceMemberBinding,
-    ) {
-        validateEventAddAccessorBindingContract(
-            plan,
-            event,
-            bindingName,
-            binding.returnBinding,
-            binding.parameterBindings,
-            binding.marshalerPlanDescriptor,
-            binding.suppressHResultCheck,
-        )
-    }
-
-    private fun validateEventAddAccessorBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        bindingName: String,
-        binding: KotlinProjectionStaticMemberBinding,
-    ) {
-        validateEventAddAccessorBindingContract(
-            plan,
-            event,
-            bindingName,
-            binding.returnBinding,
-            binding.parameterBindings,
-            binding.marshalerPlanDescriptor,
-            binding.suppressHResultCheck,
-        )
-    }
-
-    private fun validateEventAddAccessorBindingContract(
+    private fun validateEventAccessorBindingContract(
         plan: KotlinTypeProjectionPlan,
         event: WinRTEventDefinition,
         bindingName: String,
@@ -1010,88 +988,28 @@ class KotlinProjectionGenerator(
         parameterBindings: List<KotlinProjectionAbiParameterBinding>,
         marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor?,
         suppressHResultCheck: Boolean,
-        validateAbiCallPlan: Boolean = true,
+        add: Boolean,
     ) {
-        require(returnBinding.isEventRegistrationTokenBinding()) {
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} add binding $bindingName to return Windows.Foundation.EventRegistrationToken before projection rendering; found ${returnBinding.describeAbiKind()}."
+        if (add) {
+            require(returnBinding.isEventRegistrationTokenBinding()) {
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} add binding $bindingName to return Windows.Foundation.EventRegistrationToken before projection rendering; found ${returnBinding.describeAbiKind()}."
+            }
+            require(parameterBindings.size == 1 && parameterBindings.single().typeBinding.kind == KotlinProjectionAbiValueKind.Delegate) {
+                val found = parameterBindings.singleOrNull()?.typeBinding?.describeAbiKind() ?: "${parameterBindings.size} parameter(s)"
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} add binding $bindingName to take exactly one delegate handler parameter before projection rendering; found $found."
+            }
+        } else {
+            require(returnBinding.kind == KotlinProjectionAbiValueKind.Unit) {
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} remove binding $bindingName to return Unit before projection rendering; found ${returnBinding.describeAbiKind()}."
+            }
+            require(parameterBindings.size == 1 && parameterBindings.single().typeBinding.isEventRegistrationTokenBinding()) {
+                val found = parameterBindings.singleOrNull()?.typeBinding?.describeAbiKind() ?: "${parameterBindings.size} parameter(s)"
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} remove binding $bindingName to take exactly one Windows.Foundation.EventRegistrationToken parameter before projection rendering; found $found."
+            }
         }
-        require(parameterBindings.size == 1 && parameterBindings.single().typeBinding.kind == KotlinProjectionAbiValueKind.Delegate) {
-            val found = parameterBindings.singleOrNull()?.typeBinding?.describeAbiKind() ?: "${parameterBindings.size} parameter(s)"
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} add binding $bindingName to take exactly one delegate handler parameter before projection rendering; found $found."
-        }
-        if (validateAbiCallPlan) {
-            validateProjectedAbiBindingContract(
-                plan,
-                bindingName,
-                returnBinding,
-                parameterBindings,
-                marshalerPlanDescriptor,
-                suppressHResultCheck,
-            )
-        }
-    }
-
-    private fun validateEventRemoveAccessorBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        bindingName: String,
-        binding: KotlinProjectionInstanceMemberBinding,
-    ) {
-        validateEventRemoveAccessorBindingContract(
-            plan,
-            event,
-            bindingName,
-            binding.returnBinding,
-            binding.parameterBindings,
-            binding.marshalerPlanDescriptor,
-            binding.suppressHResultCheck,
+        validateProjectedAbiBindingContract(
+            plan, bindingName, returnBinding, parameterBindings, marshalerPlanDescriptor, suppressHResultCheck,
         )
-    }
-
-    private fun validateEventRemoveAccessorBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        bindingName: String,
-        binding: KotlinProjectionStaticMemberBinding,
-    ) {
-        validateEventRemoveAccessorBindingContract(
-            plan,
-            event,
-            bindingName,
-            binding.returnBinding,
-            binding.parameterBindings,
-            binding.marshalerPlanDescriptor,
-            binding.suppressHResultCheck,
-        )
-    }
-
-    private fun validateEventRemoveAccessorBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        bindingName: String,
-        returnBinding: KotlinProjectionAbiTypeBinding,
-        parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-        marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor?,
-        suppressHResultCheck: Boolean,
-        validateAbiCallPlan: Boolean = true,
-    ) {
-        require(returnBinding.kind == KotlinProjectionAbiValueKind.Unit) {
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} remove binding $bindingName to return Unit before projection rendering; found ${returnBinding.describeAbiKind()}."
-        }
-        require(parameterBindings.size == 1 && parameterBindings.single().typeBinding.isEventRegistrationTokenBinding()) {
-            val found = parameterBindings.singleOrNull()?.typeBinding?.describeAbiKind() ?: "${parameterBindings.size} parameter(s)"
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} remove binding $bindingName to take exactly one Windows.Foundation.EventRegistrationToken parameter before projection rendering; found $found."
-        }
-        if (validateAbiCallPlan) {
-            validateProjectedAbiBindingContract(
-                plan,
-                bindingName,
-                returnBinding,
-                parameterBindings,
-                marshalerPlanDescriptor,
-                suppressHResultCheck,
-            )
-        }
     }
 
     private fun KotlinProjectionAbiTypeBinding.isEventRegistrationTokenBinding(): Boolean =

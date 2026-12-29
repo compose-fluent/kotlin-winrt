@@ -24,40 +24,17 @@ internal class KotlinExpectActualProjectionRenderer(
     override fun collectCallSites(plan: KotlinTypeProjectionPlan) {
         baseRenderer.projectionTypesByQualifiedName = plan.typesByQualifiedName
         when {
-            canRenderExpectActualInterfaceSlice(plan) -> collectJvmInterfaceNativeProjectionCallSites(plan)
-            canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmActualRuntimeClassCallSites(plan)
+            canRenderExpectActualInterfaceSlice(plan) -> collectJvmProxyCallSites(plan, baseRenderer.collectInterfaceProxyTypes(plan))
+            canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmProxyCallSites(plan, publicRuntimeClassInterfaceProxyTypes(plan))
             else -> baseRenderer.collectCallSites(plan)
         }
     }
 
-    private fun collectJvmInterfaceNativeProjectionCallSites(plan: KotlinTypeProjectionPlan) {
-        baseRenderer.collectInterfaceProxyTypes(plan).forEach { interfaceType ->
-            interfaceType.methods
-                .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-                .forEach { method ->
-                    baseRenderer.collectInterfaceProxyMethodCallSite(
-                        slotInterfaceType = interfaceType,
-                        method = method,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                        genericTypeArguments = emptyList(),
-                    )
-                }
-            interfaceType.properties
-                .filterNot(WinRTPropertyDefinition::isStatic)
-                .filter { it.hasNativeProjectionPropertyAccessor() }
-                .forEach { property ->
-                    baseRenderer.collectInterfaceProxyPropertyCallSites(
-                        slotInterfaceType = interfaceType,
-                        property = property,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                        genericTypeArguments = emptyList(),
-                    )
-                }
-        }
-    }
-
-    private fun collectJvmActualRuntimeClassCallSites(plan: KotlinTypeProjectionPlan) {
-        publicRuntimeClassInterfaceProxyTypes(plan).forEach { interfaceType ->
+    private fun collectJvmProxyCallSites(
+        plan: KotlinTypeProjectionPlan,
+        interfaces: List<io.github.composefluent.winrt.metadata.WinRTTypeDefinition>,
+    ) {
+        interfaces.forEach { interfaceType ->
             interfaceType.methods
                 .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
                 .forEach { method ->
