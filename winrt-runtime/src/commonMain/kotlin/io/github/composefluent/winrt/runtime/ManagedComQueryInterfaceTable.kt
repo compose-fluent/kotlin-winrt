@@ -86,7 +86,6 @@ internal class ManagedComQueryInterfaceTableShape(
 
 // Low 32 bits: number of IID entries. The next byte marks a definitive miss in this immutable table.
 internal const val managedComQueryInterfaceTableEntryCountWord = 0
-internal const val managedComQueryInterfaceTableRejectUnlistedOffset = Int.SIZE_BYTES
 internal const val managedComQueryInterfaceTableForwardTargetWord = 1
 internal const val managedComQueryInterfaceTableEntriesWord = 2
 internal const val managedComQueryInterfaceTableObjectBaseWord = 3

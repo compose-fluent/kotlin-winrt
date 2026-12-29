@@ -1,7 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
 internal const val managedComAddRefFastPathMinimumCount = 2
-internal const val managedComReleaseFastPathMinimumCount = 3
 internal const val managedComRootTransitionCount = -1L
 @PublishedApi
 internal const val managedComBorrowReadyReferenceFlag = 1L shl 62

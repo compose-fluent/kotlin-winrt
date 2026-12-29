@@ -3,34 +3,8 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.io.files.Path
 
 internal object AuthoringHostManifestActivation {
-    fun tryGet(runtimeClassName: String, interfaceId: Guid): ActivationResult {
-        if (!PlatformRuntime.isWindows) {
-            return failure()
-        }
-
-        for (targetDllName in targetDllNamesFor(runtimeClassName)) {
-            val module = DllModule.tryLoad(targetDllName) ?: continue
-            val activationFactoryResult = module.getActivationFactory(runtimeClassName)
-            if (!activationFactoryResult.isSuccess) {
-                if (!isActivationClassUnavailable(activationFactoryResult.hResult)) {
-                    return activationFactoryResult
-                }
-                continue
-            }
-
-            if (interfaceId == IID.IActivationFactory) {
-                return activationFactoryResult
-            }
-
-            return try {
-                WinRTPlatformApi.queryInterfaceRaw(activationFactoryResult.pointer, interfaceId).toActivationResult()
-            } finally {
-                WinRTPlatformApi.releaseRaw(activationFactoryResult.pointer)
-            }
-        }
-
-        return failure()
-    }
+    fun tryGet(runtimeClassName: String, interfaceId: Guid): ActivationResult =
+        tryActivateFromDlls(runtimeClassName, interfaceId) { targetDllNamesFor(runtimeClassName) }
 
     @OptIn(InternalWinRTApi::class)
     internal fun targetDllNamesFor(runtimeClassName: String): List<String> =
@@ -55,9 +29,6 @@ internal object AuthoringHostManifestActivation {
             runtimeAssetsDirectoryName,
             "build/$runtimeAssetsDirectoryName",
         )
-
-    private fun failure(): ActivationResult =
-        ActivationResult(KnownHResults.REGDB_E_CLASSNOTREG, PlatformAbi.nullPointer)
 
     private const val runtimeAssetsDirectoryName = "windows-package-runtime-assets"
 }

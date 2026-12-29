@@ -2,13 +2,6 @@ package io.github.composefluent.winrt.runtime
 
 /** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */
 @PublishedApi
-internal fun readTemporaryVectorSize(receiver: IWinRTObject, slot: Int, iidLow: Long, iidHigh: Long, view: Boolean): Int? {
-    return readTemporaryVectorSizeWithShape(receiver, slot, view) {
-        ClosedProjectionShape(Guid.fromAbiWords(iidLow, iidHigh))
-    }
-}
-
-@PublishedApi
 internal fun readTemporaryMutableVectorSize(
     receiver: IWinRTObject,
     slot: Int,

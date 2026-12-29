@@ -1088,8 +1088,6 @@ actual object WinRTPlatformApi {
     }
 }
 
-internal val WindowsRuntimePlatform = WinRTPlatformApi
-
 internal actual inline fun <T> withQueryInterfaceResult(
     unknown: RawAddress,
     interfaceId: Guid,

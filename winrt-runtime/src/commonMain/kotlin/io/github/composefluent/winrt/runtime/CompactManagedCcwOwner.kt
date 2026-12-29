@@ -18,6 +18,50 @@ internal interface CompactManagedCcwOwner {
     fun releaseBaseline()
 }
 
+internal inline val WinRTInspectableComObject.ManagedCcwShape.compactMarshalingType: WinRTObjectReferenceMarshalingType
+    get() = if (referencesAreAgile) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Unknown
+
+internal inline fun WinRTDelegateHandle.compactHostWhileLocked(
+    target: Any?,
+    allocate: (Any) -> Long,
+    resolve: (Long, Any?) -> WinRTInspectableComObject?,
+): WinRTInspectableComObject? {
+    var address = compactPrimary
+    if (address == 0L) {
+        if (target == null) return null
+        address = allocate(target)
+        if (address == 0L) address = compactPrimary
+    }
+    if (address == retiredCompactPrimary) return observedCompactHost
+    return resolve(address, target)
+}
+
+internal inline fun WinRTDelegateHandle.transferCompactBaselineWhileLocked(
+    host: () -> WinRTInspectableComObject?,
+    retire: (Long) -> Unit,
+) {
+    try {
+        // A cache can reacquire through its full host after the handoff.
+        checkNotNull(host())
+    } finally {
+        val address = retireCompactPrimary()
+        if (address != 0L && address != retiredCompactPrimary) retire(address)
+    }
+}
+
+internal inline fun wrapCompactOwnedReference(pointer: RawAddress, adopt: (RawComPtr) -> ComPtr): ComObjectReference? {
+    if (pointer == RawAddress.Null) return null
+    // The compact vtable owns this count even if a callback subsequently
+    // materializes the full host. The wrapper can release through IUnknown.
+    val owner = adopt(pointer.asRawComPtr())
+    return try {
+        ComObjectReference(owner)
+    } catch (failure: Throwable) {
+        owner.close()
+        throw failure
+    }
+}
+
 // The sign bit closes admission. The last reader releases a retired baseline.
 // Keep this a primitive counter: writing managed references on every cached
 // call would invoke the Native GC barrier twice per call.

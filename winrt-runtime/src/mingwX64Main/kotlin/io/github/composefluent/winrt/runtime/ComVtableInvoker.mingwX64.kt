@@ -767,14 +767,6 @@ internal fun <V> readDirectLiteralWinRTMap(map: Map<String, V>, key: String): V?
     return if (reader is NativeStringMapLookup<*>) reader.literal(key) as V? else map[key]
 }
 
-// Projections compiled against the original pair of published helpers pass
-// the packed result on to projectStringMapResult. New callers supply the value
-// adapter before the call so a failed disconnect can release the result.
-@PublishedApi
-@Suppress("NOTHING_TO_INLINE")
-internal inline fun readStringMapResult(owner: ComPtr, key: String): Vector128 =
-    owner.withReservedCallPointer { lookupStringMapWords(it, key) }
-
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun lookupStringMapWords(instance: RawComPtr, key: String, flags: Int = 0, expected: Long = 0L): Vector128 {

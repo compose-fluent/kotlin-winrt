@@ -1,35 +1,40 @@
 package io.github.composefluent.winrt.runtime
 
 internal object ManifestFreeActivation {
-    fun tryGet(runtimeClassName: String, interfaceId: Guid): ActivationResult {
-        if (!PlatformRuntime.isWindows) {
-            return failure()
-        }
+    fun tryGet(runtimeClassName: String, interfaceId: Guid): ActivationResult =
+        tryActivateFromDlls(runtimeClassName, interfaceId) { manifestFreeActivationCandidateDllNames(runtimeClassName) }
+}
 
-        for (dllName in manifestFreeActivationCandidateDllNames(runtimeClassName)) {
-            val module = DllModule.tryLoad(dllName) ?: continue
-            val activationFactoryResult = module.getActivationFactory(runtimeClassName)
-            if (!activationFactoryResult.isSuccess) {
-                if (!isActivationClassUnavailable(activationFactoryResult.hResult)) {
-                    return activationFactoryResult
-                }
-                continue
-            }
+internal inline fun tryActivateFromDlls(
+    runtimeClassName: String,
+    interfaceId: Guid,
+    candidates: () -> List<String>,
+): ActivationResult {
+    if (!PlatformRuntime.isWindows) return activationUnavailable()
 
-            if (interfaceId == IID.IActivationFactory) {
+    for (dllName in candidates()) {
+        val module = DllModule.tryLoad(dllName) ?: continue
+        val activationFactoryResult = module.getActivationFactory(runtimeClassName)
+        if (!activationFactoryResult.isSuccess) {
+            if (!isActivationClassUnavailable(activationFactoryResult.hResult)) {
                 return activationFactoryResult
             }
-
-            return try {
-                WinRTPlatformApi.queryInterfaceRaw(activationFactoryResult.pointer, interfaceId).toActivationResult()
-            } finally {
-                WinRTPlatformApi.releaseRaw(activationFactoryResult.pointer)
-            }
+            continue
         }
 
-        return failure()
+        if (interfaceId == IID.IActivationFactory) {
+            return activationFactoryResult
+        }
+
+        return try {
+            WinRTPlatformApi.queryInterfaceRaw(activationFactoryResult.pointer, interfaceId).toActivationResult()
+        } finally {
+            WinRTPlatformApi.releaseRaw(activationFactoryResult.pointer)
+        }
     }
 
-    private fun failure(): ActivationResult =
-        ActivationResult(KnownHResults.REGDB_E_CLASSNOTREG, PlatformAbi.nullPointer)
+    return activationUnavailable()
 }
+
+private fun activationUnavailable(): ActivationResult =
+    ActivationResult(KnownHResults.REGDB_E_CLASSNOTREG, PlatformAbi.nullPointer)

@@ -570,11 +570,6 @@ static inline kotlin_winrt_query_result kotlin_winrt_consume_pointer_result(uint
     return kotlin_winrt_release_identity_result(kotlin_winrt_pointer_result(address, slot));
 }
 
-static inline kotlin_winrt_query_result kotlin_winrt_query_com_identity(
-    uint64_t address, uint64_t iid_low, uint64_t iid_high) {
-    return kotlin_winrt_release_identity_result(kotlin_winrt_query_interface_result(address, iid_low, iid_high));
-}
-
 /* IReferenceArray<T>::Value transfers the scalar buffer independently of the
  * queried interface. Preserve the interface across Kotlin error translation
  * if the getter fails (including E_NOINTERFACE from the getter itself). */

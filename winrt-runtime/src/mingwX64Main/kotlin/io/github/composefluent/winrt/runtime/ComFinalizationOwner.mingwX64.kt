@@ -79,10 +79,6 @@ internal fun disarmCompactDelegateBaselineRegistration(cleaner: Any) {
 private fun releaseRegisteredPointer(cleaner: Any?, pointer: RawAddress) =
     withClaimedRegistration(cleaner) { WinRTPlatformApi.releaseRaw(pointer) }
 
-internal fun releaseOwnedAsyncAfterTracking(pointer: RawAddress) {
-    releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
-}
-
 private inline fun withClaimedRegistration(cleaner: Any?, release: () -> Unit) {
     try {
         if (cleaner == null || nativeClaimPointerCleaner(nativePointerCleanerRecord(cleaner))) {

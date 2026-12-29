@@ -87,7 +87,7 @@ private class CompactManagedOwnerDescriptor(
     val runtimeClassName: String?,
 ) {
     val lock = PlatformLock()
-    val marshalingType = if (shape.referencesAreAgile) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Unknown
+    val marshalingType = shape.compactMarshalingType
     val interfaces = Array(shape.interfaceCount) { CompactInterfaceLayout(it, this) }
     val primaryOffset = shape.primaryInterfaceIndex * managedComInterfaceObjectSizeBytes
     val type = Arena.ofConfined().use { arena ->
@@ -229,16 +229,10 @@ private class CompactManagedOwnerTemplate(val descriptor: CompactManagedOwnerDes
     override fun hostOrNull(handle: WinRTDelegateHandle, target: Any?): WinRTInspectableComObject? =
         descriptor.lock.withLock { hostWhileLocked(handle, target) }
 
-    private fun hostWhileLocked(handle: WinRTDelegateHandle, target: Any?): WinRTInspectableComObject? {
-        var address = handle.compactPrimary
-        if (address == 0L) {
-            if (target == null) return null
-            address = allocateForHandle(handle, target, firstNativeOwner = false)
-            if (address == 0L) address = handle.compactPrimary
+    private fun hostWhileLocked(handle: WinRTDelegateHandle, target: Any?): WinRTInspectableComObject? =
+        handle.compactHostWhileLocked(target, { allocateForHandle(handle, it, firstNativeOwner = false) }) { address, value ->
+            compactHostOrNull(address, value)
         }
-        if (address == retiredCompactPrimary) return handle.observedCompactHost
-        return compactHostOrNull(address, target)
-    }
 
     override fun close(handle: WinRTDelegateHandle) = descriptor.lock.withLock {
         handle.closeCompactWhileLocked { primary -> retireHandleBaseline(primary, handle) }
@@ -246,12 +240,8 @@ private class CompactManagedOwnerTemplate(val descriptor: CompactManagedOwnerDes
 
     override fun transferBaseline(handle: WinRTDelegateHandle, target: Any?) {
         descriptor.lock.withLock {
-            try {
-                // A cache can reacquire through its full host after the handoff.
-                checkNotNull(hostWhileLocked(handle, target))
-            } finally {
-                val address = handle.retireCompactPrimary()
-                if (address != 0L && address != retiredCompactPrimary) retireHandleBaseline(address, handle)
+            handle.transferCompactBaselineWhileLocked({ hostWhileLocked(handle, target) }) { address ->
+                retireHandleBaseline(address, handle)
             }
         }
     }
@@ -373,17 +363,8 @@ private class JvmCompactManagedOwner(
 
     override fun tryCreateOwnedReference(interfaceId: Guid?, knownManagedValue: Any): ComObjectReference? {
         val pointer = tryAcquireOwnedAbi(interfaceId, knownManagedValue)
-        if (pointer == RawAddress.Null) return null
-        // The compact vtable owns this count even if a callback subsequently
-        // materializes the full host. The wrapper can release through IUnknown.
-        val owner = ComPtr.createForOwnedAbi(
-            pointer.asRawComPtr(), interfaceId ?: descriptor.shape.primaryInterfaceId, descriptor.marshalingType,
-        )
-        return try {
-            ComObjectReference(owner)
-        } catch (failure: Throwable) {
-            owner.close()
-            throw failure
+        return wrapCompactOwnedReference(pointer) {
+            ComPtr.createForOwnedAbi(it, interfaceId ?: descriptor.shape.primaryInterfaceId, descriptor.marshalingType)
         }
     }
 
