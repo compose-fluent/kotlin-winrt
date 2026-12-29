@@ -185,6 +185,7 @@ class KotlinCompilerCompatibilityTest {
         val fixture = fixture(version)
         listOf("First", "Second").forEach { name ->
             write(fixture, "src/main/kotlin/$name.kt", """
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package sample
                 import io.github.composefluent.winrt.runtime.*
                 @WinRTAbiCallSite
@@ -208,6 +209,7 @@ class KotlinCompilerCompatibilityTest {
     private fun compileNative(version: String) {
         val fixture = fixture(version, native = true)
         write(fixture, "src/mingwX64Main/kotlin/Main.kt", """
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
             package sample
             import io.github.composefluent.winrt.runtime.*
             @WinRTAbiCallSite
