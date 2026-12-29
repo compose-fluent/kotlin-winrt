@@ -40,7 +40,7 @@ object NativeProjectionRecipe {
         owner: String,
         declarations: List<KotlinTypeProjectionPlan>,
     ) {
-        WinRTMetadataModelCodec.writeCompactAtomic(directory.resolve("model.json"), model)
+        WinRTMetadataModelCodec.writeBinaryAtomic(directory.resolve("model.bin"), model)
         val settings = buildJsonObject {
             put("schema", 1)
             put("owner", owner)
@@ -69,12 +69,15 @@ object NativeProjectionRecipe {
         Files.writeString(directory.resolve("recipe.json"), settings.toString())
     }
 
+    fun modelPath(directory: Path): Path =
+        directory.resolve("model.bin").takeIf { Files.isRegularFile(it) } ?: directory.resolve("model.json")
+
     fun read(directory: Path): Recipe {
         val settings = Json.parseToJsonElement(Files.readString(directory.resolve("recipe.json"))).jsonObject
         require(settings.getValue("schema").jsonPrimitive.int == 1) { "Unsupported Native projection recipe" }
         fun names(key: String) = settings.getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
         val defaults = WinRTMetadataProjectionContext(sources = emptyList())
-        val model = WinRTMetadataModelCodec.read(directory.resolve("model.json"))
+        val model = WinRTMetadataModelCodec.read(modelPath(directory))
         val declarations = settings["declarationTypes"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet()
         require(declarations == null || model.typesByQualifiedName.keys.containsAll(declarations)) {
             "Native declaration inventory contains types absent from its metadata model"

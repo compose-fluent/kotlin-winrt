@@ -534,7 +534,11 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         FunSpec.builder("__winrtActivateUnpublished")
                             // Calling the private primary constructor from this nested
                             // factory also emits its JVM DefaultConstructorMarker bridge.
-                            .apply { if (scopedFastAbi) tag(RetainReferenceBody::class, RetainReferenceBody) }
+                            .apply {
+                                if (scopedFastAbi || plan.usesFusedOwner()) {
+                                    tag(RetainReferenceBody::class, RetainReferenceBody)
+                                }
+                            }
                             .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
                             .addAnnotation(PublishedApi::class)
                             .addModifiers(KModifier.INTERNAL)
@@ -1304,7 +1308,7 @@ internal fun eventSourceOwnerHelperName(
 ): String {
     val digest = MessageDigest.getInstance("SHA-256")
         .digest("$ownerType\t$eventType".toByteArray(StandardCharsets.UTF_8))
-    val baseName = "WinRTEventProjectionHelper_${digest.take(8).joinToString("") { byte -> "%02x".format(byte) }}"
+    val baseName = "WinRTEventProjectionHelper_${(digest[0].toInt() and 15).toString(16).padStart(2, '0')}"
     val suffix = winRTSupportOwnerIdentifierSuffix(supportOwnerIdentity) ?: return baseName
     return "${baseName}_$suffix"
 }

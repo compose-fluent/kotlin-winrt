@@ -97,33 +97,35 @@ class KotlinProjectionCallSiteDescriptorsTest {
             .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
         assertEquals(2, Regex("internal val metadata_").findAll(text).count())
         assertTrue(text, text.contains(": Guid = Guid(\"$iid\")"))
-        assertEquals(1, Regex("private object Metadata_").findAll(text).count())
-        assertTrue(text, text.contains("get() = Metadata_"))
+        assertEquals(1, Regex("private object MetadataLayer_").findAll(text).count())
+        assertTrue(text, text.contains("get() = MetadataLayer_"))
     }
 
     @Test
-    fun sharded_metadata_initializes_independently_of_other_values_in_the_same_shard() {
-        // Mirrors CsWinRT's type-owned metadata initialization rather than eagerly
-        // initializing every unrelated type that happens to hash into a Kotlin shard.
-        val support = KotlinModulePlatformAbiCallSupport(
-            className = ClassName("sample", "MetadataAbi"),
-            abiSupportShardCount = 4,
-        )
-        var expression = support.registerMetadataExpression("leaf", INT, CodeBlock.of("1"))
+    fun cross_shard_dependencies_use_strictly_ordered_shared_layers() {
+        val a = ClassName("sample", "MetadataAbi")
+        val b = ClassName("sample", "MetadataAbi_Abi_01")
+        val support = KotlinModulePlatformAbiCallSupport(a, abiSupportShardCount = 4)
+        val leaf = support.registerMetadataExpression("leaf", INT, CodeBlock.of("1"), owner = a)
+        val local = support.registerMetadataExpression("local", INT, leaf, owner = a)
+        val first = support.registerMetadataExpression("first", INT, local, owner = b)
+        val second = support.registerMetadataExpression("second", INT, first, owner = a)
         repeat(32) { index ->
-            expression = support.registerMetadataExpression("parent$index", INT, CodeBlock.of("%L + 1", expression))
+            val expression = support.registerMetadataExpression("parent$index", INT,
+                CodeBlock.of("%L + 1", second), owner = b)
+            support.retainMetadataReference(expression)
         }
-        support.retainMetadataReference(expression)
         val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
-        assertTrue(files.size > 1)
         val text = files.joinToString("\n") { it.contents }
-        assertEquals(33, Regex("internal val metadata_").findAll(text).count())
-        assertEquals(33, Regex("get\\(\\) =|get\\(\\) \\{").findAll(text).count())
-        assertEquals(33, Regex("private object ").findAll(text).count())
+        assertEquals(36, Regex("internal val metadata_").findAll(text).count())
+        assertEquals(3, Regex("private object MetadataLayer_").findAll(text).count())
+        assertEquals(32, Regex("MetadataLayer_2\\.metadata_").findAll(text).count())
+        assertTrue(text.contains("MetadataLayer_1.${second.toString().substringAfterLast('.')}"))
+        assertTrue(text.contains("MetadataLayer_0.${first.toString().substringAfterLast('.')}"))
         val structured = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false)
         assertEquals(files.map { it.contents }, structured.map { it.withContents().contents })
         val reference = structured.joinToString("\n") { requireNotNull(it.kotlinPoetFile).referenceDeclarations().toString() }
-        assertEquals(33, Regex("internal val metadata_").findAll(reference).count())
+        assertEquals(36, Regex("internal val metadata_").findAll(reference).count())
         assertTrue(reference.contains("WinRT reference projection"))
         assertFalse(reference.contains(" + 1"))
     }

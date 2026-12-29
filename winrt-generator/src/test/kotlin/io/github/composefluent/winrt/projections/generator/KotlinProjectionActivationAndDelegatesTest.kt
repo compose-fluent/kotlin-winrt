@@ -879,7 +879,7 @@ class KotlinProjectionActivationAndDelegatesTest {
             .single { it.relativePath.substringAfterLast('/') == "CreateDefaultValueCallback.kt" }
             .contents
 
-        contents.assertContainsAll("override fun invoke(): Any?", "return(")
+        contents.assertContainsAll("override fun invoke(): Any?", "return __winrtCallSiteResult")
         assertFalse(
             contents,
             Regex("""return[ \t]*\R""").containsMatchIn(contents),
@@ -1641,6 +1641,35 @@ class KotlinProjectionActivationAndDelegatesTest {
     }
 
     @Test
+    fun projected_interface_ccw_chunks_preserve_registration_and_inbound_functions() {
+        val callbacks = List(17) { index ->
+            sampleInterface("ICallback$index", "11111111-2222-3333-4444-" + index.toString().padStart(12, '0'))
+                .copy(methods = listOf(WinRTMethodDefinition("GetValue", "Int", methodRowId = 6)))
+        }
+        val sink = sampleInterface("ISink", "11111111-2222-3333-4444-555555555555").copy(
+            methods = callbacks.mapIndexed { index, callback ->
+                WinRTMethodDefinition("Set$index", "Unit",
+                    parameters = listOf(WinRTParameterDefinition("callback", callback.qualifiedName)),
+                    methodRowId = 6 + index)
+            },
+        )
+        fun render(types: List<WinRTTypeDefinition>) = KotlinProjectionGenerator(emitSupportFiles = true)
+            .generate(modelIn("Sample.Foundation", sink, *types.toTypedArray()))
+            .filter { it.relativePath.contains("WinRTProjectedInterfaceCcwFactories") }
+            .associate { it.relativePath.substringAfterLast('/') to it.contents }
+        val files = render(callbacks)
+        assertEquals(files, render(callbacks.reversed()))
+        val facade = files.getValue("WinRTProjectedInterfaceCcwFactories.kt")
+        assertFalse(facade.contains("invokeWinRTInbound_"))
+        assertEquals(17, Regex("fun register_").findAll(facade).count())
+        listOf(16, 1).forEachIndexed { index, count ->
+            val chunk = files.getValue("WinRTProjectedInterfaceCcwFactories_00$index.kt")
+            assertEquals(count, Regex("internal object CcwHolder_").findAll(chunk).count())
+            assertEquals(count, Regex("@WinRTProjectionInboundCallSite").findAll(chunk).count())
+        }
+    }
+
+    @Test
     fun generator_composes_projected_interface_input_ccw_from_metadata_shape() {
         val model = modelOf(
             namespaceOf("Windows.Foundation",
@@ -1727,13 +1756,13 @@ class KotlinProjectionActivationAndDelegatesTest {
         assertFalse(ccwFactories, ccwFactories.contains("ICallback.Metadata.IID"))
         assertTrue(
             ccwFactories,
-            ccwFactories.contains("private object ProjectedInterfaceCcwDefinitionHolder_Sample_Foundation_ICallback"),
+            ccwFactories.contains("private object CcwHolder_fb83909dd5d72ac0"),
         )
         assertTrue(
             ccwFactories,
             ccwFactories.contains(
                 "ComWrappersSupport.registerStaticCcwDefinition(ICallback::class,\n" +
-                    "        ProjectedInterfaceCcwDefinitionHolder_Sample_Foundation_ICallback.definition)",
+                    "        CcwHolder_fb83909dd5d72ac0.definition)",
             ),
         )
         assertFalse(ccwFactories, ccwFactories.contains("ComWrappersSupport.registerCcwFactory(ICallback::class"))
@@ -1791,7 +1820,7 @@ class KotlinProjectionActivationAndDelegatesTest {
                 .single { file -> file.relativePath.substringAfterLast('/').startsWith("WinRTProjectedInterfaceCcwFactories_") }
                 .contents
             requireNotNull(
-                Regex("private object (ProjectedInterfaceCcwDefinitionHolder_[A-Za-z0-9_]+)")
+                Regex("private object (CcwHolder_[A-Za-z0-9_]+)")
                     .find(scopedFactories)
                     ?.groupValues
                     ?.get(1),

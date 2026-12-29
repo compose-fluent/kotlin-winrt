@@ -31,6 +31,8 @@ import com.squareup.kotlinpoet.asClassName
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import kotlin.io.path.extension
 
 private const val LARGE_MODULE_ABI_SUPPORT_TYPE_THRESHOLD = 512
@@ -207,7 +209,7 @@ class KotlinProjectionGenerator(
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
         val declarations = projectionPlans.flatMap { plan ->
             val projectionRenderer = renderers[plan]
-            if (groupedProjectionOutput || referenceProjection) projectionRenderer.renderStructured(plan)
+            if (writing || referenceProjection) projectionRenderer.renderStructured(plan)
             else projectionRenderer.render(plan)
         }
         val projectionFiles = when {
@@ -219,14 +221,8 @@ class KotlinProjectionGenerator(
             referenceProjection -> projectionContents(declarations, writing)
             else -> declarations
         }
-        val projectedInterfaceCcwFiles = listOfNotNull(
-            moduleSupportRenderer(inputs, modulePlatformAbiCalls)
-                .renderProjectedInterfaceCcwFactories(
-                    projectedInterfaceCcwPlans,
-                    semanticHelpers,
-                    supportOwnerIdentity,
-                ),
-        )
+        val projectedInterfaceCcwFiles = moduleSupportRenderer(inputs, modulePlatformAbiCalls)
+            .renderProjectedInterfaceCcwFactories(projectedInterfaceCcwPlans, semanticHelpers, supportOwnerIdentity)
         val support = if (emitSupportFiles) {
             supportFiles(inputs, supportPlans, modulePlatformAbiCalls, output, closedGenerics)
         } else {
@@ -239,24 +235,18 @@ class KotlinProjectionGenerator(
         files: List<KotlinProjectionFile>,
         outputRoot: Path,
     ): KotlinProjectionWriteSummary {
-        var rendered = 0
-        var written = 0
-        val expectedPaths = mutableSetOf<String>()
+        val rendered = files.size
         val relativePathsByCollisionKey = mutableMapOf<String, String>()
         files.forEach { file ->
-            rendered += 1
             val outputPath = outputRoot.resolve(file.relativePath).toAbsolutePath().normalize().toString()
             val collisionKey = outputPath.lowercase()
             val previousRelativePath = relativePathsByCollisionKey.putIfAbsent(collisionKey, file.relativePath)
             require(previousRelativePath == null) {
                 "Duplicate generated output paths '$previousRelativePath' and '${file.relativePath}' resolve to '$outputPath'."
             }
-            expectedPaths += collisionKey
-            if (file.writeToIfChanged(outputRoot)) {
-                written += 1
-            }
         }
-        val deleted = deleteStaleGeneratedFiles(outputRoot, expectedPaths)
+        val written = files.mapProjectionFiles { it.writeToIfChanged(outputRoot) }.count { it }
+        val deleted = deleteStaleGeneratedFiles(outputRoot, relativePathsByCollisionKey.keys)
         return KotlinProjectionWriteSummary(
             renderedFiles = rendered,
             writtenFiles = written,
@@ -1590,20 +1580,41 @@ internal enum class PackageLayout {
     Implementation, Reference, NativeImplementation
 }
 
+// Only frozen FileSpecs enter the pool. Builders, call collection and file-local IID
+// state stay on the planning thread. invokeAll joins even if an individual task fails.
+internal fun <T, R> List<T>.mapProjectionFiles(
+    parallelism: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 8),
+    transform: (T) -> R,
+): List<R> {
+    if (size < 16 || parallelism == 1) return map(transform)
+    val pool = Executors.newFixedThreadPool(parallelism)
+    try {
+        return pool.invokeAll(map { item -> Callable { transform(item) } }).map { future ->
+            try {
+                future.get()
+            } catch (failure: java.util.concurrent.ExecutionException) {
+                throw failure.cause ?: failure
+            }
+        }
+    } finally {
+        pool.shutdown()
+    }
+}
+
 internal fun List<KotlinProjectionFile>.groupByPackage(
     layout: PackageLayout = PackageLayout.Implementation,
 ): List<KotlinProjectionFile> =
     groupBy(KotlinProjectionFile::packageName)
         .toSortedMap()
-        .flatMap { (packageName, files) ->
-            if (layout == PackageLayout.NativeImplementation && files.size == 1) return@flatMap files
+        .entries.toList().mapProjectionFiles { (packageName, files) ->
+            if (layout == PackageLayout.NativeImplementation && files.size == 1) return@mapProjectionFiles files
             // groupBy preserves encounter order for every subsequent hash partition.
             val structuredFiles = files.sortedBy(KotlinProjectionFile::relativePath).map(::KotlinPoetGeneratedFile)
             val declaredNames = buildSet {
                 for (file in structuredFiles) file.file.collectDeclaredNames(this)
             }
             structuredFiles.renderStablePackageShards(packageName, declaredNames, layout)
-        }
+        }.flatten()
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
 // Keep the existing hash boundaries for JVM facades and Native inline IR. For other

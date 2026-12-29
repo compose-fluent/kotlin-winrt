@@ -6,6 +6,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
 import io.github.composefluent.winrt.metadata.WinRTNamespaceAddition
 import com.squareup.kotlinpoet.ClassName
+import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
 
@@ -42,16 +43,21 @@ internal fun KotlinProjectionSupportRenderer.renderProjectionSupportAnchors(
     supportOwnerIdentity: String?,
     registrationCount: Int,
     runtimeClassRegistration: String?,
+    emptyReference: Boolean,
 ): List<KotlinProjectionFile> {
     val projectionSupportAnchorShardCount = WinRTProjectionSupportLayout.anchorFileCount(registrationCount) - 1
     val baseFileName = winRTProjectionSupportAnchorFileName(supportOwnerIdentity)
     return (listOf(baseFileName) + (0 until projectionSupportAnchorShardCount).map { index ->
         "${baseFileName}_${index.toString().padStart(3, '0')}"
     }).map { fileName ->
+        // The empty reference contains only a stub. Keep its ownership marker
+        // without importing InternalWinRTApi into a runtime-free KLIB.
+        val anchor = if (emptyReference) {
+            FileSpec.builder(SUPPORT_PACKAGE, fileName).addAnnotation(generatedProjectionSuppressAnnotation())
+        } else supportFileSpec(fileName)
         supportFile(
             "$fileName.kt",
-            supportFileSpec(fileName)
-                .addFileComment("Owner-scoped compiler-plugin anchor for generated projection support initializers.")
+            anchor.addFileComment("Owner-scoped compiler-plugin anchor for generated projection support initializers.")
                 .apply {
                     if (fileName == baseFileName) {
                         if (runtimeClassRegistration != null) addRuntimeClassRegistration(runtimeClassRegistration)

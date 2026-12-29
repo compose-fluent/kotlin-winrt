@@ -50,7 +50,7 @@ class KotlinDelegateInboundSourceTest {
     }
 
     @Test
-    fun typed_sources_share_only_the_managed_callback_when_multiple_closed_types_are_emitted() {
+    fun typed_sources_share_the_runtime_binding_and_keep_distinct_closed_entry_points() {
         val delegate = WinRTTypeDefinition(
             "Windows.Foundation", "TypedEventHandler", WinRTTypeKind.Delegate,
             iid = Guid("9de1c535-6ae1-11e0-84e1-18a905bcc53f"),
@@ -98,12 +98,11 @@ class KotlinDelegateInboundSourceTest {
         }
 
         val single = helpers("Int32")
-        assertTrue(single, single.contains("EventSourceState.Callback<TypedEventHandler<"))
-        assertFalse(single.contains("typedEventHandlerState("))
+        assertTrue(single, single.contains("WinRTTypedEventHandlerBinding<"))
+        assertFalse(single.contains("internal class _EventSource_"))
         val shared = helpers("Int32", "Double")
-        assertEquals(shared, 1, Regex("EventSourceState\\.Callback<").findAll(shared).count())
-        assertTrue(shared, shared.contains("override fun createEventInvoke(): TypedEventHandler<S, A> = this"))
-        assertEquals(shared, 2, Regex("typedEventHandlerState\\(RawAddress\\(").findAll(shared).count())
+        assertEquals(shared, 2, Regex("WinRTTypedEventHandlerBinding<").findAll(shared).count())
+        assertFalse(shared.contains("EventSourceState.Callback"))
         assertEquals(shared, 2, Regex("::invokeEvent_\\w+").findAll(shared).map { it.value }.toSet().size)
         val borrowed = helpers(
             "Windows.Foundation.Collections.IVectorView<Int32>",

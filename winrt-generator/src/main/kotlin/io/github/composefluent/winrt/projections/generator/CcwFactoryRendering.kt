@@ -33,6 +33,7 @@ internal fun KotlinProjectionSupportRenderer.projectedInterfaceCcwDefinitionHold
     plan: KotlinTypeProjectionPlan,
     semanticHelpers: WinRTMetadataSemanticHelpers,
     supportOwnerIdentity: String?,
+    split: Boolean,
 ): TypeSpec {
     val interfaceId = requireNotNull(plan.interfaceIid) {
         "Projected interface ${plan.type.qualifiedName} requires an IID before rendering static CCW support."
@@ -59,7 +60,7 @@ internal fun KotlinProjectionSupportRenderer.projectedInterfaceCcwDefinitionHold
         .add(")")
         .build()
     val holder = TypeSpec.objectBuilder(projectedInterfaceCcwDefinitionHolderName(plan, supportOwnerIdentity))
-        .addModifiers(KModifier.PRIVATE)
+        .addModifiers(if (split) KModifier.INTERNAL else KModifier.PRIVATE)
     return holder
         .addProperty(
             PropertySpec.builder("definition", WINRT_CCW_DEFINITION_CLASS_NAME)
@@ -213,8 +214,9 @@ private fun KotlinProjectionSupportRenderer.projectedInterfaceCcwDefinitionHolde
     plan: KotlinTypeProjectionPlan,
     supportOwnerIdentity: String?,
 ): String = buildString {
-    append("ProjectedInterfaceCcwDefinitionHolder_")
-    append(plan.type.qualifiedName.replace('.', '_').replace('`', '_'))
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(plan.type.qualifiedName.encodeToByteArray())
+    append("CcwHolder_")
+    append(java.util.HexFormat.of().formatHex(digest, 0, 8))
     winRTSupportOwnerIdentifierSuffix(supportOwnerIdentity)?.let { ownerSuffix ->
         append('_')
         append(ownerSuffix)

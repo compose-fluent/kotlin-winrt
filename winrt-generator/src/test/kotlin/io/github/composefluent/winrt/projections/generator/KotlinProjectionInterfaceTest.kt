@@ -440,7 +440,7 @@ class KotlinProjectionInterfaceTest {
             .associateBy { it.relativePath.substringAfterLast('/') }
         val interfaceContents = filesByName.getValue("IKeyFrameAnimation.kt").contents
 
-        assertTrue(interfaceContents, interfaceContents.contains("kotlin.run {"))
+        assertFalse(interfaceContents, interfaceContents.contains("kotlin.run {"))
         assertEquals(1, interfaceContents.projectionCallSiteCount())
         assertTrue(interfaceContents, interfaceContents.contains("val __winrtCallSiteArgument2: Float = normalizedProgressKey"))
         assertTrue(interfaceContents, interfaceContents.normalizedSource().contains("val __winrtCallSiteArgument3: String = value"))
@@ -750,13 +750,13 @@ class KotlinProjectionInterfaceTest {
             supportContents,
             Regex(
                 "internal val (metadata_[a-f0-9]+): WinRTListProjection\\.Descriptor<String> " +
-                    "get\\(\\) = Metadata_[a-f0-9]+\\.descriptor",
+                    "get\\(\\) = MetadataLayer_[0-9]+\\.metadata_[a-f0-9]+",
             ).containsMatchIn(normalizedSupport),
         )
         assertTrue(
             supportContents,
             Regex(
-                "private object Metadata_[a-f0-9]+ \\{ public val descriptor: " +
+                "private object MetadataLayer_[0-9]+ \\{ public val metadata_[a-f0-9]+: " +
                     "WinRTListProjection\\.Descriptor<String> = " +
                     "WinRTListProjection\\.descriptor\\(WinRTReferenceValueAdapters\\.string\\)",
             ).containsMatchIn(normalizedSupport),
@@ -1920,7 +1920,7 @@ class KotlinProjectionInterfaceTest {
         assertFalse(widgetContents.contains("it.asInspectable()"))
         assertTrue(
             widgetContents,
-            Regex("""return\(kotlin\.run\s+\{""").containsMatchIn(widgetContents),
+            widgetContents.contains("return __winrtCallSiteResult"),
         )
         widgetContents.assertContainsAll("WidgetKind.Metadata.toAbi(kind)", "Color = color")
         widgetContents.assertExcludesAll(

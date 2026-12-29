@@ -193,8 +193,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         deferredInitialization: Boolean = false,
         owner: ClassName = metadataSupportClassName(identity),
     ): CodeBlock = registerMetadata(
-        // Sharding can create initializer cycles even for an acyclic graph of values.
-        identity, type, initializer, deferredInitialization || abiSupportShardCount > 1, owner,
+        identity, type, initializer, deferredInitialization, owner,
     )
 
     // A validated GUID literal cannot depend on a projection or another shard.
@@ -233,17 +232,19 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         slotExpression: CodeBlock,
         invocation: KotlinTypedProjectionCallSiteInvocation,
         objectReceiver: Boolean = false,
+        functionBody: Boolean = false,
     ): CodeBlock {
-        if (objectReceiver) {
-            record(invocation.plan)
-            return inlineInvocation(invocation.plan, listOf(CodeBlock.of("this"), slotExpression) + invocation.arguments,
-                objectReceiver = true)
+        val arguments = listOf(CodeBlock.of("%L", if (objectReceiver) "this" else referenceExpression), slotExpression) +
+            invocation.arguments
+        val target = if (objectReceiver) null else invocationTarget(invocation.plan)
+        if (target == null) record(invocation.plan)
+        if (target == null || target.inlineCall != null) {
+            return inlineInvocation(target?.inlineCall ?: invocation.plan, arguments, objectReceiver, functionBody)
         }
-        val target = invocationTarget(invocation.plan)
-        return renderTargetInvocation(
-            target = target,
-            arguments = listOf(CodeBlock.of("%L", referenceExpression), slotExpression) + invocation.arguments,
-        )
+        val expression = renderTargetInvocation(target, arguments)
+        if (!functionBody) return expression
+        return if (invocation.plan.returnType == Unit::class.asClassName()) CodeBlock.of("%L\n", expression)
+            else CodeBlock.of("return(%L)\n", expression)
     }
 
     internal fun observe(invocation: KotlinTypedProjectionCallSiteInvocation) {
@@ -368,8 +369,18 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 renderedMetadata
                     .forEach { value -> addProperty(renderMetadata(value)) }
                 renderedMetadata
-                    .filter(KotlinProjectionModuleMetadata::deferredInitialization)
-                    .forEach { value -> addType(renderDeferredMetadataHolder(value)) }
+                    .filter { it.layer != null }
+                    .groupBy { it.layer }
+                    .forEach { (layer, values) ->
+                        addType(TypeSpec.objectBuilder("MetadataLayer_$layer")
+                            .addModifiers(KModifier.PRIVATE)
+                            .apply {
+                                values.forEach { value ->
+                                    addProperty(PropertySpec.builder(value.name, value.type)
+                                        .initializer(value.initializer).build())
+                                }
+                            }.build())
+                    }
                 renderedAbiTypes
                     .filter { metadata -> metadata.abiTypeName !in abiTypeCodecNames }
                     .sortedBy(KotlinProjectionAbiTypeMetadata::abiTypeName)
@@ -420,10 +431,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         val property = PropertySpec.builder(metadata.name, metadata.type)
             .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
             .addModifiers(KModifier.INTERNAL)
-        if (metadata.deferredInitialization) {
+        if (metadata.layer != null) {
             property.getter(
                 FunSpec.getterBuilder()
-                    .addStatement("return %L.descriptor", metadata.holderName)
+                    .addStatement("return MetadataLayer_%L.%L", metadata.layer, metadata.name)
                     .build(),
             )
         } else {
@@ -431,16 +442,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
         return property.build()
     }
-
-    private fun renderDeferredMetadataHolder(metadata: KotlinProjectionModuleMetadata): TypeSpec =
-        TypeSpec.objectBuilder(metadata.holderName)
-            .addModifiers(KModifier.PRIVATE)
-            .addProperty(
-                PropertySpec.builder("descriptor", metadata.type)
-                    .initializer(metadata.initializer)
-                    .build(),
-            )
-            .build()
 
     /**
      * Metadata expressions are composed while a call-site plan is being inspected, before the
@@ -465,24 +466,26 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             externalMetadataReferences.mapNotNull(byName::get)
         if (roots.isEmpty()) return emptyList()
 
-        val reachable = linkedSetOf<String>()
+        val reachable = linkedMapOf<String, KotlinProjectionModuleMetadata>()
         val visiting = linkedSetOf<String>()
         fun visit(value: KotlinProjectionModuleMetadata) {
             if (value.name in reachable) return
             check(visiting.add(value.name)) {
                 "Cyclic generated module metadata dependency at '${value.name}'."
             }
-            references(value.initializer.toString())
-                .asSequence()
-                .filter { dependency -> dependency.name != value.name }
-                .forEach(::visit)
+            val dependencies = references(value.initializer.toString())
+            dependencies.forEach(::visit)
             visiting.remove(value.name)
-            reachable += value.name
+            // Eager fields only read earlier eager fields of this owner. Every other
+            // edge between holders strictly decreases the layer, even for A -> B -> A.
+            val deepest = dependencies.maxOfOrNull { reachable.getValue(it.name).layer ?: -1 } ?: -1
+            val deferred = value.deferredInitialization || deepest >= 0 || dependencies.any { it.owner != value.owner }
+            reachable[value.name] = if (deferred) value.copy(layer = deepest + 1) else value
         }
         roots.sortedBy(KotlinProjectionModuleMetadata::name).forEach { root ->
             visit(root)
         }
-        return reachable.mapNotNull(byName::get)
+        return reachable.values.toList()
     }
 
     private fun renderFunction(plan: KotlinTypedProjectionCallSitePlan): FunSpec =
@@ -594,7 +597,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         target: ModuleCallTarget,
         arguments: List<CodeBlock>,
     ): CodeBlock {
-        target.inlineCall?.let { plan -> return inlineInvocation(plan, arguments) }
         return CodeBlock.builder()
             .apply {
                 target.className?.let { owner -> add("%T.%L(\n", owner, target.functionName) }
@@ -611,6 +613,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         plan: KotlinTypedProjectionCallSitePlan,
         arguments: List<CodeBlock>,
         objectReceiver: Boolean = false,
+        functionBody: Boolean = false,
     ): CodeBlock {
         val receiver = if (objectReceiver) WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(com.squareup.kotlinpoet.STAR)
             else COM_OBJECT_REFERENCE_CLASS_NAME
@@ -621,9 +624,8 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 "but generation supplied ${arguments.size}."
         }
         return CodeBlock.builder()
-            .add("kotlin.run {\n")
-            .indent()
             .apply {
+                if (!functionBody) add("kotlin.run {\n").indent()
                 parameterTypes.zip(arguments).forEachIndexed { index, (type, argument) ->
                     if (index >= 2) {
                         plan.metadata.parameters[index - 2].annotationSpecOrNull()?.let { annotation ->
@@ -648,10 +650,11 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             }
             .add(")\n")
             .apply {
-                if (plan.returnType != Unit::class.asClassName()) add("%L\n", INLINE_CALL_SITE_RESULT_NAME)
+                if (plan.returnType != Unit::class.asClassName()) {
+                    add(if (functionBody) "return %L\n" else "%L\n", INLINE_CALL_SITE_RESULT_NAME)
+                }
+                if (!functionBody) unindent().add("}")
             }
-            .unindent()
-            .add("}")
             .build()
     }
 
@@ -769,9 +772,8 @@ private data class KotlinProjectionModuleMetadata(
     val type: TypeName,
     val initializer: CodeBlock,
     val deferredInitialization: Boolean,
+    val layer: Int? = null,
 ) {
-    val holderName: String
-        get() = "Metadata_${name.removePrefix("metadata_")}"
 
     fun hasSameImplementation(other: KotlinProjectionModuleMetadata): Boolean =
         identity == other.identity &&

@@ -1105,8 +1105,8 @@ class KotlinProjectionSupportTest {
             "eventHandlerEventSourceFactoryFor", "WinRTEventSourceFactory?",
         )
         assertTrue(eventProjectionHelpers.normalizedSource().contains("WinRTEventHandlerBinding<Int>(argsKind ="))
-        assertTrue(eventProjectionHelpers.contains("private val binding: WinRTEventBinding<*>"))
-        assertTrue(eventProjectionHelpers.normalizedSource().contains("binding.createEvent(objectReference, vtableIndexForAddHandler, xamlLifetime)"))
+        assertTrue(eventProjectionHelpers.contains(Regex("""private val binding_[0-9a-f]{16}: WinRTEventBinding<\*>""")))
+        assertTrue(eventProjectionHelpers.normalizedSource().contains(".createEvent(objectReference, vtableIndexForAddHandler, xamlLifetime)"))
         eventProjectionHelpers.assertContainsAll(
             "abiType = \"System.Object\"", "abiType = \"kotlin.Int\"", "handler.invoke(sender, args)",
         )
@@ -1116,35 +1116,16 @@ class KotlinProjectionSupportTest {
         )
         assertTrue(Regex("internal fun invokeEvent_[0-9a-f]{16}\\(").findAll(eventProjectionHelpers).count() >= 1)
         assertFalse(eventProjectionHelpers.contains("\"_EventSource_Windows_Foundation_TypedEventHandler"))
-        assertTrue(eventProjectionHelpers.contains(Regex("""internal class _EventSource_[0-9a-f]{16}""")))
-        assertTrue(eventProjectionHelpers.contains("WinRTEventBinding<TypedEventHandler<Widget?, Int>>"))
-        // The C++/WinRT TypedEventHandler<TSender, TResult> implementation calls the closed
-        // delegate directly. The projected widget sender still follows its borrowed ABI recipe.
-        val typedMarshaler = eventProjectionHelpers.substringAfter("WinRTEventBinding<TypedEventHandler<Widget?, Int>>")
-            .substringBefore("override fun createEventSourceState").normalizedSource()
-        typedMarshaler.assertContainsAll(
-            "createEventSourceDelegate(Marshaler.descriptor, handler,",
+        eventProjectionHelpers.normalizedSource().assertContainsAll(
+            "WinRTTypedEventHandlerBinding<Widget?, Int>(",
             "winRTProjectionInboundEntryPoint(::invokeEvent_",
-        )
-        typedMarshaler.assertExcludesAll(" is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate")
-        val typedState = eventProjectionHelpers.normalizedSource()
-        assertTrue(typedState, typedState.contains(
-            "override fun createEventSourceState(pointer: RawAddress, eventIndex: Int): EventSourceState<TypedEventHandler<Widget?, Int>> = " +
-                "typedEventHandlerState(RawAddress(pointer.value), eventIndex)"
-        ))
-        assertTrue(typedState, typedState.contains(
-            "object : EventSourceState.Callback<TypedEventHandler<S, A>>(publisher, index), TypedEventHandler<S, A>"
-        ))
-        typedState.assertContainsAll(
-            "override fun createEventInvoke(): TypedEventHandler<S, A> = this",
-            "forEachHandler { it(sender, args) }",
         )
         eventProjectionHelpers.assertContainsAll("WinRTEventBinding<WidgetHandler>")
         eventProjectionHelpers.assertExcludesAll(
             "usesSharedEventHandlerSource = true,\n    genericArgumentTypeNames = listOf(\"Sample.Foundation.Widget\", \"Int\")",
             "internal class _EventSource_Sample_Foundation_WidgetHandler",
         )
-        typedState.assertContainsAll(
+        eventProjectionHelpers.normalizedSource().assertContainsAll(
             "object : EventSourceState<WidgetHandler>(",
             "override fun createEventInvoke(): WidgetHandler = this",
         )

@@ -328,6 +328,24 @@ class KotlinProjectionAuthoringTest {
     }
 
     @Test
+    fun parallel_formatting_and_writes_match_sequential_bytes() {
+        fun inputs() = List(40) { index ->
+            FileSpec.builder("sample.p$index", "Sample")
+                .addFunction(FunSpec.builder("read").addStatement("println(%S)", "value $index").build())
+                .build().projectionFile()
+        }
+        val expected = inputs().mapProjectionFiles(1) { it.withContents().contents }
+        assertEquals(expected, inputs().mapProjectionFiles(4) { it.withContents().contents })
+        val root = temporary.root.toPath()
+        val generator = KotlinProjectionGenerator()
+        assertEquals(40, generator.writeFiles(inputs(), root).writtenFiles)
+        assertEquals(40, generator.writeFiles(inputs().reversed(), root).unchangedFiles)
+        inputs().forEachIndexed { index, file ->
+            assertTrue(expected[index].encodeToByteArray().contentEquals(root.resolve(file.relativePath).toFile().readBytes()))
+        }
+    }
+
+    @Test
     fun generator_rejects_duplicate_normalized_output_paths() {
         val outputRoot = temporary.root.toPath()
         val files = listOf(
@@ -340,7 +358,7 @@ class KotlinProjectionAuthoringTest {
         assertNotNull(failure)
         assertTrue(failure!!.message.orEmpty().contains("generated/../Sample.kt"))
         assertTrue(failure.message.orEmpty().contains("sample.kt"))
-        assertEquals("first", outputRoot.resolve("Sample.kt").toFile().readText())
+        assertFalse(outputRoot.resolve("Sample.kt").toFile().exists())
     }
 
     @Test

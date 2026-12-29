@@ -120,7 +120,7 @@ class KotlinProjectionExpectActualTest {
             "internal object IWidgetJvmProjection",
             "fun wrap(instance: IUnknownReference): IWidget",
             "private class NativeProjection", "override fun receiveNames(): Array<String>",
-            "return(kotlin.run {",
+            "return __winrtCallSiteResult",
         )
         jvm.assertExcludesAll("public actual interface IWidget")
         assertTrue(jvm, jvm.projectionCallSiteCount() > 0)

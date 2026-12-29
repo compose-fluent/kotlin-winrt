@@ -2140,7 +2140,7 @@ class KotlinProjectionMemberTest {
             "import windows.foundation.TypedEventHandler",
             "fun addChanged(handler: TypedEventHandler<IWidget?, Any?>?): EventRegistrationToken",
         )
-        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("internal class _EventSource_"))
+        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("WinRTTypedEventHandlerBinding<"))
     }
 
     @Test
@@ -2214,6 +2214,6 @@ class KotlinProjectionMemberTest {
         assertTrue(eventProjectionHelpers, normalizedHelpers.contains("handler.invoke(sender, args)"))
         assertTrue(widgetContents, widgetContents.contains("import windows.foundation.TypedEventHandler"))
         assertTrue(widgetContents, widgetContents.replace(Regex("\\s+"), " ").contains("fun addExpanding(handler: TypedEventHandler<IExpander?, ExpanderExpandingEventArgs?>?): EventRegistrationToken"))
-        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("internal class _EventSource_"))
+        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("WinRTTypedEventHandlerBinding<"))
     }
 }
