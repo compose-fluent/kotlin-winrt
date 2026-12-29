@@ -13,5 +13,6 @@ mavenPublishing { coordinates(artifactId = "winrt-runtime-contracts") }
 kotlin {
     jvm()
     mingwX64()
+    sourceSets.commonMain.dependencies { implementation(libs.kotlinx.serialization.json) }
     sourceSets.commonTest.dependencies { implementation(kotlin("test")) }
 }

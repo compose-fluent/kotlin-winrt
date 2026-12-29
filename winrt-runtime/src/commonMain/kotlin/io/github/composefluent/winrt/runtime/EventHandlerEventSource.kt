@@ -4,6 +4,7 @@ package io.github.composefluent.winrt.runtime
 
 import windows.foundation.EventRegistrationToken
 import windows.foundation.EventHandler
+import windows.foundation.TypedEventHandler
 
 private fun interface EventArgumentDecoder {
     fun decode(word: Long): Any?
@@ -153,6 +154,28 @@ abstract class WinRTEventBinding<T : Any>(entry: RawAddress? = null) {
     abstract fun createMarshaler(handler: T): WinRTDelegateHandle
     internal open fun createCompactRegistration(handler: T): RawAddress = RawAddress.Null
     internal open fun createRegistrationHost(handler: T): WinRTInspectableComObject? = null
+}
+
+/** The projection supplies the closed ABI. The state itself is the managed
+ * callback, so dispatch and subscription need no adapter or capturing lambda.
+ * As with the generated subclasses, registration uses the base defaults.
+ */
+@InternalWinRTApi
+class WinRTTypedEventHandlerBinding<S, A>(
+    private val descriptor: WinRTDelegateDescriptor,
+    entry: RawAddress,
+) : WinRTEventBinding<TypedEventHandler<S, A>>(entry) {
+    override fun createMarshaler(handler: TypedEventHandler<S, A>): WinRTDelegateHandle =
+        WinRTDelegateBridge.createEventSourceDelegate(descriptor, handler, abiEntryPoint)
+
+    override fun createEventSourceState(pointer: RawAddress, eventIndex: Int): EventSourceState<TypedEventHandler<S, A>> =
+        State(pointer, eventIndex)
+
+    private class State<S, A>(pointer: RawAddress, index: Int) :
+        EventSourceState.Callback<TypedEventHandler<S, A>>(pointer, index), TypedEventHandler<S, A> {
+        override fun createEventInvoke(): TypedEventHandler<S, A> = this
+        override fun invoke(sender: S, args: A) = forEachHandler { it(sender, args) }
+    }
 }
 
 @InternalWinRTApi
