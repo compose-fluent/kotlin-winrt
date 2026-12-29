@@ -1,20 +1,60 @@
 package io.github.composefluent.winrt.projections.generator
 
-
-import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
+import com.squareup.kotlinpoet.CodeBlock
 import io.github.composefluent.winrt.metadata.WinRTActivationShape
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryShape
+import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTNamespace
+import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.Guid
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+
+internal fun namespaceOf(name: String, vararg types: WinRTTypeDefinition) =
+    WinRTNamespace(name, types.toList())
+
+internal fun modelOf(vararg namespaces: WinRTNamespace) = WinRTMetadataModel(namespaces.toList())
+
+internal fun modelIn(namespace: String, vararg types: WinRTTypeDefinition) =
+    modelOf(namespaceOf(namespace, *types))
+
+internal fun sampleInterface(name: String, iid: String) =
+    WinRTTypeDefinition("Sample.Foundation", name, WinRTTypeKind.Interface, Guid(iid))
+
+internal fun collectionInterface(name: String, iid: String, arity: Int) =
+    WinRTTypeDefinition("Windows.Foundation.Collections", name, WinRTTypeKind.Interface, Guid(iid),
+        genericParameterCount = arity,
+    )
+
+internal fun foundationInterface(name: String, iid: String, arity: Int = 0) =
+    WinRTTypeDefinition("Windows.Foundation", name, WinRTTypeKind.Interface, Guid(iid),
+        genericParameterCount = arity,
+    )
+
+internal fun assertProjectionRejected(model: WinRTMetadataModel, diagnostic: String) {
+    val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
+    assertTrue("Expected IllegalArgumentException, got $error", error is IllegalArgumentException)
+    error?.message.orEmpty().assertContainsAll(diagnostic)
+}
+
+internal fun String.assertContainsAll(vararg snippets: String) {
+    for (snippet in snippets) {
+        if (snippet !in this) throw AssertionError("Missing `$snippet` in\n$this")
+    }
+}
+
+internal fun String.assertExcludesAll(vararg snippets: String) {
+    for (snippet in snippets) {
+        if (snippet in this) throw AssertionError("Unexpected `$snippet` in\n$this")
+    }
+}
 
 internal fun sampleWidgetInterface(iid: String = "11111111-2222-3333-4444-555555555555") = WinRTTypeDefinition(
     namespace = "Sample.Foundation",
@@ -123,10 +163,8 @@ internal fun typedAsyncSource(operation: KotlinProjectionAbiTypeBinding): String
     val reader = checkNotNull(renderer.asyncReferenceExpression(operation, CodeBlock.of("__pointer")))
     val source = reader.toString() + "\n" +
         support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).joinToString("\n") { it.contents }
-    assertTrue(source, source.contains("resultReader = { operation ->"))
-    assertTrue(source, source.contains("VftblSlots.GetResults,"))
-    assertTrue(source, source.contains("@WinRTProjectionCallSite"))
-    assertFalse(source, source.contains("__operationResultOut"))
+    source.assertContainsAll("resultReader = { operation ->", "VftblSlots.GetResults,", "@WinRTProjectionCallSite")
+    source.assertExcludesAll("__operationResultOut")
     return source.normalizedSource()
 }
 
@@ -149,13 +187,10 @@ internal fun WinRTMetadataModel.filterToWindowsDataJson(): WinRTMetadataModel =
     WinRTMetadataModel(namespaces.filter { it.name == "Windows.Data.Json" }).normalized()
 
 internal fun assertGeneratedProjectionSuppressions(contents: String) {
-    assertTrue(contents, contents.contains("@file:Suppress("))
-    assertTrue(contents, contents.contains("\"USELESS_IS_CHECK\""))
-    assertTrue(contents, contents.contains("\"USELESS_CAST\""))
-    assertTrue(contents, contents.contains("\"UNCHECKED_CAST\""))
-    assertTrue(contents, contents.contains("\"REDUNDANT_CALL_OF_CONVERSION_METHOD\""))
-    assertTrue(contents, contents.contains("\"REDUNDANT_NULLABLE\""))
-    assertTrue(contents, contents.contains("\"DEPRECATION_ERROR\""))
+    contents.assertContainsAll(
+        "@file:Suppress(", "\"USELESS_IS_CHECK\"", "\"USELESS_CAST\"", "\"UNCHECKED_CAST\"",
+        "\"REDUNDANT_CALL_OF_CONVERSION_METHOD\"", "\"REDUNDANT_NULLABLE\"", "\"DEPRECATION_ERROR\"",
+    )
 }
 
 internal fun generatedTopLevelFqns(files: List<KotlinProjectionFile>): List<String> =
@@ -174,3 +209,63 @@ internal fun generatedTopLevelFqns(files: List<KotlinProjectionFile>): List<Stri
 internal val WinRTProjectionCallSiteSlotDirection.isProjectedArrayResult: Boolean
     get() = this == WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY ||
         this == WinRTProjectionCallSiteSlotDirection.RETURN
+
+internal fun String.assertNoSlowPath() = assertExcludesAll("WinRTProjectionIntrinsic", "ComVtableInvoker")
+
+internal fun eventWithAccessors(
+    name: String,
+    delegate: String,
+    addRow: Int,
+    removeRow: Int,
+    isStatic: Boolean = false,
+) = WinRTEventDefinition(
+    name, delegate, isStatic,
+    addMethodName = "add_$name",
+    removeMethodName = "remove_$name",
+    addMethodRowId = addRow,
+    removeMethodRowId = removeRow,
+)
+
+internal fun foundationEventHandler(iid: String) =
+    WinRTTypeDefinition("Windows.Foundation", "EventHandler", WinRTTypeKind.Delegate, Guid(iid),
+        genericParameterCount = 1,
+        methods = listOf(
+            WinRTMethodDefinition("Invoke", "Unit", listOf(
+                WinRTParameterDefinition("sender", "System.Object"),
+                WinRTParameterDefinition("args", "T0"),
+            )),
+        ),
+    )
+
+internal fun sampleRuntimeClass(name: String): WinRTTypeDefinition {
+    val contract = "Sample.Foundation.I$name"
+    return WinRTTypeDefinition("Sample.Foundation", name, WinRTTypeKind.RuntimeClass,
+        defaultInterfaceName = contract,
+        implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(contract, isDefault = true)),
+    )
+}
+
+internal fun String.assertCallSiteResult(type: String, qualified: Boolean = false) {
+    val prefix = if (qualified) "io.github.composefluent.winrt.runtime." else ""
+    val call = prefix + "winRTProjectionCallSiteArguments"
+    val result = Regex("""\bval\s+\w+\s*:\s*${Regex.escape(type)}\s*=\s*${Regex.escape(call)}\s*\(""")
+    assertTrue("Expected a $type result from $call in\n$this", result.containsMatchIn(normalizedSource()))
+}
+
+internal fun widgetWithVectorModel() = modelIn("Sample.Foundation",
+    sampleWidgetInterface(),
+    WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+        defaultInterfaceName = "Sample.Foundation.IWidget",
+        implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
+            WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IVector<String>"),
+        ),
+    ),
+)
+
+internal fun widgetWithoutRefreshSlotModel() = modelIn("Sample.Foundation",
+    sampleWidgetInterface().copy(
+        methods = listOf(WinRTMethodDefinition("Refresh", "Unit")),
+    ),
+    sampleWidget(),
+)

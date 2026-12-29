@@ -1,12 +1,10 @@
 package io.github.composefluent.winrt.projections.generator
 
-
 import io.github.composefluent.winrt.metadata.WinRTActivationShape
 import io.github.composefluent.winrt.metadata.WinRTEnumMemberDefinition
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
-import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
@@ -37,54 +35,29 @@ import kotlin.io.path.isRegularFile
 class KotlinProjectionCollectionsTest {
     @Test
     fun mapped_collection_runtime_property_filter_keeps_row_id_only_unmapped_property() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IWidget",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IWidget", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555557"),
-            properties = listOf(
-                WinRTPropertyDefinition(
-                    name = "Size",
-                    typeName = "Int",
-                    getterMethodRowId = 6,
-                ),
-            ),
+            properties = listOf(WinRTPropertyDefinition("Size", "Int", getterMethodRowId = 6)),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "INameVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555558"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IVector<String>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "NameVector",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IWidget",
-                                    isDefault = true,
-                                ),
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.INameVector",
-                                ),
-                            ),
-                            properties = contract.properties,
-                        ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            sampleInterface("INameVector", "11111111-2222-3333-4444-555555555558").copy(
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Windows.Foundation.Collections.IVector<String>",
                     ),
                 ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "NameVector", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IWidget",
+                        isDefault = true,
+                    ),
+                    WinRTInterfaceImplementationDefinition(interfaceName = "Sample.Foundation.INameVector"),
+                ),
+                properties = contract.properties,
             ),
         )
 
@@ -94,40 +67,25 @@ class KotlinProjectionCollectionsTest {
             .getValue("NameVector.kt")
             .contents
 
-        assertTrue(contents, contents.contains("MutableList<String> {"))
-        assertTrue(contents, contents.contains("override val size: Int"))
+        contents.assertContainsAll("MutableList<String> {", "override val size: Int")
     }
 
     @Test
     fun generator_routes_mutable_vector_unit_calls_through_projection_intrinsic() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IFloatVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555557"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IVector<Float>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "FloatVector",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IFloatVector",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IFloatVector",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("IFloatVector", "11111111-2222-3333-4444-555555555557").copy(
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Windows.Foundation.Collections.IVector<Float>",
+                    ),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "FloatVector", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IFloatVector",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IFloatVector",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -146,13 +104,13 @@ class KotlinProjectionCollectionsTest {
                 contents.contains("WinRTListProjection.fromAbi"),
         )
         if (contents.contains("WinRTProjectionIntrinsic.callUnit(")) {
-            assertTrue(contents.contains("\"UInt32,Float\""))
-            assertTrue(contents.contains("\"Float\""))
-            assertTrue(contents.contains("IVector.Metadata.SETAT_SLOT"))
-            assertTrue(contents.contains("IVector.Metadata.INSERTAT_SLOT"))
-            assertTrue(contents.contains("IVector.Metadata.APPEND_SLOT"))
-            assertFalse(contents.contains("return WinRTProjectionIntrinsic.callUnit("))
-            assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
+            contents.assertContainsAll(
+                "\"UInt32,Float\"", "\"Float\"", "IVector.Metadata.SETAT_SLOT",
+                "IVector.Metadata.INSERTAT_SLOT", "IVector.Metadata.APPEND_SLOT",
+            )
+            contents.assertExcludesAll(
+                "return WinRTProjectionIntrinsic.callUnit(", "ComVtableInvoker.invokeGenericArgs",
+            )
         } else {
             assertTrue(contents, contents.contains("WinRTCollectionInterfaceIds.vectorSignature(WinRTTypeSignature.float32())"))
         }
@@ -160,92 +118,59 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_marks_struct_argument_unit_calls_at_the_call_points() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Point",
-                            kind = WinRTTypeKind.Struct,
-                            fields = listOf(
-                                WinRTFieldDefinition("X", "Float", rowId = 1, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                                WinRTFieldDefinition("Y", "Float", rowId = 2, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                            ),
-                            layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 8),
-                            isBlittable = true,
-                            abiSize = 8,
-                            abiAlignment = 4,
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Point", WinRTTypeKind.Struct,
+                fields = listOf(
+                    WinRTFieldDefinition("X", "Float", rowId = 1, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                    WinRTFieldDefinition("Y", "Float", rowId = 2, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                ),
+                layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 8),
+                isBlittable = true,
+                abiSize = 8,
+                abiAlignment = 4,
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "Rect", WinRTTypeKind.Struct,
+                fields = listOf(
+                    WinRTFieldDefinition("X", "Float", rowId = 3, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                    WinRTFieldDefinition("Y", "Float", rowId = 4, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                    WinRTFieldDefinition("Width", "Float", rowId = 5, offset = 8, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                    WinRTFieldDefinition("Height", "Float", rowId = 6, offset = 12, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                ),
+                layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 16),
+                isBlittable = true,
+                abiSize = 16,
+                abiAlignment = 4,
+            ),
+            sampleInterface("IEasingFunction", "11111111-2222-3333-4444-555555555558"),
+            WinRTTypeDefinition("Sample.Foundation", "EasingFunction", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IEasingFunction",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IEasingFunction",
+                        isDefault = true,
+                    ),
+                ),
+            ),
+            sampleInterface("IKeyFrameAnimation", "11111111-2222-3333-4444-555555555559").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("InsertKeyFrame", "Unit",
+                        parameters = listOf(
+                            WinRTParameterDefinition("progress", "Float"),
+                            WinRTParameterDefinition("value", "Sample.Foundation.Point"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Rect",
-                            kind = WinRTTypeKind.Struct,
-                            fields = listOf(
-                                WinRTFieldDefinition("X", "Float", rowId = 3, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                                WinRTFieldDefinition("Y", "Float", rowId = 4, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                                WinRTFieldDefinition("Width", "Float", rowId = 5, offset = 8, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                                WinRTFieldDefinition("Height", "Float", rowId = 6, offset = 12, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                            ),
-                            layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 16),
-                            isBlittable = true,
-                            abiSize = 16,
-                            abiAlignment = 4,
+                        methodRowId = 10,
+                    ),
+                    WinRTMethodDefinition("InsertKeyFrame", "Unit",
+                        parameters = listOf(
+                            WinRTParameterDefinition("progress", "Float"),
+                            WinRTParameterDefinition("value", "Sample.Foundation.Point"),
+                            WinRTParameterDefinition("easingFunction", "Sample.Foundation.EasingFunction"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IEasingFunction",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555558"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "EasingFunction",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IEasingFunction",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IEasingFunction",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IKeyFrameAnimation",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555559"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "InsertKeyFrame",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("progress", "Float"),
-                                        WinRTParameterDefinition("value", "Sample.Foundation.Point"),
-                                    ),
-                                    methodRowId = 10,
-                                ),
-                                WinRTMethodDefinition(
-                                    name = "InsertKeyFrame",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("progress", "Float"),
-                                        WinRTParameterDefinition("value", "Sample.Foundation.Point"),
-                                        WinRTParameterDefinition("easingFunction", "Sample.Foundation.EasingFunction"),
-                                    ),
-                                    methodRowId = 11,
-                                ),
-                                WinRTMethodDefinition(
-                                    name = "ClipTo",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("bounds", "Sample.Foundation.Rect"),
-                                    ),
-                                    methodRowId = 12,
-                                ),
-                            ),
-                        ),
+                        methodRowId = 11,
+                    ),
+                    WinRTMethodDefinition("ClipTo", "Unit",
+                        parameters = listOf(WinRTParameterDefinition("bounds", "Sample.Foundation.Rect")),
+                        methodRowId = 12,
                     ),
                 ),
             ),
@@ -262,75 +187,47 @@ class KotlinProjectionCollectionsTest {
         assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument3: Point = value"))
         assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument2: Rect = bounds"))
         assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument4: EasingFunction? = easingFunction"))
-        assertTrue(pointContents, pointContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
-        assertTrue(pointContents, pointContents.contains("size = 8"))
-        assertTrue(rectContents, rectContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
-        assertTrue(rectContents, rectContents.contains("size = 16"))
+        pointContents.assertContainsAll("kind = WinRTProjectionAbiTypeKind.STRUCT", "size = 8")
+        rectContents.assertContainsAll("kind = WinRTProjectionAbiTypeKind.STRUCT", "size = 16")
         assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
-        assertFalse(contents.contains("Point.Metadata"))
-        assertFalse(contents.contains("Rect.Metadata"))
-        assertFalse(contents.contains("winRTProjectionMarshaler("))
-        assertFalse(contents.contains("easingFunction as IWinRTObject"))
-        assertFalse(contents.contains("WinRTProjectionIntrinsic.callUnit("))
-        assertFalse(contents.contains("PlatformAbi.allocateBytes"))
-        assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
+        contents.assertExcludesAll(
+            "Point.Metadata", "Rect.Metadata", "winRTProjectionMarshaler(", "easingFunction as IWinRTObject",
+            "WinRTProjectionIntrinsic.callUnit(", "PlatformAbi.allocateBytes",
+            "ComVtableInvoker.invokeGenericArgs",
+        )
     }
 
     @Test
     fun generator_marks_projected_object_struct_argument_call_at_the_call_point() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Point",
-                            kind = WinRTTypeKind.Struct,
-                            fields = listOf(
-                                WinRTFieldDefinition("X", "Float", rowId = 1, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                                WinRTFieldDefinition("Y", "Float", rowId = 2, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
-                            ),
-                            layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 8),
-                            isBlittable = true,
-                            abiSize = 8,
-                            abiAlignment = 4,
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Point", WinRTTypeKind.Struct,
+                fields = listOf(
+                    WinRTFieldDefinition("X", "Float", rowId = 1, offset = 0, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                    WinRTFieldDefinition("Y", "Float", rowId = 2, offset = 4, abiSize = 4, abiAlignment = 4, isBlittable = true),
+                ),
+                layout = WinRTTypeLayout(WinRTTypeLayoutKind.Sequential, packingSize = 4, classSize = 8),
+                isBlittable = true,
+                abiSize = 8,
+                abiAlignment = 4,
+            ),
+            sampleInterface("IBrush", "11111111-2222-3333-4444-555555555560"),
+            WinRTTypeDefinition("Sample.Foundation", "Brush", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IBrush",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IBrush",
+                        isDefault = true,
+                    ),
+                ),
+            ),
+            sampleInterface("IBrushFactory", "11111111-2222-3333-4444-555555555561").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("CreateBrush", "Sample.Foundation.Brush",
+                        parameters = listOf(
+                            WinRTParameterDefinition("offset", "Float"),
+                            WinRTParameterDefinition("origin", "Sample.Foundation.Point"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IBrush",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555560"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Brush",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IBrush",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IBrush",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IBrushFactory",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555561"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "CreateBrush",
-                                    returnTypeName = "Sample.Foundation.Brush",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("offset", "Float"),
-                                        WinRTParameterDefinition("origin", "Sample.Foundation.Point"),
-                                    ),
-                                    methodRowId = 12,
-                                ),
-                            ),
-                        ),
+                        methodRowId = 12,
                     ),
                 ),
             ),
@@ -346,50 +243,34 @@ class KotlinProjectionCollectionsTest {
         assertEquals(1, contents.projectionCallSiteCount())
         assertTrue(contents, normalizedContents.contains("val __winrtCallSiteArgument2: Float = offset"))
         assertTrue(contents, normalizedContents.contains("val __winrtCallSiteArgument3: Point = origin"))
-        assertTrue(contents, normalizedContents.contains("val __winrtCallSiteResult: Brush? = winRTProjectionCallSiteArguments("))
-        assertTrue(pointContents, pointContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
-        assertTrue(pointContents, pointContents.contains("size = 8"))
+        normalizedContents.assertCallSiteResult("Brush?")
+        pointContents.assertContainsAll("kind = WinRTProjectionAbiTypeKind.STRUCT", "size = 8")
         assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
-        assertFalse(contents.contains("PlatformAbi.allocateBytes"))
-        assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
-        assertFalse(contents.contains("WinRTProjectionIntrinsic.callProjectedRuntimeClass("))
+        contents.assertExcludesAll(
+            "PlatformAbi.allocateBytes", "ComVtableInvoker.invokeGenericArgs",
+            "WinRTProjectionIntrinsic.callProjectedRuntimeClass(",
+        )
     }
 
     @Test
     fun generator_routes_struct_result_descriptor_calls_through_projection_intrinsic() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Rect",
-                            kind = WinRTTypeKind.Struct,
-                            fields = listOf(
-                                WinRTFieldDefinition("X", "Float"),
-                                WinRTFieldDefinition("Y", "Float"),
-                                WinRTFieldDefinition("Width", "Float"),
-                                WinRTFieldDefinition("Height", "Float"),
-                            ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Rect", WinRTTypeKind.Struct,
+                fields = listOf(
+                    WinRTFieldDefinition("X", "Float"),
+                    WinRTFieldDefinition("Y", "Float"),
+                    WinRTFieldDefinition("Width", "Float"),
+                    WinRTFieldDefinition("Height", "Float"),
+                ),
+            ),
+            sampleInterface("ITextBox", "11111111-2222-3333-4444-555555555576").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("GetRectFromCharacterIndex", "Sample.Foundation.Rect",
+                        parameters = listOf(
+                            WinRTParameterDefinition("charIndex", "Int"),
+                            WinRTParameterDefinition("trailingEdge", "Boolean"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "ITextBox",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555576"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "GetRectFromCharacterIndex",
-                                    returnTypeName = "Sample.Foundation.Rect",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("charIndex", "Int"),
-                                        WinRTParameterDefinition("trailingEdge", "Boolean"),
-                                    ),
-                                    methodRowId = 20,
-                                ),
-                            ),
-                        ),
+                        methodRowId = 20,
                     ),
                 ),
             ),
@@ -403,78 +284,47 @@ class KotlinProjectionCollectionsTest {
 
         assertTrue(contents.contains("private class NativeProjection("))
         assertEquals(1, contents.projectionCallSiteCount())
-        assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteResult: Rect = winRTProjectionCallSiteArguments("))
+        contents.assertCallSiteResult("Rect")
         assertTrue(rectContents, rectContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
         assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
-        assertFalse(contents.contains("WinRTProjectionIntrinsic.callStruct("))
-        assertFalse(contents.contains("Rect.Metadata"))
+        contents.assertExcludesAll("WinRTProjectionIntrinsic.callStruct(", "Rect.Metadata")
         assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument2: Int = charIndex"))
         assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument3: Boolean = trailingEdge"))
-        assertFalse(contents.contains("PlatformAbi.allocateBytes"))
-        assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
+        contents.assertExcludesAll("PlatformAbi.allocateBytes", "ComVtableInvoker.invokeGenericArgs")
     }
 
     @Test
     fun generator_marks_single_use_multi_projected_object_unit_call_at_the_call_point() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IPath",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555562"),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("IPath", "11111111-2222-3333-4444-555555555562"),
+            WinRTTypeDefinition("Sample.Foundation", "Path", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IPath",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IPath",
+                        isDefault = true,
+                    ),
+                ),
+            ),
+            sampleInterface("IEasingFunction", "11111111-2222-3333-4444-555555555563"),
+            WinRTTypeDefinition("Sample.Foundation", "EasingFunction", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IEasingFunction",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IEasingFunction",
+                        isDefault = true,
+                    ),
+                ),
+            ),
+            sampleInterface("IPathKeyFrameAnimation", "11111111-2222-3333-4444-555555555564").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("InsertKeyFrame", "Unit",
+                        parameters = listOf(
+                            WinRTParameterDefinition("progress", "Float"),
+                            WinRTParameterDefinition("path", "Sample.Foundation.Path"),
+                            WinRTParameterDefinition("easingFunction", "Sample.Foundation.EasingFunction"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Path",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IPath",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IPath",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IEasingFunction",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555563"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "EasingFunction",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IEasingFunction",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IEasingFunction",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IPathKeyFrameAnimation",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555564"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "InsertKeyFrame",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("progress", "Float"),
-                                        WinRTParameterDefinition("path", "Sample.Foundation.Path"),
-                                        WinRTParameterDefinition("easingFunction", "Sample.Foundation.EasingFunction"),
-                                    ),
-                                    methodRowId = 13,
-                                ),
-                            ),
-                        ),
+                        methodRowId = 13,
                     ),
                 ),
             ),
@@ -489,109 +339,62 @@ class KotlinProjectionCollectionsTest {
         assertEquals(1, contents.projectionCallSiteCount())
         assertTrue(contents, normalizedContents.contains("val __winrtCallSiteArgument3: Path? = path"))
         assertTrue(contents, normalizedContents.contains("val __winrtCallSiteArgument4: EasingFunction? = easingFunction"))
-        assertTrue(contents, normalizedContents.contains("val __winrtCallSiteResult: Unit = winRTProjectionCallSiteArguments("))
+        normalizedContents.assertCallSiteResult("Unit")
         assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
-        assertFalse(contents.contains("winRTProjectionMarshaler("))
-        assertFalse(contents.contains("path as IWinRTObject"))
-        assertFalse(contents.contains("easingFunction as IWinRTObject"))
-        assertFalse(contents.contains("WinRTProjectionIntrinsic.callUnit("))
-        assertFalse(contents.contains("WinRTModulePlatformAbiCall."))
-        assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
-        assertFalse(contents.contains("WinRTProjectionIntrinsic.callProjectedInterface("))
+        contents.assertExcludesAll(
+            "winRTProjectionMarshaler(", "path as IWinRTObject", "easingFunction as IWinRTObject",
+            "WinRTProjectionIntrinsic.callUnit(", "WinRTModulePlatformAbiCall.",
+            "ComVtableInvoker.invokeGenericArgs",
+            "WinRTProjectionIntrinsic.callProjectedInterface(",
+        )
     }
 
     @Test
     fun generator_uses_vector_interface_cache_for_observable_vector_runtime_collection_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation.Collections",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IIterable",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-1111-1111-1111-111111111111"),
-                            genericParameterCount = 1,
+        val model = modelOf(
+            namespaceOf("Windows.Foundation.Collections",
+                collectionInterface("IIterable", "11111111-1111-1111-1111-111111111111", 1),
+                collectionInterface("IVector", "22222222-2222-2222-2222-222222222222", 1).copy(
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Windows.Foundation.Collections.IIterable<T0>",
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-2222-2222-222222222222"),
-                            genericParameterCount = 1,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IIterable<T0>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "VectorChangedEventHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("44444444-4444-4444-4444-444444444444"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Invoke",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("sender", "Windows.Foundation.Collections.IObservableVector<T0>"),
-                                        WinRTParameterDefinition("event", "System.Object"),
-                                    ),
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IObservableVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("33333333-3333-3333-3333-333333333333"),
-                            genericParameterCount = 1,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IVector<T0>",
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "VectorChanged",
-                                    delegateTypeName = "Windows.Foundation.Collections.VectorChangedEventHandler<T0>",
-                                    addMethodName = "add_VectorChanged",
-                                    removeMethodName = "remove_VectorChanged",
-                                    addMethodRowId = 6,
-                                    removeMethodRowId = 7,
-                                ),
+                    ),
+                ),
+                WinRTTypeDefinition("Windows.Foundation.Collections", "VectorChangedEventHandler", WinRTTypeKind.Delegate,
+                    iid = Guid("44444444-4444-4444-4444-444444444444"),
+                    genericParameterCount = 1,
+                    methods = listOf(
+                        WinRTMethodDefinition("Invoke", "Unit",
+                            parameters = listOf(
+                                WinRTParameterDefinition("sender", "Windows.Foundation.Collections.IObservableVector<T0>"),
+                                WinRTParameterDefinition("event", "System.Object"),
                             ),
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "ObjectItems",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Windows.Foundation.Collections.IObservableVector`1<System.Object>",
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IObservableVector`1<System.Object>",
-                                    isDefault = true,
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "VectorChanged",
-                                    delegateTypeName = "Windows.Foundation.Collections.VectorChangedEventHandler<System.Object>",
-                                    addMethodName = "add_VectorChanged",
-                                    removeMethodName = "remove_VectorChanged",
-                                    addMethodRowId = 6,
-                                    removeMethodRowId = 7,
-                                ),
-                            ),
+                collectionInterface("IObservableVector", "33333333-3333-3333-3333-333333333333", 1).copy(
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Windows.Foundation.Collections.IVector<T0>",
                         ),
+                    ),
+                    events = listOf(
+                        eventWithAccessors("VectorChanged", "Windows.Foundation.Collections.VectorChangedEventHandler<T0>", 6, 7),
+                    ),
+                ),
+            ),
+            namespaceOf("Sample.Foundation",
+                WinRTTypeDefinition("Sample.Foundation", "ObjectItems", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Windows.Foundation.Collections.IObservableVector`1<System.Object>",
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Windows.Foundation.Collections.IObservableVector`1<System.Object>",
+                            isDefault = true,
+                        ),
+                    ),
+                    events = listOf(
+                        eventWithAccessors("VectorChanged", "Windows.Foundation.Collections.VectorChangedEventHandler<System.Object>", 6, 7),
                     ),
                 ),
             ),
@@ -603,102 +406,74 @@ class KotlinProjectionCollectionsTest {
             .getValue("ObjectItems.kt")
             .contents
 
-        assertTrue(contents, contents.contains("private val _iVector: IUnknownReference"))
-        assertTrue(contents, contents.contains("WinRTListProjection.fromAbi(_iVector.acquireOwnedPointer().asRawAddress()"))
-        assertFalse(contents, contents.contains("WinRTListProjection.fromAbi(_defaultInterface.acquireOwnedPointer().asRawAddress()"))
-        assertTrue(contents, contents.contains("override val vectorChanged: WinRTEvent<VectorChangedEventHandler<Any?>>"))
-        assertTrue(contents, contents.contains("override fun addVectorChanged(handler: VectorChangedEventHandler<Any?>?): EventRegistrationToken"))
-        assertTrue(contents, contents.contains("override fun removeVectorChanged(token: EventRegistrationToken)"))
-        assertFalse(contents, contents.contains("VECTORCHANGED_ADD_SLOT_OWNER_CACHE"))
-        assertTrue(contents, contents.contains("const val VECTORCHANGED_ADD_SLOT: Int ="))
-        assertFalse(contents, contents.contains("Metadata.acquireInterface(_inner, IObservableVector.Metadata.IID)"))
+        contents.assertContainsAll(
+            "private val _iVector: IUnknownReference",
+            "WinRTListProjection.fromAbi(_iVector.acquireOwnedPointer().asRawAddress()",
+            "override val vectorChanged: WinRTEvent<VectorChangedEventHandler<Any?>>",
+            "override fun addVectorChanged(handler: VectorChangedEventHandler<Any?>?): EventRegistrationToken",
+            "override fun removeVectorChanged(token: EventRegistrationToken)",
+            "const val VECTORCHANGED_ADD_SLOT: Int =",
+        )
+        contents.assertExcludesAll(
+            "WinRTListProjection.fromAbi(_defaultInterface.acquireOwnedPointer().asRawAddress()",
+            "VECTORCHANGED_ADD_SLOT_OWNER_CACHE",
+            "Metadata.acquireInterface(_inner, IObservableVector.Metadata.IID)",
+        )
     }
 
     @Test
     fun generator_binds_winui_bindable_observable_vector_event_on_narrow_runtime_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Interop",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "IBindableIterable",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-1111-1111-1111-111111111111"),
+        val model = modelOf(
+            namespaceOf("Microsoft.UI.Xaml.Interop",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "IBindableIterable", WinRTTypeKind.Interface,
+                    iid = Guid("11111111-1111-1111-1111-111111111111"),
+                ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "IBindableVector", WinRTTypeKind.Interface,
+                    iid = Guid("22222222-2222-2222-2222-222222222222"),
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Microsoft.UI.Xaml.Interop.IBindableIterable",
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "IBindableVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-2222-2222-222222222222"),
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Microsoft.UI.Xaml.Interop.IBindableIterable",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "BindableVectorChangedEventHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("33333333-3333-3333-3333-333333333333"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Invoke",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("vector", "Microsoft.UI.Xaml.Interop.IBindableObservableVector"),
-                                        WinRTParameterDefinition("event", "System.Object"),
-                                    ),
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "IBindableObservableVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("44444444-4444-4444-4444-444444444444"),
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Microsoft.UI.Xaml.Interop.IBindableVector",
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "VectorChanged",
-                                    delegateTypeName = "Microsoft.UI.Xaml.Interop.BindableVectorChangedEventHandler",
-                                    addMethodName = "add_VectorChanged",
-                                    removeMethodName = "remove_VectorChanged",
-                                    addMethodRowId = 6,
-                                    removeMethodRowId = 7,
-                                ),
+                    ),
+                ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "BindableVectorChangedEventHandler", WinRTTypeKind.Delegate,
+                    iid = Guid("33333333-3333-3333-3333-333333333333"),
+                    methods = listOf(
+                        WinRTMethodDefinition("Invoke", "Unit",
+                            parameters = listOf(
+                                WinRTParameterDefinition("vector", "Microsoft.UI.Xaml.Interop.IBindableObservableVector"),
+                                WinRTParameterDefinition("event", "System.Object"),
                             ),
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Controls",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Controls",
-                            name = "ItemCollection",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
-                                    isDefault = true,
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "VectorChanged",
-                                    delegateTypeName = "Microsoft.UI.Xaml.Interop.BindableVectorChangedEventHandler",
-                                    addMethodName = "add_VectorChanged",
-                                    removeMethodName = "remove_VectorChanged",
-                                ),
-                            ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "IBindableObservableVector", WinRTTypeKind.Interface,
+                    iid = Guid("44444444-4444-4444-4444-444444444444"),
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Microsoft.UI.Xaml.Interop.IBindableVector",
+                        ),
+                    ),
+                    events = listOf(
+                        eventWithAccessors("VectorChanged", "Microsoft.UI.Xaml.Interop.BindableVectorChangedEventHandler", 6, 7),
+                    ),
+                ),
+            ),
+            namespaceOf("Microsoft.UI.Xaml.Controls",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Controls", "ItemCollection", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
+                    implementedInterfaces = listOf(
+                        io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
+                            isDefault = true,
+                        ),
+                    ),
+                    events = listOf(
+                        WinRTEventDefinition(
+                            name = "VectorChanged",
+                            delegateTypeName = "Microsoft.UI.Xaml.Interop.BindableVectorChangedEventHandler",
+                            addMethodName = "add_VectorChanged",
+                            removeMethodName = "remove_VectorChanged",
                         ),
                     ),
                 ),
@@ -711,61 +486,47 @@ class KotlinProjectionCollectionsTest {
             .getValue("ItemCollection.kt")
             .contents
 
-        assertTrue(contents, contents.contains("WinRTBindableVectorProjection.fromAbi(_inner)"))
-        assertTrue(contents, contents.contains("override val vectorChanged: WinRTEvent<BindableVectorChangedEventHandler>"))
-        assertTrue(contents, contents.contains("override fun addVectorChanged(handler: BindableVectorChangedEventHandler?): EventRegistrationToken"))
-        assertTrue(contents, contents.contains("const val VECTORCHANGED_ADD_SLOT: Int ="))
-        assertFalse(contents, contents.contains("VECTORCHANGED_ADD_SLOT_OWNER_CACHE"))
+        contents.assertContainsAll(
+            "WinRTBindableVectorProjection.fromAbi(_inner)",
+            "override val vectorChanged: WinRTEvent<BindableVectorChangedEventHandler>",
+            "override fun addVectorChanged(handler: BindableVectorChangedEventHandler?): EventRegistrationToken",
+            "const val VECTORCHANGED_ADD_SLOT: Int =",
+        )
+        contents.assertExcludesAll("VECTORCHANGED_ADD_SLOT_OWNER_CACHE")
     }
 
     @Test
     fun generator_binds_external_observable_vector_event_slot_from_dependency_projection_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation.Collections",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "VectorChangedEventHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("44444444-4444-4444-4444-444444444444"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Invoke",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("sender", "Windows.Foundation.Collections.IObservableVector<T0>"),
-                                        WinRTParameterDefinition("event", "System.Object"),
-                                    ),
-                                ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation.Collections",
+                WinRTTypeDefinition("Windows.Foundation.Collections", "VectorChangedEventHandler", WinRTTypeKind.Delegate,
+                    iid = Guid("44444444-4444-4444-4444-444444444444"),
+                    genericParameterCount = 1,
+                    methods = listOf(
+                        WinRTMethodDefinition("Invoke", "Unit",
+                            parameters = listOf(
+                                WinRTParameterDefinition("sender", "Windows.Foundation.Collections.IObservableVector<T0>"),
+                                WinRTParameterDefinition("event", "System.Object"),
                             ),
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Controls",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Controls",
-                            name = "ItemCollection",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Windows.Foundation.Collections.IObservableVector<System.Object>",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IObservableVector<System.Object>",
-                                    isDefault = true,
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "VectorChanged",
-                                    delegateTypeName = "Windows.Foundation.Collections.VectorChangedEventHandler<System.Object>",
-                                    addMethodName = "add_VectorChanged",
-                                    removeMethodName = "remove_VectorChanged",
-                                ),
-                            ),
+            ),
+            namespaceOf("Microsoft.UI.Xaml.Controls",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Controls", "ItemCollection", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Windows.Foundation.Collections.IObservableVector<System.Object>",
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition(
+                            interfaceName = "Windows.Foundation.Collections.IObservableVector<System.Object>",
+                            isDefault = true,
+                        ),
+                    ),
+                    events = listOf(
+                        WinRTEventDefinition(
+                            name = "VectorChanged",
+                            delegateTypeName = "Windows.Foundation.Collections.VectorChangedEventHandler<System.Object>",
+                            addMethodName = "add_VectorChanged",
+                            removeMethodName = "remove_VectorChanged",
                         ),
                     ),
                 ),
@@ -793,10 +554,7 @@ class KotlinProjectionCollectionsTest {
         assumeTrue("Windows App SDK 2.1.0 WinMD not available at $winmd", Files.isRegularFile(winmd))
 
         val model = WinRTMetadataLoader.loadSources(
-            listOf(
-                WinRTMetadataSource.windowsSdk(version = "10.0.26100.0"),
-                WinRTMetadataSource.path(winmd),
-            ),
+            listOf(WinRTMetadataSource.windowsSdk(version = "10.0.26100.0"), WinRTMetadataSource.path(winmd)),
         ).filterProjectionSurface(
             types = setOf(
                 "Windows.Foundation.Collections.IObservableVector",
@@ -819,45 +577,25 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_projects_mapped_vector_method_and_property_returns() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IVectorProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IVectorProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555558"),
-            methods = listOf(
-                WinRTMethodDefinition(
-                    name = "items",
-                    returnTypeName = "Windows.Foundation.Collections.IVector<String>",
-                ),
-            ),
+            methods = listOf(WinRTMethodDefinition("items", "Windows.Foundation.Collections.IVector<String>")),
             properties = listOf(
-                WinRTPropertyDefinition(
-                    name = "MutableItems",
-                    typeName = "Windows.Foundation.Collections.IVector<String>",
+                WinRTPropertyDefinition("MutableItems", "Windows.Foundation.Collections.IVector<String>",
                     getterMethodName = "get_MutableItems",
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "VectorProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IVectorProvider",
-                            methods = contract.methods,
-                            properties = contract.properties,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IVectorProvider",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "VectorProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IVectorProvider",
+                methods = contract.methods,
+                properties = contract.properties,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IVectorProvider",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -868,46 +606,30 @@ class KotlinProjectionCollectionsTest {
         val contents = files.getValue("VectorProvider.kt").contents
         val support = files.combinedContents()
 
-        assertTrue(contents, contents.contains("fun items(): MutableList<String>"))
-        assertTrue(contents, contents.contains("val mutableItems: MutableList<String>"))
+        contents.assertContainsAll("fun items(): MutableList<String>", "val mutableItems: MutableList<String>")
         assertTrue(contents, contents.memberBody("override fun items").contains("_defaultInterface"))
         assertTrue(contents, contents.memberBody("override val mutableItems").contains("_defaultInterface"))
-        assertTrue(support, support.contains("WinRTListProjection.fromAbi("))
-        assertTrue(support, support.contains("WinRTReferenceValueAdapters.string"))
+        support.assertContainsAll("WinRTListProjection.fromAbi(", "WinRTReferenceValueAdapters.string")
         assertFalse(contents, contents.contains("return object : AbstractMutableList"))
 
     }
 
     @Test
     fun generator_projects_mutable_map_runtime_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "INameMap",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555559"),
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Windows.Foundation.Collections.IMap<String, Int>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "NameMap",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.INameMap",
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.INameMap",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("INameMap", "11111111-2222-3333-4444-555555555559").copy(
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Windows.Foundation.Collections.IMap<String, Int>",
+                    ),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "NameMap", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.INameMap",
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.INameMap",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -931,62 +653,39 @@ class KotlinProjectionCollectionsTest {
             contents.contains("AbstractMutableMap<String, Int>()") ||
                 contents.contains("WinRTDictionaryProjection.fromAbi"),
         )
-        assertTrue(contents, contents.contains("Iterable<Map.Entry<String, Int>>"))
-        assertTrue(contents, contents.contains("WinRTDictionaryProjection.count("))
+        contents.assertContainsAll("Iterable<Map.Entry<String, Int>>", "WinRTDictionaryProjection.count(")
         val iid = WinRTCollectionInterfaceIds.map(WinRTTypeSignature.string(), WinRTTypeSignature.int32())
         assertTrue(contents, contents.contains("Guid(\"$iid\")"))
         if (!contents.contains("WinRTDictionaryProjection.fromAbi")) {
-            assertTrue(contents, contents.contains("IMap.Metadata.HASKEY_SLOT"))
-            assertTrue(contents, contents.contains("IMap.Metadata.LOOKUP_SLOT"))
-            assertTrue(contents, contents.contains("IMap.Metadata.INSERT_SLOT"))
-            assertTrue(contents, contents.contains("IMap.Metadata.REMOVE_SLOT"))
-            assertTrue(contents, contents.contains("IMap.Metadata.CLEAR_SLOT"))
-            assertTrue(contents, contents.contains("IIterable.Metadata.FIRST_SLOT"))
-            assertTrue(contents, contents.contains("IKeyValuePair.Metadata.KEY_GETTER_SLOT"))
+            contents.assertContainsAll(
+                "IMap.Metadata.HASKEY_SLOT", "IMap.Metadata.LOOKUP_SLOT", "IMap.Metadata.INSERT_SLOT",
+                "IMap.Metadata.REMOVE_SLOT", "IMap.Metadata.CLEAR_SLOT", "IIterable.Metadata.FIRST_SLOT",
+                "IKeyValuePair.Metadata.KEY_GETTER_SLOT",
+            )
         }
     }
 
     @Test
     fun generator_projects_mapped_map_method_and_property_returns() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IMapProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IMapProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555560"),
-            methods = listOf(
-                WinRTMethodDefinition(
-                    name = "items",
-                    returnTypeName = "Windows.Foundation.Collections.IMap<String, Int>",
-                ),
-            ),
+            methods = listOf(WinRTMethodDefinition("items", "Windows.Foundation.Collections.IMap<String, Int>")),
             properties = listOf(
-                WinRTPropertyDefinition(
-                    name = "MutableItems",
-                    typeName = "Windows.Foundation.Collections.IMap<String, Int>",
+                WinRTPropertyDefinition("MutableItems", "Windows.Foundation.Collections.IMap<String, Int>",
                     getterMethodName = "get_MutableItems",
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "MapProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IMapProvider",
-                            methods = contract.methods,
-                            properties = contract.properties,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IMapProvider",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "MapProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IMapProvider",
+                methods = contract.methods,
+                properties = contract.properties,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IMapProvider",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -999,66 +698,46 @@ class KotlinProjectionCollectionsTest {
             .contents
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
-        assertTrue(contents, contents.contains("fun items(): MutableMap<String, Int>"))
-        assertTrue(contents, contents.contains("val mutableItems: MutableMap<String, Int>"))
+        contents.assertContainsAll(
+            "fun items(): MutableMap<String, Int>", "val mutableItems: MutableMap<String, Int>",
+        )
         assertEquals(2, contents.projectionCallSiteCount())
         assertTrue(contents, contents.normalizedSource().contains("returnAbiType = \"Windows.Foundation.Collections.IMap<String,Int>\""))
-        assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteResult: MutableMap<String, Int>? = winRTProjectionCallSiteArguments("))
-        assertTrue(supportContents, supportContents.contains("WinRTDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
-        assertFalse(contents, contents.contains("return object : AbstractMutableMap<String, Int>(), MutableMap<String, Int>, IWinRTObject"))
-        assertFalse(contents, contents.contains("IMap.Metadata.HASKEY_SLOT"))
-        assertFalse(contents, contents.contains("IMap.Metadata.LOOKUP_SLOT"))
-        assertFalse(contents, contents.contains("IMap.Metadata.INSERT_SLOT"))
-        assertFalse(contents, contents.contains("IMap.Metadata.REMOVE_SLOT"))
-        assertFalse(contents, contents.contains("IMap.Metadata.CLEAR_SLOT"))
+        contents.assertCallSiteResult("MutableMap<String, Int>?")
+        supportContents.assertContainsAll(
+            "WinRTDictionaryProjection.fromAbi", "role = WinRTProjectionAbiCodecRole.FROM_ABI",
+        )
+        contents.assertExcludesAll(
+            "return object : AbstractMutableMap<String, Int>(), MutableMap<String, Int>, IWinRTObject",
+            "IMap.Metadata.HASKEY_SLOT", "IMap.Metadata.LOOKUP_SLOT", "IMap.Metadata.INSERT_SLOT",
+            "IMap.Metadata.REMOVE_SLOT", "IMap.Metadata.CLEAR_SLOT",
+        )
     }
 
     @Test
     fun generator_projects_mapped_collection_method_and_property_returns() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "ICollectionProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "ICollectionProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555554"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "names",
-                    returnTypeName = "Windows.Foundation.Collections.IIterable<String>",
-                ),
-                WinRTMethodDefinition(
-                    name = "readOnlyNames",
-                    returnTypeName = "Windows.Foundation.Collections.IVectorView<String>",
-                ),
+                WinRTMethodDefinition("names", "Windows.Foundation.Collections.IIterable<String>"),
+                WinRTMethodDefinition("readOnlyNames", "Windows.Foundation.Collections.IVectorView<String>"),
             ),
             properties = listOf(
-                WinRTPropertyDefinition(
-                    name = "NameMap",
-                    typeName = "Windows.Foundation.Collections.IMapView<String, Int>",
+                WinRTPropertyDefinition("NameMap", "Windows.Foundation.Collections.IMapView<String, Int>",
                     getterMethodName = "get_NameMap",
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "CollectionProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.ICollectionProvider",
-                            methods = contract.methods,
-                            properties = contract.properties,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.ICollectionProvider",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "CollectionProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.ICollectionProvider",
+                methods = contract.methods,
+                properties = contract.properties,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.ICollectionProvider",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -1071,58 +750,45 @@ class KotlinProjectionCollectionsTest {
             .contents
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
-        assertTrue(contents, contents.contains("fun names(): Iterable<String>"))
-        assertTrue(contents, contents.contains("fun readOnlyNames(): List<String>"))
-        assertTrue(contents, contents.contains("val nameMap: Map<String, Int>"))
+        contents.assertContainsAll(
+            "fun names(): Iterable<String>", "fun readOnlyNames(): List<String>",
+            "val nameMap: Map<String, Int>",
+        )
         assertEquals(3, contents.projectionCallSiteCount())
         assertTrue(contents, contents.normalizedSource().contains("returnAbiType = \"Windows.Foundation.Collections.IIterable<String>\""))
         assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.fromAbi"))
         assertFalse(contents, contents.contains("return object : Iterable<String>, IWinRTObject"))
         assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
         assertFalse(contents, contents.contains("return object : AbstractList<String>(), List<String>, IWinRTObject"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.valueType(Int::class"))
-        assertTrue(supportContents, supportContents.contains("\"Int\", WinRTTypeSignature.int32())"))
-        assertFalse(contents, contents.contains("return object : AbstractMap<String, Int>(), Map<String, Int>, IWinRTObject"))
-        assertFalse(contents, contents.contains("IIterable.Metadata.FIRST_SLOT"))
-        assertFalse(contents, contents.contains("IVectorView.Metadata.GETAT_SLOT"))
-        assertFalse(contents, contents.contains("IMapView.Metadata.LOOKUP_SLOT"))
-        assertFalse(contents, contents.contains("IKeyValuePair.Metadata.KEY_GETTER_SLOT"))
+        supportContents.assertContainsAll(
+            "WinRTReadOnlyDictionaryProjection.fromAbi",
+            "WinRTReferenceValueAdapters.valueType(Int::class",
+            "\"Int\", WinRTTypeSignature.int32())",
+        )
+        contents.assertExcludesAll(
+            "return object : AbstractMap<String, Int>(), Map<String, Int>, IWinRTObject",
+            "IIterable.Metadata.FIRST_SLOT", "IVectorView.Metadata.GETAT_SLOT",
+            "IMapView.Metadata.LOOKUP_SLOT", "IKeyValuePair.Metadata.KEY_GETTER_SLOT",
+        )
     }
 
     @Test
     fun generator_projects_nested_mapped_collection_return_element_binding() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "INestedCollectionProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "INestedCollectionProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555556"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "items",
-                    returnTypeName = "Windows.Foundation.Collections.IVectorView<Windows.Foundation.Collections.IMapView<String, Int>>",
-                ),
+                WinRTMethodDefinition("items", "Windows.Foundation.Collections.IVectorView<Windows.Foundation.Collections.IMapView<String, Int>>"),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "NestedCollectionProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.INestedCollectionProvider",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.INestedCollectionProvider",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "NestedCollectionProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.INestedCollectionProvider",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.INestedCollectionProvider",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -1143,46 +809,31 @@ class KotlinProjectionCollectionsTest {
                 "returnAbiType = \"Windows.Foundation.Collections.IVectorView<Windows.Foundation.Collections.IMapView<String,Int>>\"",
             ),
         )
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.referenceAdapter"))
-        assertFalse(contents, contents.contains("IVectorView.Metadata.GETAT_SLOT"))
-        assertFalse(contents, contents.contains("IMapView.Metadata.LOOKUP_SLOT"))
+        supportContents.assertContainsAll(
+            "WinRTReadOnlyListProjection.fromAbi",
+            "WinRTReadOnlyDictionaryProjection.referenceAdapter",
+        )
+        contents.assertExcludesAll("IVectorView.Metadata.GETAT_SLOT", "IMapView.Metadata.LOOKUP_SLOT")
     }
 
     @Test
     fun generator_projects_interface_mapped_collection_return_element_binding() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IWidgetProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IWidgetProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555556"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "widgets",
-                    returnTypeName = "Windows.Foundation.Collections.IVectorView<Sample.Foundation.IWidget>",
-                ),
+                WinRTMethodDefinition("widgets", "Windows.Foundation.Collections.IVectorView<Sample.Foundation.IWidget>"),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidgetProvider",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IWidgetProvider",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "WidgetProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidgetProvider",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IWidgetProvider",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -1203,52 +854,35 @@ class KotlinProjectionCollectionsTest {
             ),
         )
         assertFalse(contents, contents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("IWidget.Metadata.wrap"))
-        assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
+        supportContents.assertContainsAll(
+            "WinRTReadOnlyListProjection.fromAbi", "IWidget.Metadata.wrap",
+            "role = WinRTProjectionAbiCodecRole.FROM_ABI",
+        )
     }
 
     @Test
     fun generator_uses_runtime_dictionary_projection_for_projected_value_map_returns() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IWidgetMapProvider",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IWidgetMapProvider", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555556"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "widgets",
-                    returnTypeName = "Windows.Foundation.Collections.IMap<String, Sample.Foundation.Widget>",
-                ),
+                WinRTMethodDefinition("widgets", "Windows.Foundation.Collections.IMap<String, Sample.Foundation.Widget>"),
             ),
             properties = listOf(
-                WinRTPropertyDefinition(
-                    name = "WidgetMap",
-                    typeName = "Windows.Foundation.Collections.IMapView<String, Sample.Foundation.Widget>",
+                WinRTPropertyDefinition("WidgetMap", "Windows.Foundation.Collections.IMapView<String, Sample.Foundation.Widget>",
                     getterMethodName = "get_WidgetMap",
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        sampleWidget(),
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetMapProvider",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidgetMapProvider",
-                            methods = contract.methods,
-                            properties = contract.properties,
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetMapProvider", isDefault = true),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            sampleWidget(),
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "WidgetMapProvider", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidgetMapProvider",
+                methods = contract.methods,
+                properties = contract.properties,
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetMapProvider", isDefault = true),
                 ),
             ),
         )
@@ -1260,549 +894,241 @@ class KotlinProjectionCollectionsTest {
             .contents
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
-        assertTrue(contents, contents.contains("fun widgets(): MutableMap<String, Widget?>?"))
-        assertTrue(contents, contents.contains("val widgetMap: Map<String, Widget?>?"))
+        contents.assertContainsAll(
+            "fun widgets(): MutableMap<String, Widget?>?", "val widgetMap: Map<String, Widget?>?",
+        )
         assertEquals(2, contents.projectionCallSiteCount())
-        assertTrue(supportContents, supportContents.contains("WinRTDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("Widget.Metadata.wrap"))
+        supportContents.assertContainsAll(
+            "WinRTDictionaryProjection.fromAbi", "WinRTReadOnlyDictionaryProjection.fromAbi",
+            "Widget.Metadata.wrap",
+        )
         val module = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
             .filter { it.relativePath.substringAfterLast('/').startsWith("WinRTModulePlatformAbiCall") }
             .joinToString("\n") { it.contents }
         assertTrue(module, module.contains("WinRTClosedCollectionReader<"))
         assertEquals(1, Regex("WinRTDictionaryProjection\\.ownedReader").findAll(module).count())
         assertEquals(1, Regex("WinRTReadOnlyDictionaryProjection\\.ownedReader").findAll(module).count())
-        assertFalse(contents, contents.contains("return object : AbstractMutableMap<String, Widget?>?(), MutableMap<String, Widget?>?, IWinRTObject"))
-        assertFalse(contents, contents.contains("return object : AbstractMap<String, Widget?>?(), Map<String, Widget?>?, IWinRTObject"))
+        contents.assertExcludesAll(
+            "return object : AbstractMutableMap<String, Widget?>?(), MutableMap<String, Widget?>?, IWinRTObject",
+            "return object : AbstractMap<String, Widget?>?(), Map<String, Widget?>?, IWinRTObject",
+        )
     }
 
     @Test
-    fun generator_rejects_mapped_vector_owner_unsupported_element_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IHandles",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555557"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IVector<Sample.Foundation.NativeHandle>"),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
+    fun generator_rejects_invalid_collection_owner_bindings_before_rendering() {
+        data class Case(val name: String, val iid: String, val binding: String, val diagnostic: String)
+        listOf(
+            Case("IHandles", "11111111-2222-3333-4444-555555555557",
+                "Windows.Foundation.Collections.IVector<Sample.Foundation.NativeHandle>",
                 "Generator mutable collection parity does not yet support IVector owner element Unsupported(Sample.Foundation.NativeHandle) on Sample.Foundation.IHandles.",
             ),
-        )
-    }
-
-    @Test
-    fun generator_rejects_mapped_map_owner_unsupported_key_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IHandleMap",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555558"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IMap<Sample.Foundation.NativeHandle, Int>"),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
+            Case("IHandleMap", "11111111-2222-3333-4444-555555555558",
+                "Windows.Foundation.Collections.IMap<Sample.Foundation.NativeHandle, Int>",
                 "Generator mutable collection parity does not yet support IMap owner key Unsupported(Sample.Foundation.NativeHandle) on Sample.Foundation.IHandleMap.",
             ),
-        )
-    }
-
-    @Test
-    fun generator_rejects_mapped_vector_owner_without_element_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IHandles",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555561"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IVector"),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
+            Case("IHandles", "11111111-2222-3333-4444-555555555561",
+                "Windows.Foundation.Collections.IVector",
                 "Generator mutable collection parity requires IVector owner binding on Sample.Foundation.IHandles to carry 1 type argument before projection rendering; found 0.",
             ),
-        )
+        ).forEach { case ->
+            val owner = sampleInterface(case.name, case.iid).copy(
+                implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(case.binding)),
+            )
+            assertProjectionRejected(modelIn("Sample.Foundation", owner), case.diagnostic)
+        }
     }
 
     @Test
     fun generator_rejects_mapped_map_view_return_without_value_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IMapProvider",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555562"),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Items",
-                                    typeName = "Windows.Foundation.Collections.IMapView<String>",
-                                    getterMethodName = "get_Items",
-                                    getterMethodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("IMapProvider", "11111111-2222-3333-4444-555555555562").copy(
+                properties = listOf(
+                    WinRTPropertyDefinition("Items", "Windows.Foundation.Collections.IMapView<String>",
+                        getterMethodName = "get_Items",
+                        getterMethodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IMapProvider ABI binding ITEMS_GETTER_SLOT return collection Windows.Foundation.Collections.IMapView to carry 2 type argument(s) before projection rendering; found 1.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IMapProvider ABI binding ITEMS_GETTER_SLOT return collection Windows.Foundation.Collections.IMapView to carry 2 type argument(s) before projection rendering; found 1.",
         )
     }
 
     @Test
     fun generator_rejects_mapped_key_value_pair_return_without_value_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IEntryProvider",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555563"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "getEntry",
-                                    returnTypeName = "Windows.Foundation.Collections.IKeyValuePair<String>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("IEntryProvider", "11111111-2222-3333-4444-555555555563").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("getEntry", "Windows.Foundation.Collections.IKeyValuePair<String>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IEntryProvider ABI binding GETENTRY_SLOT return key-value pair Windows.Foundation.Collections.IKeyValuePair to carry 2 type argument(s) before projection rendering; found 1.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IEntryProvider ABI binding GETENTRY_SLOT return key-value pair Windows.Foundation.Collections.IKeyValuePair to carry 2 type argument(s) before projection rendering; found 1.",
         )
     }
 
     @Test
     fun generator_rejects_mapped_key_value_pair_return_without_renderable_value_signature_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("11111111-2222-3333-4444-555555555569"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IEntryProvider",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-55555555556a"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "getEntry",
-                                    returnTypeName = "Windows.Foundation.Collections.IKeyValuePair<String, Sample.Foundation.WidgetHandler>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "WidgetHandler", WinRTTypeKind.Delegate,
+                iid = Guid("11111111-2222-3333-4444-555555555569"),
+                methods = listOf(WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit")),
+            ),
+            sampleInterface("IEntryProvider", "11111111-2222-3333-4444-55555555556a").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("getEntry", "Windows.Foundation.Collections.IKeyValuePair<String, Sample.Foundation.WidgetHandler>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IEntryProvider ABI binding GETENTRY_SLOT return key-value pair Windows.Foundation.Collections.IKeyValuePair value Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IEntryProvider ABI binding GETENTRY_SLOT return key-value pair Windows.Foundation.Collections.IKeyValuePair value Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
         )
     }
 
     @Test
     fun generator_rejects_reference_return_without_value_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555564"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "getValue",
-                                    returnTypeName = "Windows.Foundation.IReference",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555564").copy(
+                methods = listOf(WinRTMethodDefinition("getValue", "Windows.Foundation.IReference", methodRowId = 6)),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding GETVALUE_SLOT return reference Windows.Foundation.IReference to carry 1 type argument before projection rendering; found 0.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding GETVALUE_SLOT return reference Windows.Foundation.IReference to carry 1 type argument before projection rendering; found 0.",
         )
     }
 
     @Test
     fun generator_rejects_reference_return_without_renderable_element_signature_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("11111111-2222-3333-4444-555555555567"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555568"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "getValue",
-                                    returnTypeName = "Windows.Foundation.IReference<Sample.Foundation.WidgetHandler>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "WidgetHandler", WinRTTypeKind.Delegate,
+                iid = Guid("11111111-2222-3333-4444-555555555567"),
+                methods = listOf(WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit")),
+            ),
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555568").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("getValue", "Windows.Foundation.IReference<Sample.Foundation.WidgetHandler>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding GETVALUE_SLOT return reference Windows.Foundation.IReference element Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding GETVALUE_SLOT return reference Windows.Foundation.IReference element Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
         )
     }
 
     @Test
     fun generator_rejects_async_operation_without_result_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555559"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "fetchAsync",
-                                    returnTypeName = "Windows.Foundation.IAsyncOperation",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555559").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("fetchAsync", "Windows.Foundation.IAsyncOperation",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperation to carry 1 type argument(s) before projection rendering; found 0.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperation to carry 1 type argument(s) before projection rendering; found 0.",
         )
     }
 
     @Test
     fun generator_rejects_async_operation_with_progress_without_progress_type_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555560"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "fetchAsync",
-                                    returnTypeName = "Windows.Foundation.IAsyncOperationWithProgress<String>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555560").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("fetchAsync", "Windows.Foundation.IAsyncOperationWithProgress<String>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperationWithProgress to carry 2 type argument(s) before projection rendering; found 1.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperationWithProgress to carry 2 type argument(s) before projection rendering; found 1.",
         )
     }
 
     @Test
     fun generator_rejects_async_operation_without_renderable_result_signature_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("11111111-2222-3333-4444-555555555561"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555562"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "fetchAsync",
-                                    returnTypeName = "Windows.Foundation.IAsyncOperation<Sample.Foundation.WidgetHandler>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "WidgetHandler", WinRTTypeKind.Delegate,
+                iid = Guid("11111111-2222-3333-4444-555555555561"),
+                methods = listOf(WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit")),
+            ),
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555562").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("fetchAsync", "Windows.Foundation.IAsyncOperation<Sample.Foundation.WidgetHandler>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperation result Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding FETCHASYNC_SLOT return async Windows.Foundation.IAsyncOperation result Sample.Foundation.WidgetHandler to have a renderable WinRT type signature before projection rendering.",
         )
     }
 
     @Test
     fun generator_rejects_collection_parameter_without_supported_reference_adapter_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("11111111-2222-3333-4444-555555555565"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit"),
-                            ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "WidgetHandler", WinRTTypeKind.Delegate,
+                iid = Guid("11111111-2222-3333-4444-555555555565"),
+                methods = listOf(WinRTMethodDefinition(name = "Invoke", returnTypeName = "Unit")),
+            ),
+            sampleWidgetInterface("11111111-2222-3333-4444-555555555566").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("setHandlers", "Unit",
+                        parameters = listOf(
+                            WinRTParameterDefinition("handlers", "Windows.Foundation.Collections.IIterable<Sample.Foundation.WidgetHandler>"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555566"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "setHandlers",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition(
-                                            "handlers",
-                                            "Windows.Foundation.Collections.IIterable<Sample.Foundation.WidgetHandler>",
-                                        ),
-                                    ),
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+                        methodRowId = 6,
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains(
-                "Generator requires interface Sample.Foundation.IWidget ABI binding SETHANDLERS_SLOT parameter handlers collection Windows.Foundation.Collections.IIterable element Sample.Foundation.WidgetHandler to have a supported collection reference adapter before projection rendering.",
-            ),
+        assertProjectionRejected(model,
+            "Generator requires interface Sample.Foundation.IWidget ABI binding SETHANDLERS_SLOT parameter handlers collection Windows.Foundation.Collections.IIterable element Sample.Foundation.WidgetHandler to have a supported collection reference adapter before projection rendering.",
         )
     }
 
     @Test
     fun generator_marshals_projected_interface_collection_parameters_at_an_inline_call_site() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IWidgetSink",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IWidgetSink", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555556"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "setWidgets",
-                    returnTypeName = "Unit",
+                WinRTMethodDefinition("setWidgets", "Unit",
                     parameters = listOf(
-                        WinRTParameterDefinition(
-                            "widgets",
-                            "Windows.Foundation.Collections.IIterable<Sample.Foundation.IWidget>",
-                        ),
+                        WinRTParameterDefinition("widgets", "Windows.Foundation.Collections.IIterable<Sample.Foundation.IWidget>"),
                     ),
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetSink",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidgetSink",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IWidgetSink",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "WidgetSink", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidgetSink",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IWidgetSink",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -1820,67 +1146,48 @@ class KotlinProjectionCollectionsTest {
         assertEquals(1, Regex("WinRTModulePlatformAbiCall\\.callSite_").findAll(contents).count())
         assertTrue(supportContents, supportContents.normalizedSource().contains("arg0: Iterable<IWidget?>?"))
         assertFalse(contents, contents.contains("WinRTIterableProjection.createMarshaler"))
-        assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.createMarshaler"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedInterface("))
-        assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER"))
-        assertFalse(contents, contents.contains("WinRTProjectionIntrinsic.callUnit("))
-        assertTrue(contents, contents.contains("WinRTModulePlatformAbiCall.callSite_"))
+        supportContents.assertContainsAll(
+            "WinRTIterableProjection.createMarshaler",
+            "WinRTReferenceValueAdapters.generatedInterface(",
+            "role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER",
+        )
+        contents.assertContainsAll("WinRTModulePlatformAbiCall.callSite_")
+        contents.assertExcludesAll("WinRTProjectionIntrinsic.callUnit(")
         assertEquals(1, supportContents.projectionCallSiteCount())
         assertFalse(contents, contents.contains("ComVtableInvoker.invokeArgs"))
     }
 
     @Test
     fun generator_uses_runtime_class_collection_adapter_for_concrete_rcw_recovery() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IWidgetSink",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IWidgetSink", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555556"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "setWidgets",
-                    returnTypeName = "Unit",
+                WinRTMethodDefinition("setWidgets", "Unit",
                     parameters = listOf(
-                        WinRTParameterDefinition(
-                            "widgets",
-                            "Windows.Foundation.Collections.IIterable<Sample.Foundation.Widget>",
-                        ),
+                        WinRTParameterDefinition("widgets", "Windows.Foundation.Collections.IIterable<Sample.Foundation.Widget>"),
                     ),
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IWidget",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "WidgetSink",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidgetSink",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IWidgetSink",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IWidget",
+                        isDefault = true,
+                    ),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "WidgetSink", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidgetSink",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IWidgetSink",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -1901,47 +1208,32 @@ class KotlinProjectionCollectionsTest {
         assertTrue(runtimeClassContents, runtimeClassContents.contains("fun setWidgets(widgets: Iterable<Widget?>?)"))
         assertEquals(1, interfaceContents.projectionCallSiteCount())
         assertFalse(interfaceContents, interfaceContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass("))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass("))
-        assertTrue(supportContents, supportContents.contains("Widget::class"))
-        assertTrue(supportContents, supportContents.contains("Widget.Metadata.TYPE_HANDLE"))
-        assertFalse(supportContents, supportContents.contains("Widget::class, \"Sample.Foundation.Widget\""))
-        assertTrue(supportContents, supportContents.contains("Widget.Metadata.wrap(it)"))
+        supportContents.assertContainsAll(
+            "WinRTReferenceValueAdapters.generatedRuntimeClass(",
+            "Widget::class", "Widget.Metadata.TYPE_HANDLE", "Widget.Metadata.wrap(it)",
+        )
+        supportContents.assertExcludesAll("Widget::class, \"Sample.Foundation.Widget\"")
     }
 
     @Test
     fun generator_marshals_string_collection_parameters_with_runtime_value_adapter() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Foundation",
-            name = "IStringSink",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Foundation", "IStringSink", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555557"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "setNames",
-                    returnTypeName = "Unit",
+                WinRTMethodDefinition("setNames", "Unit",
                     parameters = listOf(
                         WinRTParameterDefinition("names", "Windows.Foundation.Collections.IIterable<String>"),
                     ),
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "StringSink",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IStringSink",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IStringSink", isDefault = true),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            contract,
+            WinRTTypeDefinition("Sample.Foundation", "StringSink", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IStringSink",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IStringSink", isDefault = true),
                 ),
             ),
         )
@@ -1952,43 +1244,23 @@ class KotlinProjectionCollectionsTest {
         val support = files.combinedContents()
 
         assertTrue(contents, contents.memberBody("override fun setNames").contains("_defaultInterface"))
-        assertTrue(support, support.contains("WinRTIterableProjection.createMarshaler("))
-        assertTrue(support, support.contains("WinRTReferenceValueAdapters.string"))
+        support.assertContainsAll("WinRTIterableProjection.createMarshaler(", "WinRTReferenceValueAdapters.string")
     }
 
     @Test
     fun generator_marshals_map_return_with_vector_view_value_adapter() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "TextSegment",
-                            kind = WinRTTypeKind.Struct,
-                            layout = WinRTTypeLayout(
-                                kind = WinRTTypeLayoutKind.Sequential,
-                                classSize = 8,
-                            ),
-                            fields = listOf(
-                                WinRTFieldDefinition("StartPosition", "UInt"),
-                                WinRTFieldDefinition("Length", "UInt"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IQueryResult",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555558"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "getMatchingPropertiesWithRanges",
-                                    returnTypeName = "Windows.Foundation.Collections.IMap<String, Windows.Foundation.Collections.IVectorView<Sample.Foundation.TextSegment>>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "TextSegment", WinRTTypeKind.Struct,
+                layout = WinRTTypeLayout(kind = WinRTTypeLayoutKind.Sequential, classSize = 8),
+                fields = listOf(
+                    WinRTFieldDefinition("StartPosition", "UInt"),
+                    WinRTFieldDefinition("Length", "UInt"),
+                ),
+            ),
+            sampleInterface("IQueryResult", "11111111-2222-3333-4444-555555555558").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("getMatchingPropertiesWithRanges", "Windows.Foundation.Collections.IMap<String, Windows.Foundation.Collections.IVectorView<Sample.Foundation.TextSegment>>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
@@ -2009,48 +1281,31 @@ class KotlinProjectionCollectionsTest {
                 "returnAbiType = \"Windows.Foundation.Collections.IMap<String,Windows.Foundation.Collections.IVectorView<Sample.Foundation.TextSegment>>\"",
             ),
         )
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.referenceAdapter("))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.valueType(TextSegment::class"))
-        assertTrue(supportContents, supportContents.contains("WinRTDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("MutableMap<String, List<TextSegment>?>?"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.string"))
+        supportContents.assertContainsAll(
+            "WinRTReadOnlyListProjection.referenceAdapter(",
+            "WinRTReferenceValueAdapters.valueType(TextSegment::class",
+            "WinRTDictionaryProjection.fromAbi", "MutableMap<String, List<TextSegment>?>?",
+            "WinRTReferenceValueAdapters.string",
+        )
     }
 
     @Test
     fun generator_marshals_iterable_return_with_iterable_value_adapter() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml",
-                            name = "IUIElement",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555567"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml",
-                            name = "UIElement",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Microsoft.UI.Xaml.IUIElement",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.IUIElement", isDefault = true),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml",
-                            name = "IUIElementOverrides",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555568"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "findSubElementsForTouchTargeting",
-                                    returnTypeName = "Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IIterable<Microsoft.UI.Xaml.UIElement>>",
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Microsoft.UI.Xaml",
+            WinRTTypeDefinition("Microsoft.UI.Xaml", "IUIElement", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555567"),
+            ),
+            WinRTTypeDefinition("Microsoft.UI.Xaml", "UIElement", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Microsoft.UI.Xaml.IUIElement",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.IUIElement", isDefault = true),
+                ),
+            ),
+            WinRTTypeDefinition("Microsoft.UI.Xaml", "IUIElementOverrides", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555568"),
+                methods = listOf(
+                    WinRTMethodDefinition("findSubElementsForTouchTargeting", "Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IIterable<Microsoft.UI.Xaml.UIElement>>",
+                        methodRowId = 6,
                     ),
                 ),
             ),
@@ -2065,43 +1320,29 @@ class KotlinProjectionCollectionsTest {
         assertTrue(contents, contents.contains("fun findSubElementsForTouchTargeting(): Iterable<Iterable<UIElement?>?>?"))
         assertEquals(1, contents.projectionCallSiteCount())
         assertFalse(contents, contents.contains("WinRTIterableProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.referenceAdapter"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.nullableReference("))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass(UIElement::class"))
+        supportContents.assertContainsAll(
+            "WinRTIterableProjection.fromAbi", "WinRTIterableProjection.referenceAdapter",
+            "WinRTReferenceValueAdapters.nullableReference(",
+            "WinRTReferenceValueAdapters.generatedRuntimeClass(UIElement::class",
+        )
     }
 
     @Test
     fun generator_marshals_vector_view_return_with_enum_value_adapter() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.System",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.System",
-                            name = "UserWatcherUpdateKind",
-                            kind = WinRTTypeKind.Enum,
-                            enumUnderlyingType = WinRTIntegralType.Int32,
-                            enumMembers = listOf(
-                                WinRTEnumMemberDefinition("Properties", 0u),
-                                WinRTEnumMemberDefinition("Picture", 1u),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Windows.System",
-                            name = "IUserChangedEventArgs2",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555559"),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "ChangedPropertyKinds",
-                                    typeName = "Windows.Foundation.Collections.IVectorView<Windows.System.UserWatcherUpdateKind>",
-                                    getterMethodName = "get_ChangedPropertyKinds",
-                                    getterMethodRowId = 6,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Windows.System",
+            WinRTTypeDefinition("Windows.System", "UserWatcherUpdateKind", WinRTTypeKind.Enum,
+                enumUnderlyingType = WinRTIntegralType.Int32,
+                enumMembers = listOf(
+                    WinRTEnumMemberDefinition("Properties", 0u),
+                    WinRTEnumMemberDefinition("Picture", 1u),
+                ),
+            ),
+            WinRTTypeDefinition("Windows.System", "IUserChangedEventArgs2", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555559"),
+                properties = listOf(
+                    WinRTPropertyDefinition("ChangedPropertyKinds", "Windows.Foundation.Collections.IVectorView<Windows.System.UserWatcherUpdateKind>",
+                        getterMethodName = "get_ChangedPropertyKinds",
+                        getterMethodRowId = 6,
                     ),
                 ),
             ),
@@ -2116,53 +1357,34 @@ class KotlinProjectionCollectionsTest {
         assertTrue(contents, contents.contains("val changedPropertyKinds: List<UserWatcherUpdateKind>"))
         assertEquals(1, contents.projectionCallSiteCount())
         assertFalse(contents, contents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.valueType("))
-        assertTrue(supportContents, supportContents.contains("UserWatcherUpdateKind::class"))
-        assertTrue(supportContents, supportContents.contains("WinRTTypeSignature.enum(\"Windows.System.UserWatcherUpdateKind\""))
-        assertTrue(supportContents, supportContents.contains("WinRTTypeSignature.int32())"))
+        supportContents.assertContainsAll(
+            "WinRTReadOnlyListProjection.fromAbi", "WinRTReferenceValueAdapters.valueType(",
+            "UserWatcherUpdateKind::class",
+            "WinRTTypeSignature.enum(\"Windows.System.UserWatcherUpdateKind\"",
+            "WinRTTypeSignature.int32())",
+        )
     }
 
     @Test
     fun generator_marshals_winui_bindable_collection_parameters_and_returns() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.UI",
-            name = "IBindableHost",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.UI", "IBindableHost", WinRTTypeKind.Interface,
             iid = Guid("87654321-2222-3333-4444-555555555551"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "snapshot",
-                    returnTypeName = "Windows.UI.Xaml.Interop.IBindableVectorView",
-                ),
-                WinRTMethodDefinition(
-                    name = "setItems",
-                    returnTypeName = "Unit",
-                    parameters = listOf(
-                        WinRTParameterDefinition("items", "Microsoft.UI.Xaml.Interop.IBindableVector"),
-                    ),
+                WinRTMethodDefinition("snapshot", "Windows.UI.Xaml.Interop.IBindableVectorView"),
+                WinRTMethodDefinition("setItems", "Unit",
+                    parameters = listOf(WinRTParameterDefinition("items", "Microsoft.UI.Xaml.Interop.IBindableVector")),
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.UI",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.UI",
-                            name = "BindableHost",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.UI.IBindableHost",
-                            methods = contract.methods,
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.UI.IBindableHost",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.UI",
+            contract,
+            WinRTTypeDefinition("Sample.UI", "BindableHost", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.UI.IBindableHost",
+                methods = contract.methods,
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.UI.IBindableHost",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -2173,107 +1395,61 @@ class KotlinProjectionCollectionsTest {
         val contents = files.getValue("BindableHost.kt").contents
         val support = files.combinedContents()
 
-        assertTrue(contents, contents.contains("fun snapshot(): List<Any?>"))
-        assertTrue(contents, contents.contains("fun setItems(items: MutableList<Any?>?)"))
+        contents.assertContainsAll("fun snapshot(): List<Any?>", "fun setItems(items: MutableList<Any?>?)")
         assertTrue(contents, contents.memberBody("override fun setItems").contains("_defaultInterface"))
         assertTrue(contents, contents.memberBody("override fun snapshot").contains("_defaultInterface"))
-        assertTrue(support, support.contains("WinRTBindableVectorViewProjection.fromAbi"))
-        assertTrue(support, support.contains("WinRTBindableVectorProjection.createMarshaler("))
+        support.assertContainsAll(
+            "WinRTBindableVectorViewProjection.fromAbi",
+            "WinRTBindableVectorProjection.createMarshaler(",
+        )
     }
 
     @Test
     fun generator_projects_required_notify_data_error_info_helper_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation",
-                            name = "EventHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = Guid("9de1c535-6ae1-11e0-84e1-18a905bcc53f"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Invoke",
-                                    returnTypeName = "Void",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("sender", "Object"),
-                                        WinRTParameterDefinition("args", "T0"),
-                                    ),
-                                    methodRowId = 6,
-                                ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation",
+                WinRTTypeDefinition("Windows.Foundation", "EventHandler", WinRTTypeKind.Delegate,
+                    iid = Guid("9de1c535-6ae1-11e0-84e1-18a905bcc53f"),
+                    genericParameterCount = 1,
+                    methods = listOf(
+                        WinRTMethodDefinition("Invoke", "Void",
+                            parameters = listOf(
+                                WinRTParameterDefinition("sender", "Object"),
+                                WinRTParameterDefinition("args", "T0"),
                             ),
+                            methodRowId = 6,
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Data",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Data",
-                            name = "DataErrorsChangedEventArgs",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Microsoft.UI.Xaml.Data.IDataErrorsChangedEventArgs",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.IDataErrorsChangedEventArgs", isDefault = true),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Data",
-                            name = "IDataErrorsChangedEventArgs",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("d026dd64-5f26-5f15-a86a-0dec8a431796"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Data",
-                            name = "INotifyDataErrorInfo",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("0ee6c2cc-273e-567d-bc0a-1dd87ee51eba"),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "ErrorsChanged",
-                                    delegateTypeName = "Windows.Foundation.EventHandler<Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs>",
-                                    addMethodName = "add_ErrorsChanged",
-                                    removeMethodName = "remove_ErrorsChanged",
-                                    addMethodRowId = 6,
-                                    removeMethodRowId = 7,
-                                ),
-                            ),
-                        ),
+            ),
+            namespaceOf("Microsoft.UI.Xaml.Data",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Data", "DataErrorsChangedEventArgs", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Microsoft.UI.Xaml.Data.IDataErrorsChangedEventArgs",
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.IDataErrorsChangedEventArgs", isDefault = true),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IValidatedObject",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555563"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyDataErrorInfo"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "ValidatedObject",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IValidatedObject",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IValidatedObject", isDefault = true),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "DirectValidatedObject",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Microsoft.UI.Xaml.Data.INotifyDataErrorInfo",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyDataErrorInfo", isDefault = true),
-                            ),
-                        ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Data", "IDataErrorsChangedEventArgs", WinRTTypeKind.Interface,
+                    iid = Guid("d026dd64-5f26-5f15-a86a-0dec8a431796"),
+                ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Data", "INotifyDataErrorInfo", WinRTTypeKind.Interface,
+                    iid = Guid("0ee6c2cc-273e-567d-bc0a-1dd87ee51eba"),
+                    events = listOf(
+                        eventWithAccessors("ErrorsChanged", "Windows.Foundation.EventHandler<Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs>", 6, 7),
+                    ),
+                ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("IValidatedObject", "11111111-2222-3333-4444-555555555563").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyDataErrorInfo"),
+                    ),
+                ),
+                sampleRuntimeClass("ValidatedObject"),
+                WinRTTypeDefinition("Sample.Foundation", "DirectValidatedObject", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Microsoft.UI.Xaml.Data.INotifyDataErrorInfo",
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyDataErrorInfo", isDefault = true),
                     ),
                 ),
             ),
@@ -2284,66 +1460,46 @@ class KotlinProjectionCollectionsTest {
             .associateBy { it.relativePath.substringAfterLast('/') }
         val contents = files.getValue("ValidatedObject.kt").contents
 
-        assertTrue(contents, contents.contains("INotifyDataErrorInfo {"))
-        assertTrue(contents, contents.contains("INotifyDataErrorInfoProjection.fromAbi(nativeObject)"))
-        assertTrue(contents, contents.contains("override val hasErrors: Boolean"))
-        assertTrue(contents, contents.contains("override fun getErrors(propertyName: String?): Iterable<Any?>?"))
-        assertTrue(contents, contents.contains("override fun addErrorsChanged(handler: DataErrorsChangedEventHandler)"))
-        assertTrue(contents, contents.contains("override fun removeErrorsChanged(handler: DataErrorsChangedEventHandler)"))
-        assertFalse(contents, contents.contains("INotifyDataErrorInfo.Metadata.IID"))
+        contents.assertContainsAll(
+            "INotifyDataErrorInfo {",
+            "INotifyDataErrorInfoProjection.fromAbi(nativeObject)",
+            "override val hasErrors: Boolean",
+            "override fun getErrors(propertyName: String?): Iterable<Any?>?",
+            "override fun addErrorsChanged(handler: DataErrorsChangedEventHandler)",
+            "override fun removeErrorsChanged(handler: DataErrorsChangedEventHandler)",
+        )
+        contents.assertExcludesAll("INotifyDataErrorInfo.Metadata.IID")
 
         val directContents = files.getValue("DirectValidatedObject.kt").contents
-        assertTrue(directContents, directContents.contains("INotifyDataErrorInfo {"))
-        assertTrue(directContents, directContents.contains("override val hasErrors: Boolean"))
-        assertFalse(directContents, directContents.contains("INotifyDataErrorInfo.Metadata.IID"))
+        directContents.assertContainsAll("INotifyDataErrorInfo {", "override val hasErrors: Boolean")
+        directContents.assertExcludesAll("INotifyDataErrorInfo.Metadata.IID")
 
         val eventHelpers = files.values
             .filter { file -> file.relativePath.contains("/WinRTEventProjectionHelper_") || file.relativePath.contains("/_EventSource_") }
             .joinToString("\n") { file -> file.contents }
         // The helper stores the closed EventHandler IID, not the argument's default IID.
-        assertTrue(eventHelpers, eventHelpers.contains("Guid(\"ABA7F52E-2991-5BCD-BCB8-24145B8F2649\")"))
-        assertTrue(eventHelpers, eventHelpers.contains("abiType = \"Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs\""))
-        assertFalse(eventHelpers, eventHelpers.contains("WinRTDataErrorsChangedEventArgs.Metadata"))
+        eventHelpers.assertContainsAll(
+            "Guid(\"ABA7F52E-2991-5BCD-BCB8-24145B8F2649\")",
+            "abiType = \"Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs\"",
+        )
+        eventHelpers.assertExcludesAll("WinRTDataErrorsChangedEventArgs.Metadata")
     }
 
     @Test
     fun generator_projects_required_notify_property_changed_helper_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Data",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Data",
-                            name = "INotifyPropertyChanged",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("90b17601-b065-586e-83d9-9adc3a695284"),
-                        ),
+        val model = modelOf(
+            namespaceOf("Microsoft.UI.Xaml.Data",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Data", "INotifyPropertyChanged", WinRTTypeKind.Interface,
+                    iid = Guid("90b17601-b065-586e-83d9-9adc3a695284"),
+                ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("INotifyWidget", "11111111-2222-3333-4444-555555555564").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyPropertyChanged"),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "INotifyWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555564"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Data.INotifyPropertyChanged"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "NotifyWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.INotifyWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.INotifyWidget", isDefault = true),
-                            ),
-                        ),
-                    ),
-                ),
+                sampleRuntimeClass("NotifyWidget"),
             ),
         )
 
@@ -2353,54 +1509,32 @@ class KotlinProjectionCollectionsTest {
             .getValue("NotifyWidget.kt")
             .contents
 
-        assertTrue(contents, contents.contains("INotifyPropertyChanged {"))
-        assertTrue(contents, contents.contains("INotifyPropertyChangedProjection.fromAbi(nativeObject)"))
-        assertTrue(contents, contents.contains("override fun addPropertyChanged(handler: PropertyChangedEventHandler)"))
-        assertTrue(contents, contents.contains("override fun removePropertyChanged(handler: PropertyChangedEventHandler)"))
-        assertFalse(contents, contents.contains("INotifyPropertyChanged.Metadata.IID"))
+        contents.assertContainsAll(
+            "INotifyPropertyChanged {",
+            "INotifyPropertyChangedProjection.fromAbi(nativeObject)",
+            "override fun addPropertyChanged(handler: PropertyChangedEventHandler)",
+            "override fun removePropertyChanged(handler: PropertyChangedEventHandler)",
+        )
+        contents.assertExcludesAll("INotifyPropertyChanged.Metadata.IID")
     }
 
     @Test
     fun generator_projects_required_closable_helper_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation",
-                            name = "IClosable",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("30d5a829-7fa4-4026-83bb-d75bae4ea99e"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Close", returnTypeName = "System.Void", methodRowId = 6),
-                            ),
-                        ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation",
+                foundationInterface("IClosable", "30d5a829-7fa4-4026-83bb-d75bae4ea99e").copy(
+                    methods = listOf(
+                        WinRTMethodDefinition(name = "Close", returnTypeName = "System.Void", methodRowId = 6),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IClosableOwner",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555564"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.IClosable"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "ClosableOwner",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IClosableOwner",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IClosableOwner", isDefault = true),
-                            ),
-                        ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("IClosableOwner", "11111111-2222-3333-4444-555555555564").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Windows.Foundation.IClosable"),
                     ),
                 ),
+                sampleRuntimeClass("ClosableOwner"),
             ),
         )
 
@@ -2410,44 +1544,26 @@ class KotlinProjectionCollectionsTest {
             .getValue("ClosableOwner.kt")
             .contents
 
-        assertTrue(contents, contents.contains("AutoCloseable {"))
-        assertTrue(contents, contents.contains("override fun close()"))
-        assertTrue(contents, contents.contains("WinRTClosableObject(nativeObject).close()"))
-        assertFalse(contents, contents.contains("IClosable.Metadata.IID"))
-        assertFalse(contents, contents.contains("private val _iClosable"))
-        assertFalse(contents, contents.contains("import windows.foundation.IClosable"))
+        contents.assertContainsAll(
+            "AutoCloseable {", "override fun close()", "WinRTClosableObject(nativeObject).close()",
+        )
+        contents.assertExcludesAll(
+            "IClosable.Metadata.IID", "private val _iClosable", "import windows.foundation.IClosable",
+        )
     }
 
     @Test
     fun generator_maps_projected_closable_interface_close_to_kotlin_close() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation",
-                            name = "IClosable",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("30d5a829-7fa4-4026-83bb-d75bae4ea99e"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Close", returnTypeName = "Unit", methodRowId = 6),
-                            ),
-                        ),
-                    ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation",
+                foundationInterface("IClosable", "30d5a829-7fa4-4026-83bb-d75bae4ea99e").copy(
+                    methods = listOf(WinRTMethodDefinition(name = "Close", returnTypeName = "Unit", methodRowId = 6)),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IOutputStream",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555565"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.IClosable"),
-                            ),
-                        ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("IOutputStream", "11111111-2222-3333-4444-555555555565").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Windows.Foundation.IClosable"),
                     ),
                 ),
             ),
@@ -2458,63 +1574,38 @@ class KotlinProjectionCollectionsTest {
             .associateBy { it.relativePath.substringAfterLast('/') }
         val contents = filesByName.getValue("IOutputStream.kt").contents
 
-        assertTrue(contents, contents.contains("public interface IOutputStream : AutoCloseable"))
-        assertTrue(contents, contents.contains("private class NativeProjection("))
-        assertTrue(contents, contents.contains("fun wrap(instance: IUnknownReference): IOutputStream = NativeProjection(instance)"))
-        assertFalse(contents, contents.contains("override fun Close()"))
-        assertFalse(contents, contents.contains("AutoCloseable.Metadata"))
+        contents.assertContainsAll(
+            "public interface IOutputStream : AutoCloseable",
+            "private class NativeProjection(",
+            "fun wrap(instance: IUnknownReference): IOutputStream = NativeProjection(instance)",
+        )
+        contents.assertExcludesAll("override fun Close()", "AutoCloseable.Metadata")
     }
 
     @Test
     fun generator_marks_default_interface_cache_open_and_override_across_runtime_class_hierarchy() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IBaseWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555566"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IDerivedWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555567"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "BaseWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IBaseWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IBaseWidget", isDefault = true),
-                            ),
-                            isSealedType = false,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "RootWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            baseTypeName = "Object",
-                            defaultInterfaceName = "Sample.Foundation.IBaseWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IBaseWidget", isDefault = true),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "DerivedWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            baseTypeName = "Sample.Foundation.BaseWidget",
-                            defaultInterfaceName = "Sample.Foundation.IDerivedWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IDerivedWidget", isDefault = true),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            sampleInterface("IBaseWidget", "11111111-2222-3333-4444-555555555566"),
+            sampleInterface("IDerivedWidget", "11111111-2222-3333-4444-555555555567"),
+            WinRTTypeDefinition("Sample.Foundation", "BaseWidget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IBaseWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IBaseWidget", isDefault = true),
+                ),
+                isSealedType = false,
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "RootWidget", WinRTTypeKind.RuntimeClass,
+                baseTypeName = "Object",
+                defaultInterfaceName = "Sample.Foundation.IBaseWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IBaseWidget", isDefault = true),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "DerivedWidget", WinRTTypeKind.RuntimeClass,
+                baseTypeName = "Sample.Foundation.BaseWidget",
+                defaultInterfaceName = "Sample.Foundation.IDerivedWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IDerivedWidget", isDefault = true),
                 ),
             ),
         )
@@ -2530,51 +1621,25 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_projects_required_bindable_vector_helper_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Microsoft.UI.Xaml.Interop",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "IBindableIterable",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555571"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Interop",
-                            name = "IBindableVector",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555572"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Interop.IBindableIterable"),
-                            ),
-                        ),
+        val model = modelOf(
+            namespaceOf("Microsoft.UI.Xaml.Interop",
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "IBindableIterable", WinRTTypeKind.Interface,
+                    iid = Guid("11111111-2222-3333-4444-555555555571"),
+                ),
+                WinRTTypeDefinition("Microsoft.UI.Xaml.Interop", "IBindableVector", WinRTTypeKind.Interface,
+                    iid = Guid("11111111-2222-3333-4444-555555555572"),
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Interop.IBindableIterable"),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IBindableOwner",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555573"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Interop.IBindableVector"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "BindableOwner",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IBindableOwner",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IBindableOwner", isDefault = true),
-                            ),
-                        ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("IBindableOwner", "11111111-2222-3333-4444-555555555573").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Microsoft.UI.Xaml.Interop.IBindableVector"),
                     ),
                 ),
+                sampleRuntimeClass("BindableOwner"),
             ),
         )
 
@@ -2584,69 +1649,41 @@ class KotlinProjectionCollectionsTest {
             .getValue("BindableOwner.kt")
             .contents
 
-        assertTrue(contents, contents.contains("MutableList<Any?> {"))
-        assertTrue(contents, contents.contains("override fun `set`(index: Int, element: Any?): Any?"))
-        assertTrue(contents, contents.contains("override fun add(index: Int, element: Any?)"))
-        assertTrue(contents, contents.contains("WinRTBindableVectorProjection"))
-        assertFalse(contents, contents.contains("Iterable<Any?>,"))
+        contents.assertContainsAll(
+            "MutableList<Any?> {",
+            "override fun `set`(index: Int, element: Any?): Any?",
+            "override fun add(index: Int, element: Any?)", "WinRTBindableVectorProjection",
+        )
+        contents.assertExcludesAll("Iterable<Any?>,")
     }
 
     @Test
     fun generator_projects_required_iterator_helper_surface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation.Collections",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IIterator",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555581"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "MoveNext", returnTypeName = "Boolean", methodRowId = 8),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Current",
-                                    typeName = "T0",
-                                    getterMethodName = "get_Current",
-                                    getterMethodRowId = 6,
-                                ),
-                                WinRTPropertyDefinition(
-                                    name = "HasCurrent",
-                                    typeName = "Boolean",
-                                    getterMethodName = "get_HasCurrent",
-                                    getterMethodRowId = 7,
-                                ),
-                            ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation.Collections",
+                collectionInterface("IIterator", "11111111-2222-3333-4444-555555555581", 1).copy(
+                    methods = listOf(
+                        WinRTMethodDefinition(name = "MoveNext", returnTypeName = "Boolean", methodRowId = 8),
+                    ),
+                    properties = listOf(
+                        WinRTPropertyDefinition("Current", "T0",
+                            getterMethodName = "get_Current",
+                            getterMethodRowId = 6,
+                        ),
+                        WinRTPropertyDefinition("HasCurrent", "Boolean",
+                            getterMethodName = "get_HasCurrent",
+                            getterMethodRowId = 7,
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IStringIteratorOwner",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555582"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IIterator<String>"),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "StringIteratorOwner",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IStringIteratorOwner",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IStringIteratorOwner", isDefault = true),
-                            ),
-                        ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("IStringIteratorOwner", "11111111-2222-3333-4444-555555555582").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Windows.Foundation.Collections.IIterator<String>"),
                     ),
                 ),
+                sampleRuntimeClass("StringIteratorOwner"),
             ),
         )
 
@@ -2656,117 +1693,63 @@ class KotlinProjectionCollectionsTest {
             .getValue("StringIteratorOwner.kt")
             .contents
 
-        assertTrue(contents, contents.contains("Iterator<String> {"))
-        assertFalse(contents, contents.contains("import java.util.NoSuchElementException"))
-        assertTrue(contents, contents.contains("throw NoSuchElementException()"))
-        assertTrue(contents, contents.contains("override fun hasNext(): Boolean"))
-        assertTrue(contents, contents.contains("override fun next(): String"))
-        assertTrue(contents, contents.contains("IIterator.Metadata.CURRENT_GETTER_SLOT"))
-        assertTrue(contents, contents.contains("IIterator.Metadata.HASCURRENT_GETTER_SLOT"))
-        assertTrue(contents, contents.contains("IIterator.Metadata.MOVENEXT_SLOT"))
-        assertTrue(contents, contents.contains("Metadata.acquireInterface("))
-        assertTrue(contents, contents.contains("ParameterizedInterfaceId.createFromSignature("))
-        assertTrue(contents, contents.contains("WinRTCollectionInterfaceIds.iteratorSignature(WinRTTypeSignature.string())"))
-        assertFalse(contents, contents.contains("Metadata.acquireInterface(_inner, IIterator.Metadata.IID)"))
-        assertFalse(contents, contents.contains("override val current: String"))
-        assertFalse(contents, contents.contains("override val hasCurrent: Boolean"))
-        assertFalse(contents, contents.contains("override fun MoveNext"))
+        contents.assertContainsAll(
+            "Iterator<String> {", "throw NoSuchElementException()", "override fun hasNext(): Boolean",
+            "override fun next(): String", "IIterator.Metadata.CURRENT_GETTER_SLOT",
+            "IIterator.Metadata.HASCURRENT_GETTER_SLOT", "IIterator.Metadata.MOVENEXT_SLOT",
+            "Metadata.acquireInterface(", "ParameterizedInterfaceId.createFromSignature(",
+            "WinRTCollectionInterfaceIds.iteratorSignature(WinRTTypeSignature.string())",
+        )
+        contents.assertExcludesAll(
+            "import java.util.NoSuchElementException",
+            "Metadata.acquireInterface(_inner, IIterator.Metadata.IID)",
+            "override val current: String", "override val hasCurrent: Boolean", "override fun MoveNext",
+        )
     }
 
     @Test
     fun generator_resolves_required_iterator_projected_runtime_class_elements() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Windows.Foundation.Collections",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IKeyValuePair",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555583"),
-                            genericParameterCount = 2,
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Key",
-                                    typeName = "T0",
-                                    getterMethodName = "get_Key",
-                                    getterMethodRowId = 6,
-                                ),
-                                WinRTPropertyDefinition(
-                                    name = "Value",
-                                    typeName = "T1",
-                                    getterMethodName = "get_Value",
-                                    getterMethodRowId = 7,
-                                ),
-                            ),
+        val model = modelOf(
+            namespaceOf("Windows.Foundation.Collections",
+                collectionInterface("IKeyValuePair", "11111111-2222-3333-4444-555555555583", 2).copy(
+                    properties = listOf(
+                        WinRTPropertyDefinition("Key", "T0",
+                            getterMethodName = "get_Key",
+                            getterMethodRowId = 6,
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation.Collections",
-                            name = "IIterator",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555584"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "MoveNext", returnTypeName = "Boolean", methodRowId = 8),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Current",
-                                    typeName = "T0",
-                                    getterMethodName = "get_Current",
-                                    getterMethodRowId = 6,
-                                ),
-                                WinRTPropertyDefinition(
-                                    name = "HasCurrent",
-                                    typeName = "Boolean",
-                                    getterMethodName = "get_HasCurrent",
-                                    getterMethodRowId = 7,
-                                ),
-                            ),
+                        WinRTPropertyDefinition("Value", "T1",
+                            getterMethodName = "get_Value",
+                            getterMethodRowId = 7,
                         ),
                     ),
                 ),
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "INamedResource",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555585"),
+                collectionInterface("IIterator", "11111111-2222-3333-4444-555555555584", 1).copy(
+                    methods = listOf(
+                        WinRTMethodDefinition(name = "MoveNext", returnTypeName = "Boolean", methodRowId = 8),
+                    ),
+                    properties = listOf(
+                        WinRTPropertyDefinition("Current", "T0",
+                            getterMethodName = "get_Current",
+                            getterMethodRowId = 6,
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "NamedResource",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.INamedResource",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.INamedResource", isDefault = true),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IResourceIteratorOwner",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555586"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition(
-                                    "Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<String, Sample.Foundation.NamedResource>>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "ResourceIteratorOwner",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IResourceIteratorOwner",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IResourceIteratorOwner", isDefault = true),
-                            ),
+                        WinRTPropertyDefinition("HasCurrent", "Boolean",
+                            getterMethodName = "get_HasCurrent",
+                            getterMethodRowId = 7,
                         ),
                     ),
                 ),
+            ),
+            namespaceOf("Sample.Foundation",
+                sampleInterface("INamedResource", "11111111-2222-3333-4444-555555555585"),
+                sampleRuntimeClass("NamedResource"),
+                sampleInterface("IResourceIteratorOwner", "11111111-2222-3333-4444-555555555586").copy(
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition(
+                            "Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<String, Sample.Foundation.NamedResource>>",
+                        ),
+                    ),
+                ),
+                sampleRuntimeClass("ResourceIteratorOwner"),
             ),
         )
 
@@ -2785,60 +1768,40 @@ class KotlinProjectionCollectionsTest {
                 "returnAbiType = \"Windows.Foundation.Collections.IKeyValuePair<String,Sample.Foundation.NamedResource>\"",
             ),
         )
-        assertTrue(generatedContents, generatedContents.contains("internal object WinRTClosedProjection_IKeyValuePair_"))
-        assertTrue(generatedContents, generatedContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
-        assertTrue(generatedContents, generatedContents.contains("NamedResource.Metadata.wrap"))
+        generatedContents.assertContainsAll(
+            "internal object WinRTClosedProjection_IKeyValuePair_",
+            "role = WinRTProjectionAbiCodecRole.FROM_ABI", "NamedResource.Metadata.wrap",
+        )
         assertFalse(contents, contents.contains("Unsupported"))
     }
 
     @Test
     fun generator_substitutes_required_interface_generic_closure_members() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IBox",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555561"),
-                            genericParameterCount = 1,
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "current", returnTypeName = "T0", methodRowId = 6),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "BoxValue",
-                                    typeName = "T0",
-                                    getterMethodName = "get_BoxValue",
-                                    getterMethodRowId = 7,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IStringBox",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555562"),
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IBox<String>",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "StringBox",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IStringBox",
-                            implementedInterfaces = listOf(
-                                io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
-                                    interfaceName = "Sample.Foundation.IStringBox",
-                                    isDefault = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "IBox", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555561"),
+                genericParameterCount = 1,
+                methods = listOf(WinRTMethodDefinition(name = "current", returnTypeName = "T0", methodRowId = 6)),
+                properties = listOf(
+                    WinRTPropertyDefinition("BoxValue", "T0",
+                        getterMethodName = "get_BoxValue",
+                        getterMethodRowId = 7,
+                    ),
+                ),
+            ),
+            sampleInterface("IStringBox", "11111111-2222-3333-4444-555555555562").copy(
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IBox<String>",
+                    ),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Foundation", "StringBox", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IStringBox",
+                implementedInterfaces = listOf(
+                    io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition(
+                        interfaceName = "Sample.Foundation.IStringBox",
+                        isDefault = true,
                     ),
                 ),
             ),
@@ -2850,33 +1813,22 @@ class KotlinProjectionCollectionsTest {
             .getValue("StringBox.kt")
             .contents
 
-        assertTrue(contents, contents.contains("override fun current(): String"))
-        assertTrue(contents, contents.contains("override val boxValue: String"))
-        assertTrue(contents, contents.contains("Metadata.acquireInterface(nativeObject,"))
+        contents.assertContainsAll(
+            "override fun current(): String", "override val boxValue: String",
+            "Metadata.acquireInterface(nativeObject,",
+        )
         val iid = ParameterizedInterfaceId.createFromSignature(
             WinRTTypeSignature.parameterizedInterface(Guid("11111111-2222-3333-4444-555555555561"), WinRTTypeSignature.string()),
         )
-        assertTrue(contents, contents.contains("Guid(\"$iid\")"))
-        assertFalse(contents, contents.contains("Metadata.acquireInterface(_inner, IBox.Metadata.IID)"))
-        assertTrue(contents, contents.contains("_iBox"))
-        assertFalse(contents, contents.contains("T0"))
+        contents.assertContainsAll("Guid(\"$iid\")", "_iBox")
+        contents.assertExcludesAll("Metadata.acquireInterface(_inner, IBox.Metadata.IID)", "T0")
     }
 
     @Test
     fun planner_rejects_interface_surface_without_iid() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            methods = listOf(WinRTMethodDefinition(name = "ping", returnTypeName = "Unit")),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "IWidget", WinRTTypeKind.Interface,
+                methods = listOf(WinRTMethodDefinition(name = "ping", returnTypeName = "Unit")),
             ),
         )
 
@@ -2889,24 +1841,12 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_static_runtime_surface_without_static_interface_metadata() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "create",
-                                    returnTypeName = "Widget",
-                                    parameters = listOf(WinRTParameterDefinition("name", "String")),
-                                    isStatic = true,
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                methods = listOf(
+                    WinRTMethodDefinition("create", "Widget",
+                        parameters = listOf(WinRTParameterDefinition("name", "String")),
+                        isStatic = true,
                     ),
                 ),
             ),
@@ -2921,26 +1861,10 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_static_runtime_surface_without_static_interface_iid() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetStatics",
-                            kind = WinRTTypeKind.Interface,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            activation = WinRTActivationShape(
-                                staticInterfaceNames = listOf("Sample.Foundation.IWidgetStatics"),
-                            ),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "IWidgetStatics", WinRTTypeKind.Interface),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                activation = WinRTActivationShape(staticInterfaceNames = listOf("Sample.Foundation.IWidgetStatics")),
             ),
         )
 
@@ -2956,21 +1880,9 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_static_runtime_surface_without_static_interface_definition() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            activation = WinRTActivationShape(
-                                staticInterfaceNames = listOf("Sample.Foundation.IWidgetStatics"),
-                            ),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                activation = WinRTActivationShape(staticInterfaceNames = listOf("Sample.Foundation.IWidgetStatics")),
             ),
         )
 
@@ -2986,63 +1898,39 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_emits_factory_convenience_constructor_for_runtime_class_with_default_and_factory_activatable_metadata() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Xaml",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "DependencyProperty",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Xaml.IDependencyProperty",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Xaml.IDependencyProperty", isDefault = true),
-                            ),
+        val model = modelIn("Sample.Xaml",
+            WinRTTypeDefinition("Sample.Xaml", "DependencyProperty", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Xaml.IDependencyProperty",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Xaml.IDependencyProperty", isDefault = true),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "IDependencyProperty", WinRTTypeKind.Interface,
+                iid = Guid("33333333-2222-3333-4444-555555555555"),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "ISetterFactory", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555555"),
+                methods = listOf(
+                    WinRTMethodDefinition("CreateInstance", "Sample.Xaml.Setter",
+                        parameters = listOf(
+                            WinRTParameterDefinition("property", "Sample.Xaml.DependencyProperty"),
+                            WinRTParameterDefinition("value", "System.Object"),
                         ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "IDependencyProperty",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("33333333-2222-3333-4444-555555555555"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "ISetterFactory",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555555"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "CreateInstance",
-                                    returnTypeName = "Sample.Xaml.Setter",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("property", "Sample.Xaml.DependencyProperty"),
-                                        WinRTParameterDefinition("value", "System.Object"),
-                                    ),
-                                    methodRowId = 6,
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "ISetter",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-3333-4444-555555555555"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "Setter",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Xaml.ISetter",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Xaml.ISetter", isDefault = true),
-                            ),
-                            activation = WinRTActivationShape(
-                                isActivatable = true,
-                                activatableFactoryInterfaceName = "Sample.Xaml.ISetterFactory",
-                            ),
-                        ),
+                        methodRowId = 6,
                     ),
+                ),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "ISetter", WinRTTypeKind.Interface,
+                iid = Guid("22222222-2222-3333-4444-555555555555"),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "Setter", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Xaml.ISetter",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Xaml.ISetter", isDefault = true),
+                ),
+                activation = WinRTActivationShape(
+                    isActivatable = true,
+                    activatableFactoryInterfaceName = "Sample.Xaml.ISetterFactory",
                 ),
             ),
         )
@@ -3053,46 +1941,42 @@ class KotlinProjectionCollectionsTest {
             .getValue("Setter.kt")
             .contents
 
-        assertTrue(setterContents.contains("public constructor() :"))
-        assertTrue(setterContents.contains("this(ActivationFactory.activate(), kotlin.Unit)"))
-        assertTrue(setterContents.contains("private val _activationFactory: ActivationFactoryReference ="))
+        setterContents.assertContainsAll(
+            "public constructor() :",
+            "this(ActivationFactory.activate(), kotlin.Unit)",
+            "private val _activationFactory: ActivationFactoryReference =",
+        )
         assertTrue(
             setterContents,
             setterContents.contains(
                 "_activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID)",
             ),
         )
-        assertFalse(setterContents.contains("ActivationFactoryReference by lazy"))
-        assertFalse(setterContents.contains("ActivationFactory.activateInstance(Metadata.TYPE_NAME)"))
+        setterContents.assertExcludesAll(
+            "ActivationFactoryReference by lazy",
+            "ActivationFactory.activateInstance(Metadata.TYPE_NAME)",
+        )
         assertTrue(
             setterContents,
             setterContents.contains(
                 "public constructor(`property`: DependencyProperty?, `value`: Any?) :",
             ),
         )
-        assertTrue(setterContents.contains("this(ActivationFactory.createInstance(property, value), kotlin.Unit)"))
-        assertTrue(setterContents.contains("public const val FACTORY_INTERFACE: String = \"Sample.Xaml.ISetterFactory\""))
-        assertTrue(setterContents.contains("internal fun createInstance(`property`: DependencyProperty?, `value`: Any?):"))
-        assertTrue(setterContents.contains("IInspectableReference"))
+        setterContents.assertContainsAll(
+            "this(ActivationFactory.createInstance(property, value), kotlin.Unit)",
+            "public const val FACTORY_INTERFACE: String = \"Sample.Xaml.ISetterFactory\"",
+            "internal fun createInstance(`property`: DependencyProperty?, `value`: Any?):",
+            "IInspectableReference",
+        )
     }
 
     @Test
     fun generator_rejects_activatable_runtime_surface_without_factory_interface_definition() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            activation = WinRTActivationShape(
-                                isActivatable = true,
-                                activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                activation = WinRTActivationShape(
+                    isActivatable = true,
+                    activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
                 ),
             ),
         )
@@ -3109,26 +1993,12 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_activatable_runtime_surface_without_factory_interface_iid() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetFactory",
-                            kind = WinRTTypeKind.Interface,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            activation = WinRTActivationShape(
-                                isActivatable = true,
-                                activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "IWidgetFactory", WinRTTypeKind.Interface),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                activation = WinRTActivationShape(
+                    isActivatable = true,
+                    activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
                 ),
             ),
         )
@@ -3145,71 +2015,35 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_activatable_factory_create_interface_unsupported_parameter_before_projection_rendering() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            activation = WinRTActivationShape(
-                                isActivatable = true,
-                                activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetFactory",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555563"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "CreateInstance",
-                                    returnTypeName = "Sample.Foundation.Widget",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition("handle", "Sample.Foundation.NativeHandle"),
-                                    ),
-                                ),
-                            ),
-                        ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                activation = WinRTActivationShape(
+                    isActivatable = true,
+                    activatableFactoryInterfaceName = "Sample.Foundation.IWidgetFactory",
+                ),
+            ),
+            sampleInterface("IWidgetFactory", "11111111-2222-3333-4444-555555555563").copy(
+                methods = listOf(
+                    WinRTMethodDefinition("CreateInstance", "Sample.Foundation.Widget",
+                        parameters = listOf(WinRTParameterDefinition("handle", "Sample.Foundation.NativeHandle")),
                     ),
                 ),
             ),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message.contains("requires interface Sample.Foundation.IWidgetFactory ABI binding CREATEINSTANCE_SLOT parameter handle to use supported ABI metadata before projection rendering; found Unsupported(Sample.Foundation.NativeHandle)"),
+        assertProjectionRejected(model,
+            "requires interface Sample.Foundation.IWidgetFactory ABI binding CREATEINSTANCE_SLOT parameter handle to use supported ABI metadata before projection rendering; found Unsupported(Sample.Foundation.NativeHandle)",
         )
     }
 
     @Test
     fun generator_rejects_instance_runtime_surface_without_default_interface_definition() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "getTitle", returnTypeName = "String"),
-                            ),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                methods = listOf(WinRTMethodDefinition(name = "getTitle", returnTypeName = "String")),
             ),
         )
 
@@ -3225,27 +2059,11 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_instance_runtime_surface_without_default_interface_iid() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "getTitle", returnTypeName = "String"),
-                            ),
-                        ),
-                    ),
-                ),
+        val model = modelIn("Sample.Foundation",
+            WinRTTypeDefinition("Sample.Foundation", "IWidget", WinRTTypeKind.Interface),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                methods = listOf(WinRTMethodDefinition(name = "getTitle", returnTypeName = "String")),
             ),
         )
 
@@ -3262,23 +2080,13 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_runtime_surface_without_implemented_interface_definition() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetExtra"),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetExtra"),
                 ),
             ),
         )
@@ -3295,34 +2103,18 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_omits_explicitly_excluded_runtime_implemented_interface() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Xaml",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "IXamlRoot",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555555"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "IXamlRoot3",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-3333-4444-555555555555"),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "XamlRoot",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Xaml.IXamlRoot",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot", isDefault = true),
-                                WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot3"),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Xaml",
+            WinRTTypeDefinition("Sample.Xaml", "IXamlRoot", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555555"),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "IXamlRoot3", WinRTTypeKind.Interface,
+                iid = Guid("22222222-2222-3333-4444-555555555555"),
+            ),
+            WinRTTypeDefinition("Sample.Xaml", "XamlRoot", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Xaml.IXamlRoot",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot", isDefault = true),
+                    WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot3"),
                 ),
             ),
         )
@@ -3344,47 +2136,27 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_omits_member_that_references_explicitly_excluded_type() {
-        val contract = WinRTTypeDefinition(
-            namespace = "Sample.Xaml",
-            name = "IXamlRoot",
-            kind = WinRTTypeKind.Interface,
+        val contract = WinRTTypeDefinition("Sample.Xaml", "IXamlRoot", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555555"),
             methods = listOf(
-                WinRTMethodDefinition(
-                    name = "GetCoordinateConverter",
-                    returnTypeName = "Sample.Content.ContentCoordinateConverter",
+                WinRTMethodDefinition("GetCoordinateConverter", "Sample.Content.ContentCoordinateConverter",
                     methodRowId = 6,
                 ),
             ),
         )
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Xaml",
-                    types = listOf(
-                        contract,
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Xaml",
-                            name = "XamlRoot",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Xaml.IXamlRoot",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot", isDefault = true),
-                            ),
-                            methods = contract.methods,
-                        ),
+        val model = modelOf(
+            namespaceOf("Sample.Xaml",
+                contract,
+                WinRTTypeDefinition("Sample.Xaml", "XamlRoot", WinRTTypeKind.RuntimeClass,
+                    defaultInterfaceName = "Sample.Xaml.IXamlRoot",
+                    implementedInterfaces = listOf(
+                        WinRTInterfaceImplementationDefinition("Sample.Xaml.IXamlRoot", isDefault = true),
                     ),
+                    methods = contract.methods,
                 ),
-                WinRTNamespace(
-                    name = "Sample.Content",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Content",
-                            name = "ContentCoordinateConverter",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
+            ),
+            namespaceOf("Sample.Content",
+                WinRTTypeDefinition("Sample.Content", "ContentCoordinateConverter", WinRTTypeKind.RuntimeClass),
             ),
         )
 
@@ -3405,28 +2177,14 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_runtime_surface_without_implemented_interface_iid() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        sampleWidgetInterface(),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetExtra",
-                            kind = WinRTTypeKind.Interface,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            defaultInterfaceName = "Sample.Foundation.IWidget",
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetExtra"),
-                            ),
-                        ),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface(),
+            WinRTTypeDefinition("Sample.Foundation", "IWidgetExtra", WinRTTypeKind.Interface),
+            WinRTTypeDefinition("Sample.Foundation", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "Sample.Foundation.IWidget",
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetExtra"),
                 ),
             ),
         )
@@ -3443,35 +2201,17 @@ class KotlinProjectionCollectionsTest {
 
     @Test
     fun generator_rejects_runtime_surface_without_required_interface_definition() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555555"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetRequired"),
-                            ),
-                        ),
-                        sampleWidget(),
-                    ),
+        val model = modelIn("Sample.Foundation",
+            sampleWidgetInterface().copy(
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetRequired"),
                 ),
             ),
+            sampleWidget(),
         )
 
-        val error = runCatching { KotlinProjectionGenerator().generate(model) }.exceptionOrNull()
-        val message = error?.message.orEmpty()
-
-        assertNotNull(error)
-        assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            message,
-            message
-                .contains("requires interface Sample.Foundation.IWidget required interface Sample.Foundation.IWidgetRequired to be present in the metadata model"),
+        assertProjectionRejected(model,
+            "requires interface Sample.Foundation.IWidget required interface Sample.Foundation.IWidgetRequired to be present in the metadata model",
         )
     }
 }
