@@ -168,10 +168,28 @@ abstract class PackageReferencesConfigurationSupport @Inject constructor(
 
 }
 
+abstract class WindowsShrinkConfiguration {
+    /** JVM producers use direct class literals by default. Set to "shrinkable" for name-based registration. */
+    abstract val registrationMode: Property<String>
+    /** JVM binary names used only by dynamically loaded markup. */
+    abstract val keepTypes: org.gradle.api.provider.SetProperty<String>
+    /** Kotlin package names, including their subpackages. */
+    abstract val keepNamespaces: org.gradle.api.provider.SetProperty<String>
+    abstract val preserveAllXamlControls: Property<Boolean>
+}
+
 abstract class WindowsExtension @Inject constructor(
     objects: ObjectFactory,
     private val project: Project,
 ) {
+    @get:Nested
+    val shrink = objects.newInstance(WindowsShrinkConfiguration::class.java).apply {
+        registrationMode.convention(project.providers.gradleProperty("kotlinWinRT.projectionRegistrationMode").orElse("direct"))
+        preserveAllXamlControls.convention(false)
+    }
+
+    fun shrink(action: Action<in WindowsShrinkConfiguration>) = action.execute(shrink)
+
     /** WinMD, Windows SDK metadata, projection filters and NuGet restore inputs. */
     @get:Nested
     val packageReferences: PackageReferencesConfigurationSupport =

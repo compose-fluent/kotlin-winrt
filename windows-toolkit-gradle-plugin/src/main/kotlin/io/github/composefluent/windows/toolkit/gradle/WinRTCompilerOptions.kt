@@ -122,8 +122,10 @@ internal fun addWinRTCompilerPluginOptions(
     pluginOptions: org.gradle.api.provider.ListProperty<org.jetbrains.kotlin.gradle.plugin.CompilerPluginConfig>? = null,
 ) {
     val options = project.provider {
+            val windows = project.extensions.getByType(WindowsExtension::class.java)
             val authoringOptions = listOf(
-                "xamlFramework=${project.extensions.getByType(WindowsExtension::class.java).xaml.framework.get().name.lowercase()}",
+                "projectionRegistrationMode=${windows.shrink.registrationMode.get()}",
+                "xamlFramework=${windows.xaml.framework.get().name.lowercase()}",
                 "metadataIndex=${metadataIndex.get().asFile.absolutePath}",
                 "typeIndexOutput=${outputs.typeIndex.get().asFile.absolutePath}",
                 "authoredCandidatesOutput=${outputs.authoredCandidates.get().asFile.absolutePath}",

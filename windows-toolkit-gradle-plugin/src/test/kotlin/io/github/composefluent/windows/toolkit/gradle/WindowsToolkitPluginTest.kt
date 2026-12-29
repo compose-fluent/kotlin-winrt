@@ -37,6 +37,27 @@ import kotlin.io.path.deleteRecursively
 
 class WindowsToolkitPluginTest {
     @Test
+    fun shrink_rules_are_packaged_for_dynamic_xaml_without_markup_files() {
+        val dir = Files.createTempDirectory("winrt-shrink-")
+        writeMinimalGradleFixture(dir, "winrt-shrink")
+        writeJvmToolkitBuild(dir, """
+            windows {
+                shrink {
+                    registrationMode = "shrinkable"
+                    keepTypes = ["example.Page"]
+                    keepNamespaces = ["example.converters"]
+                    preserveAllXamlControls = true
+                }
+            }
+        """)
+        runFixture(dir, "processResources")
+        val rules = dir.resolve("build/resources/main/META-INF/proguard/winrt-user-keep.pro").toFile().readLines()
+        for (type in listOf("example.Page", "example.Page\$Metadata", "example.converters.**", "microsoft.ui.xaml.controls.**")) {
+            assertTrue(type, "-keep class $type { *; }" in rules)
+        }
+    }
+
+    @Test
     fun memoized_provider_computes_its_value_once() {
         val project = ProjectBuilder.builder().build()
         var computations = 0

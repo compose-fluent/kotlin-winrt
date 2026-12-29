@@ -14,6 +14,10 @@ dependencies {
 
 gradlePlugin {
     plugins {
+        create("winRTProjectionAggregator") {
+            id = "winrt.projection-aggregator"
+            implementationClass = "io.github.composefluent.winrt.build.WinRTProjectionAggregatorConventionPlugin"
+        }
         create("winRTPrebuiltProjection") {
             id = "winrt.prebuilt-projection"
             implementationClass = "io.github.composefluent.winrt.build.WinRTPrebuiltProjectionConventionPlugin"

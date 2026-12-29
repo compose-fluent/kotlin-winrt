@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.compiler.xaml.xamlCompilerSupportTypeNames
+import io.github.composefluent.winrt.metadata.xamlKotlinNamespace
 import io.github.composefluent.winrt.runtime.XamlFramework
 import org.gradle.api.Project
 import org.gradle.api.file.FileCollection
@@ -224,8 +225,33 @@ internal fun configureWinUIXamlPipeline(
     // already attached to each business compilation, so no final application output is needed.
     project.afterEvaluate {
         val library = exportsLibrarySchema.get()
-        if (!library && !hasXaml.get()) return@afterEvaluate
+        val shrink = extension.shrink
+        val userRules = if (shrink.keepTypes.get().isNotEmpty() || shrink.keepNamespaces.get().isNotEmpty() ||
+            shrink.preserveAllXamlControls.get()) {
+            project.tasks.register("generateWinRTKeepRules", GenerateWinRTKeepRulesTask::class.java) { task ->
+                task.keepTypes.set(shrink.keepTypes)
+                task.keepNamespaces.set(shrink.keepNamespaces)
+                task.preserveAllXamlControls.set(shrink.preserveAllXamlControls)
+                task.xamlPackage.set(extension.xaml.framework.map { it.xamlKotlinNamespace })
+                task.rules.set(project.layout.buildDirectory.file("generated/kotlin-winrt/proguard/winrt-user-keep.pro"))
+            }
+        } else null
+        val markup = hasXaml.get()
+        val moduleName = project.name
         val kmp = project.extensions.findByType(KotlinMultiplatformExtension::class.java)
+        val resourceTasks = kmp?.targets?.withType(KotlinJvmTarget::class.java)?.map {
+            it.compilations.getByName("main").processResourcesTaskName
+        } ?: listOf("processResources")
+        project.tasks.withType(org.gradle.api.tasks.AbstractCopyTask::class.java).matching {
+            it.name in resourceTasks
+        }.configureEach { resources ->
+            if (markup) resources.from(applicationHeader.flatMap { it.sourceOutputDirectory.file("winrt-xaml-keep.pro") }) {
+                it.into("META-INF/proguard")
+                it.rename { "winrt-xaml-keep-$moduleName.pro" }
+            }
+            if (userRules != null) resources.from(userRules.flatMap { it.rules }) { it.into("META-INF/proguard") }
+        }
+        if (!library && !markup) return@afterEvaluate
         if (!library && kmp != null) {
             winRTMainSourceSets(project).forEach { sourceSet ->
                 sourceSet.kotlin.srcDir(applicationHeader.flatMap { it.sourceOutputDirectory.dir("sourceSets/${sourceSet.name}") })

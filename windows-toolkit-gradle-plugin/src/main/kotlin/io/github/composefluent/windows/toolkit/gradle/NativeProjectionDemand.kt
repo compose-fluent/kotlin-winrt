@@ -567,10 +567,13 @@ internal fun configureNativeDemandVariant(
                         it.classifier = "winrt-native-evidence"; it.extension = "winrt-evidence"; it.builtBy(task)
                     }
                 }
-                val base = "${publication.artifactId}-${publication.version}"
                 project.tasks.withType(org.gradle.api.publish.tasks.GenerateModuleMetadata::class.java)
                     .matching { it.name == "generateMetadataFileFor${publication.name.replaceFirstChar(Char::uppercaseChar)}Publication" }
                     .configureEach { task ->
+                        // KMP publication coordinates can be renamed after the publication is created.
+                        // Match the final API artifact URL when retaining the business KLIB.
+                        val base = "${publication.artifactId}-${publication.version}"
+                        task.inputs.property("nativeDemandArtifactBase", base)
                         val output = task.outputFile
                         recipeFile?.let { task.inputs.file(it).withPropertyName("nativeDemandRecipe") }
                         usage?.let { producer ->

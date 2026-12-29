@@ -14,7 +14,16 @@ import kotlinx.serialization.json.*
 
 class ProjectionAbiInventoryTest {
     @Test fun projection_module_names_are_short_and_artifact_specific() {
-        val artifacts = listOf("windows-sdk", "windows-app-sdk", "windows-webview2")
+        val artifacts = listOf(
+            "windows-sdk", "windows-webview2",
+            "windows-app-sdk-interactive-experiences",
+            "windows-app-sdk-foundation",
+            "windows-app-sdk-winui",
+            "windows-app-sdk-widgets",
+            "windows-app-sdk-ai",
+            "windows-app-sdk-ml",
+            "windows-app-sdk-search",
+        )
         val names = artifacts.map { projectionModuleName("sdk", "$it.jar") }
         assertEquals(artifacts.size, names.toSet().size)
         names.forEach { assertEquals(true, it.matches(Regex("winrt_[0-9a-f]{12}"))) }

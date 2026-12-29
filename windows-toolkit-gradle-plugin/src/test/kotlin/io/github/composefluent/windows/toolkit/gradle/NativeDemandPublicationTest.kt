@@ -23,13 +23,19 @@ class NativeDemandPublicationTest {
         project.tasks.register("generateWinRTReferenceProjections")
         configureNativeProjectionReferenceVariants(project, target, reference)
         configureNativeDemandVariant(project, target, reference, true)
+        val publications = project.extensions.getByType(org.gradle.api.publish.PublishingExtension::class.java)
+            .publications.withType(org.gradle.api.publish.maven.MavenPublication::class.java)
+        publications.matching { it.name == target.name }.configureEach { it.artifactId = "renamed-sdk-mingwx64" }
         (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
 
         val visited = mutableSetOf<org.gradle.api.Task>()
         fun visit(task: org.gradle.api.Task) {
             if (visited.add(task)) task.taskDependencies.getDependencies(task).forEach(::visit)
         }
-        visit(project.tasks.getByName("generateMetadataFileForMingwX64Publication"))
+        val metadata = project.tasks.getByName("generateMetadataFileForMingwX64Publication")
+        val publication = publications.getByName(target.name)
+        assertEquals("renamed-sdk-mingwx64-${publication.version}", metadata.inputs.properties["nativeDemandArtifactBase"])
+        visit(metadata)
         api.outgoing.artifacts.forEach { artifact -> artifact.buildDependencies.getDependencies(null).forEach(::visit) }
         assertTrue(reference.compileTaskProvider.get() in visited)
         assertTrue(project.tasks.getByName("mingwX64WinRTNativeRecipe") in visited)

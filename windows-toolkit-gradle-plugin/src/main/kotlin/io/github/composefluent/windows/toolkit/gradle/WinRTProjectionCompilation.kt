@@ -178,6 +178,8 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
                 // KGP's file options keep machine/project paths out of the scalar
                 // compiler arguments. Track their content separately for relocatable
                 // projection bytecode, like CsWinRT's metadata/tool inputs.
+                task.inputs.property("projectionRegistrationMode",
+                    project.extensions.getByType(WindowsExtension::class.java).shrink.registrationMode)
                 task.inputs.file(producer.metadataIndex).withPropertyName("winrtProjectionMetadata")
                     .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
                 task.inputs.files(producer.supportSources)
