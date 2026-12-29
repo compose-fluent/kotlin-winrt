@@ -2,6 +2,11 @@
 package io.github.composefluent.winrt.gallery.collections
 
 import io.github.composefluent.winrt.runtime.await
+// #if WINUI3
+import io.github.composefluent.winrt.runtime.WindowsAppSdkDeployment
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+// #endif
 import windows.foundation.Uri
 import windows.storage.*
 
@@ -9,8 +14,22 @@ internal class Contact(val FirstName: String, val LastName: String, val Company:
     val Name: String get() = "$FirstName $LastName"
     override fun toString(): String = "$Name, $Company"
     companion object {
+        private suspend fun openContacts(): StorageFile {
+            val asset = "Assets/SampleMedia/Contacts.txt"
+            // #if WINUI3
+            // Unpackaged desktop hosts stage assets next to the launcher without an ms-appx identity.
+            // StorageFile.getFileFromPathAsync rejects '/' and '\\?\' prefixes on Windows (0x800700A1).
+            val path = WindowsAppSdkDeployment.discoverRuntimeAssetsRoot()
+                ?.let { Path(it, "Assets", "SampleMedia", "Contacts.txt") }
+            if (path != null && SystemFileSystem.exists(path)) {
+                val winPath = path.toString().removePrefix("""\\?\""").replace('/', '\\')
+                return checkNotNull(StorageFile.getFileFromPathAsync(winPath)!!.await())
+            }
+            // #endif
+            return checkNotNull(StorageFile.getFileFromApplicationUriAsync(Uri("ms-appx:///$asset"))!!.await())
+        }
         suspend fun GetContactsAsync(): List<Contact> {
-            val file = StorageFile.getFileFromApplicationUriAsync(Uri("ms-appx:///Assets/SampleMedia/Contacts.txt"))!!.await()
+            val file = openContacts()
             return FileIO.readLinesAsync(file)!!.await()!!.chunked(3).filter { it.size == 3 }.map { Contact(it[0], it[1], it[2]) }
         }
     }

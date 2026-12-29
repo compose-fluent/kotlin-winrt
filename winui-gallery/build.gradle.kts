@@ -143,6 +143,7 @@ kotlin {
         // reference KLIB and must not acquire the full SDK generator as a source producer.
         getByName("winuiJvmMain").kotlin.srcDir(tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTProjectionsTask>("generateWinRTProjections").flatMap { it.outputDirectory })
         getByName("winuiMain").dependencies {
+                if (!galleryUsesWinUI2) implementation(libs.kotlinx.io.core)
                 implementation(project(":winui-gallery:code-document"))
                 implementation(project(":winui-gallery:models"))
                 implementation(project(":winui-gallery:resources"))
