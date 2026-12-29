@@ -9,6 +9,11 @@ import kotlin.test.assertTrue
 
 class ProjectionContractJvmTest {
     @Test
+    fun windowsSdkProjectionIsOnTheTestRuntimeClasspath() {
+        Class.forName("windows.ui.core.ICoreWindow", false, javaClass.classLoader)
+    }
+
+    @Test
     fun binary_contract_and_consumers_survive_separate_projection_compilation() {
         fun model(name: String) = ClassFile.of().parse(
             checkNotNull(javaClass.getResourceAsStream("$name.class")).use { it.readBytes() },
