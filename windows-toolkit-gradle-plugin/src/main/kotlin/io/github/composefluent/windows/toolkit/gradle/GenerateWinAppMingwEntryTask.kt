@@ -75,9 +75,6 @@ abstract class GenerateWinAppMingwEntryTask : DefaultTask() {
     }
 }
 
-internal const val KOTLIN_WINRT_MINGW_APPLICATION_ENTRY_POINT: String =
-    "io.github.composefluent.winrt.application.main"
-
 private fun nativeMainFunctionName(mainClass: String): String {
     val normalized = mainClass.trim()
     if (normalized.isBlank()) {

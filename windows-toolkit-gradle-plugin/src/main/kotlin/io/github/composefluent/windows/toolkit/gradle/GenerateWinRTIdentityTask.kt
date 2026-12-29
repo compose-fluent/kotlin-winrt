@@ -189,14 +189,6 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
     }
 }
 
-internal fun readProjectedTypeNames(
-    projectionRegistrarFiles: Iterable<File>,
-    typeShapeDescriptorFiles: Iterable<File> = emptyList(),
-): List<String> = readProjectionVisibility(projectionRegistrarFiles, typeShapeDescriptorFiles).first
-
-internal fun readInternalProjectedTypeNames(files: Iterable<File>): List<String> =
-    readProjectionVisibility(emptyList(), files).second
-
 private fun readProjectionVisibility(registrars: Iterable<File>, descriptors: Iterable<File>): Pair<List<String>, List<String>> {
     val projected = hashSetOf<String>()
     val internalTypes = hashSetOf<String>()
@@ -424,9 +416,6 @@ private fun readAuthoredTypeNames(files: Iterable<File>): List<String> = files.f
     if (metadata.isEmpty()) emptyList() else WinRTMetadataLoader.load(metadata.map(File::toPath)).namespaces
         .flatMap { namespace -> namespace.types.map { it.qualifiedName } }.distinct().sorted()
 }
-
-internal fun readDependencyAuthoredTypeNames(identityFile: File): List<String> =
-    readProjectionIdentityDocument(identityFile).identityStrings("authoredTypes")
 
 internal data class RuntimeAssetRecord(
     val fileName: String,

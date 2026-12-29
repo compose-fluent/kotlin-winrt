@@ -819,10 +819,6 @@ internal fun writeDependencyRuntimeAssetRecords(
             output
         }
 
-internal fun readDependencyAuthoredMetadataRecords(identityFile: java.io.File,
-    field: String = "authoredMetadataRecords"): List<AuthoredMetadataRecord> =
-    readProjectionIdentityDocument(identityFile).identityRecords(field).mapNotNull(::readDependencyAuthoredMetadataRecord)
-
 internal fun readDependencyAuthoredMetadataRecord(record: JsonObject) = record.binaryRecord(::AuthoredMetadataRecord)
 
 internal fun writeDependencyAuthoredMetadataRecords(

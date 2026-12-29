@@ -310,10 +310,6 @@ private fun readDependencyCompilerSupportFileRecord(record: JsonObject, prefix: 
     return CompilerSupportFileRecord(group = prefix + group, fileName = fileName, content = content)
 }
 
-/** The preview uses the same dependency XAML registrars as generated page loading. */
-internal fun dependencyXamlRegistrarNames(identityFiles: Iterable<File>): List<String> =
-    readDependencyXamlInputs(identityFiles, preview = true).second
-
 internal fun readDependencyXamlInputs(
     identityFiles: Iterable<File>,
     preview: Boolean,

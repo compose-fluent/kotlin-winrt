@@ -886,41 +886,45 @@ internal fun configureWinAppTasks(
         val verification = formatIntermediates(format).map { it.dir("verification") }
         val unsignedOutput = packages.zip(artifactName) { root, name -> root.file("$name.msix") }
         val signedOutput = packages.zip(artifactName) { root, name -> root.file("$name-signed.msix") }
+
+        fun configurePackageTools(task: WinAppPackageToolTask) {
+            task.applicationVariant.set(selectedVariant.map { it.id })
+            task.generatePackage.set(generatePackage)
+            task.packageType.set(packageType.map { it.name })
+            task.makeAppxExecutable.set(options.makeAppxExecutable)
+            task.winAppCliExecutable.set(extension.winAppCliExecutable)
+            task.winAppCliVersion.set(WinAppCliDefaults.VERSION)
+            task.winAppCliPackageSha512.set(WinAppCliDefaults.PACKAGE_SHA512)
+            task.winAppCliCacheDirectory.set(
+                project.layout.dir(
+                    project.provider {
+                        project.gradle.gradleUserHomeDir.resolve("caches/kotlin-winrt/winapp-cli")
+                    },
+                ),
+            )
+            task.winAppWorkspace.set(
+                project.layout.dir(
+                    restoreWinAppDependenciesTask.flatMap { restore -> restore.configurationFile }
+                        .map { configuration -> configuration.asFile.parentFile },
+                ),
+            )
+            task.offline.set(project.provider { project.gradle.startParameter.isOffline })
+            task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
+            task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
+            task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
+        }
         val packageApplicationTask = project.tasks.register(
             taskName("packageWinApp"),
             PackageWinAppTask::class.java,
             Action<PackageWinAppTask> { task ->
                 task.group = "windows-package"
                 task.description = "Packages the staged WinApp payload into an AppX/MSIX package."
-                task.applicationVariant.set(selectedVariant.map { it.id })
+                configurePackageTools(task)
                 task.packageDirectory.set(packageDirectory)
                 task.outputFile.set(if (format == null) options.packageOutputFile.orElse(unsignedOutput) else unsignedOutput)
-                task.generatePackage.set(generatePackage)
-                task.packageType.set(packageType.map { it.name })
                 task.selfContained.set(deployment.map {
                     it == WindowsAppSdkDeployment.SelfContained
                 })
-                task.makeAppxExecutable.set(options.makeAppxExecutable)
-                task.winAppCliExecutable.set(extension.winAppCliExecutable)
-                task.winAppCliVersion.set(WinAppCliDefaults.VERSION)
-                task.winAppCliPackageSha512.set(WinAppCliDefaults.PACKAGE_SHA512)
-                task.winAppCliCacheDirectory.set(
-                    project.layout.dir(
-                        project.provider {
-                            project.gradle.gradleUserHomeDir.resolve("caches/kotlin-winrt/winapp-cli")
-                        },
-                    ),
-                )
-                task.winAppWorkspace.set(
-                    project.layout.dir(
-                        restoreWinAppDependenciesTask.flatMap { restore -> restore.configurationFile }
-                            .map { configuration -> configuration.asFile.parentFile },
-                    ),
-                )
-                task.offline.set(project.provider { project.gradle.startParameter.isOffline })
-                task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
-                task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
-                task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
                 task.onlyIf { task.packageType.get() == WindowsPackageType.Packaged.name }
                 task.dependsOn(packageStage)
                 task.dependsOn(restoreWinAppDependenciesTask)
@@ -932,35 +936,12 @@ internal fun configureWinAppTasks(
             Action<VerifyWinAppPackageTask> { task ->
                 task.group = "windows-package"
                 task.description = "Verifies the WinApp AppX/MSIX package layout with WinApp CLI."
-                task.applicationVariant.set(selectedVariant.map { it.id })
+                configurePackageTools(task)
                 task.packageFile.set(packageApplicationTask.flatMap { it.outputFile })
                 task.resourceResolutionReport.set(packageStage.flatMap { it.resourceResolutionReport })
                 task.markerFile.set(verification.map { it.file("verified.marker") })
                 task.unpackDirectory.set(verification.map { it.dir("unpacked") })
                 task.verifyPackage.set(options.verifyPackage)
-                task.packageType.set(packageType.map { it.name })
-                task.generatePackage.set(generatePackage)
-                task.makeAppxExecutable.set(options.makeAppxExecutable)
-                task.winAppCliExecutable.set(extension.winAppCliExecutable)
-                task.winAppCliVersion.set(WinAppCliDefaults.VERSION)
-                task.winAppCliPackageSha512.set(WinAppCliDefaults.PACKAGE_SHA512)
-                task.winAppCliCacheDirectory.set(
-                    project.layout.dir(
-                        project.provider {
-                            project.gradle.gradleUserHomeDir.resolve("caches/kotlin-winrt/winapp-cli")
-                        },
-                    ),
-                )
-                task.winAppWorkspace.set(
-                    project.layout.dir(
-                        restoreWinAppDependenciesTask.flatMap { restore -> restore.configurationFile }
-                            .map { configuration -> configuration.asFile.parentFile },
-                    ),
-                )
-                task.offline.set(project.provider { project.gradle.startParameter.isOffline })
-                task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
-                task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
-                task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
                 task.onlyIf {
                     task.packageType.get() == WindowsPackageType.Packaged.name &&
                         task.verifyPackage.get() &&

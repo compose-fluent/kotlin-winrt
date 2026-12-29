@@ -19,27 +19,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
-@CacheableTask
-abstract class PackageWinAppTask : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val packageDirectory: DirectoryProperty
-
+abstract class WinAppPackageToolTask : DefaultTask() {
     @get:Input
     abstract val applicationVariant: Property<String>
-
-    @get:OutputFile
-    abstract val outputFile: RegularFileProperty
 
     @get:Input
     abstract val generatePackage: Property<Boolean>
 
     @get:Input
     abstract val packageType: Property<String>
-
-    /** Whether WinApp CLI should package Windows App SDK runtime payloads self-contained. */
-    @get:Input
-    abstract val selfContained: Property<Boolean>
 
     @get:Input
     abstract val makeAppxExecutable: Property<String>
@@ -76,7 +64,6 @@ abstract class PackageWinAppTask : DefaultTask() {
         generatePackage.convention(true)
         applicationVariant.convention("default")
         packageType.convention(WindowsPackageType.Packaged.name)
-        selfContained.convention(false)
         makeAppxExecutable.convention("")
         winAppCliExecutable.convention("winapp")
         winAppCliVersion.convention(WinAppCliDefaults.VERSION)
@@ -84,6 +71,42 @@ abstract class PackageWinAppTask : DefaultTask() {
         offline.convention(false)
         windowsSdkVersion.convention("")
         windowsSdkRegistryRoots.convention(emptyList())
+    }
+
+    internal fun discoverMakeAppxExecutable(): Path? =
+        ProjectPriToolResolver.makeAppxExecutable(
+            makeAppxExecutable.get(),
+            windowsSdkVersion.get(),
+            runtimeIdentifier.get(),
+            windowsSdkRegistryRoots.get().orNullIfEmpty(),
+        )
+
+    internal fun winAppCli(): WinAppCliSupport = WinAppCliSupport(
+        configuredExecutable = winAppCliExecutable.get(),
+        cliVersion = winAppCliVersion.get(),
+        packageSha512 = winAppCliPackageSha512.get(),
+        cliCacheDirectory = winAppCliCacheDirectory.orNull?.asFile?.toPath()
+            ?: temporaryDir.toPath().resolve("winapp-cli"),
+        offline = offline.get(),
+        logger = logger,
+    )
+}
+
+@CacheableTask
+abstract class PackageWinAppTask : WinAppPackageToolTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val packageDirectory: DirectoryProperty
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    /** Whether WinApp CLI should package Windows App SDK runtime payloads self-contained. */
+    @get:Input
+    abstract val selfContained: Property<Boolean>
+
+    init {
+        selfContained.convention(false)
     }
 
     @TaskAction
@@ -174,22 +197,4 @@ abstract class PackageWinAppTask : DefaultTask() {
             throw error
         }
     }
-
-    private fun discoverMakeAppxExecutable(): Path? =
-        ProjectPriToolResolver.makeAppxExecutable(
-            makeAppxExecutable.get(),
-            windowsSdkVersion.get(),
-            runtimeIdentifier.get(),
-            windowsSdkRegistryRoots.get().orNullIfEmpty(),
-        )
-
-    private fun winAppCli(): WinAppCliSupport = WinAppCliSupport(
-        configuredExecutable = winAppCliExecutable.get(),
-        cliVersion = winAppCliVersion.get(),
-        packageSha512 = winAppCliPackageSha512.get(),
-        cliCacheDirectory = winAppCliCacheDirectory.orNull?.asFile?.toPath()
-            ?: temporaryDir.toPath().resolve("winapp-cli"),
-        offline = offline.get(),
-        logger = logger,
-    )
 }

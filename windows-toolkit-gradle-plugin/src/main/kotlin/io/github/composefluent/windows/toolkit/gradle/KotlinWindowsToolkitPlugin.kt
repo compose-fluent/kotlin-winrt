@@ -467,17 +467,6 @@ internal fun winAppTaskSuffix(variant: WinAppVariant): String =
         listOfNotNull(variant.targetName, variant.compilationName, variant.executableName).joinToString("-"),
     )
 
-internal fun appxGeneratedPackageName(mainClass: String): String {
-    val normalized = mainClass.trim()
-    if (normalized.isBlank()) return "io.github.composefluent.winrt.appx"
-    val packageName = if (normalized.endsWith(".MainKt")) {
-        normalized.removeSuffix(".MainKt")
-    } else {
-        normalized.substringBeforeLast('.', missingDelimiterValue = "")
-    }
-    return packageName.takeIf(String::isNotBlank) ?: "io.github.composefluent.winrt.appx"
-}
-
 internal fun appxResourceRoots(project: Project, targetSourceSetNames: Iterable<String>): List<Path> {
     val kotlin = project.extensions.findByType(KotlinMultiplatformExtension::class.java)
     val sourceSetsByName = kotlin?.sourceSets?.associateBy { sourceSet -> sourceSet.name }.orEmpty()
