@@ -43,7 +43,13 @@ object WinRTMetadataModelCodec {
 
     fun read(path: Path): WinRTMetadataModel {
         val document = runCatching {
-            Files.newInputStream(path).buffered().use { json.decodeFromStream<ModelCacheDocument>(it) }
+            Files.newInputStream(path).buffered().use { input ->
+                input.mark(1)
+                val binary = input.read() == 'K'.code
+                input.reset()
+                if (binary) return readBinaryModel(input).normalized()
+                json.decodeFromStream<ModelCacheDocument>(input)
+            }
         }.getOrElse { error ->
             throw SerializationException("Cannot read WinRT metadata model cache $path: ${error.message}", error)
         }
@@ -59,18 +65,22 @@ object WinRTMetadataModelCodec {
 
     fun writeAtomic(path: Path, model: WinRTMetadataModel) = writeAtomic(path, model, json)
 
-    /** Portable recipes can omit default values. Cache files and fingerprints retain their canonical encoding. */
+    fun writeBinaryAtomic(path: Path, model: WinRTMetadataModel) = writeAtomic(path, model, null)
+
+    /** Legacy compact JSON representation. */
     fun writeCompactAtomic(path: Path, model: WinRTMetadataModel) = writeAtomic(path, model, compactJson)
 
-    private fun writeAtomic(path: Path, model: WinRTMetadataModel, format: Json) {
+    private fun writeAtomic(path: Path, model: WinRTMetadataModel, format: Json?) {
         val normalized = model.normalized()
         // The metadata owner corresponds to cswinrt/main.cpp's input cache. Stream the
         // Kotlin persistent representation without an additional JSON tree or full text copy.
         val document = ModelCacheDocument(MODEL_CACHE_HEADER, MODEL_CACHE_SCHEMA, normalized)
-        Files.createDirectories(path.parent)
+        path.parent?.let { Files.createDirectories(it) }
         val temporary = path.resolveSibling(".${path.fileName}.tmp-${UUID.randomUUID()}")
         try {
-            Files.newOutputStream(temporary).buffered().use { format.encodeToStream(document, it) }
+            Files.newOutputStream(temporary).buffered().use {
+                if (format == null) writeBinaryModel(it, normalized) else format.encodeToStream(document, it)
+            }
             try {
                 replaceFile(temporary, path)
             } catch (denied: AccessDeniedException) {
@@ -93,8 +103,8 @@ object WinRTMetadataModelCodec {
     /** Content identity of the normalized model, independent of its input file locations. */
     fun fingerprint(model: WinRTMetadataModel): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest).use { output ->
-            json.encodeToStream(ModelCacheDocument(MODEL_CACHE_HEADER, MODEL_CACHE_SCHEMA, model.normalized()), output)
+        java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest).buffered().use { output ->
+            writeBinaryModel(output, model.normalized())
         }
         return java.util.HexFormat.of().formatHex(digest.digest())
     }

@@ -101,6 +101,15 @@ class WinRTMetadataModelCodecTest {
         assertEquals(model, WinRTMetadataModelCodec.read(path))
         assertEquals("kotlin-winrt-normalized-model-v1", Files.readString(path).substringAfter("\"header\":\"").substringBefore('"'))
 
+        val binary = directory.resolve("model.bin")
+        WinRTMetadataModelCodec.writeBinaryAtomic(binary, model)
+        val roundTrip = WinRTMetadataModelCodec.read(binary)
+        assertEquals(model.normalized(), roundTrip)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binary))
+        assertEquals(java.util.HexFormat.of().formatHex(digest), WinRTMetadataModelCodec.fingerprint(roundTrip))
+        Files.write(binary, Files.readAllBytes(binary).dropLast(1).toByteArray())
+        assertThrows(IllegalArgumentException::class.java) { WinRTMetadataModelCodec.read(binary) }
+
         val compact = directory.resolve("portable.json")
         WinRTMetadataModelCodec.writeCompactAtomic(compact, model)
         val decoded = WinRTMetadataModelCodec.read(compact)
