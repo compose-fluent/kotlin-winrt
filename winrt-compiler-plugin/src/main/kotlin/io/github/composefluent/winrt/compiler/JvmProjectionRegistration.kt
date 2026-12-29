@@ -56,12 +56,15 @@ internal class JvmProjectionRegistration private constructor(
     private val blockFactory: IrSimpleFunctionSymbol,
     private val moduleFactory: IrSimpleFunctionSymbol,
     private val install: IrSimpleFunctionSymbol,
+    private val dependencies: List<String>,
 ) {
     companion object {
         fun create(
             context: IrPluginContext,
             file: IrFile,
             entries: List<KotlinWinRTProjectionRegistrarEntry>,
+            local: List<KotlinWinRTProjectionRegistrarEntry>,
+            dependencies: List<String>,
         ): JvmProjectionRegistration? {
             if (entries.isEmpty()) return null
             fun runtime(name: String) = context.findFunctionSymbols(
@@ -70,8 +73,10 @@ internal class JvmProjectionRegistration private constructor(
             // Older runtimes expose only the original five-argument registration API.
             val install = runtime("registerGeneratedProjectionTypeIndexModule") ?: return null
             val blockFactory = requireNotNull(runtime("generatedProjectionBlock"))
-            val moduleFactory = runtime("generatedIndexedProjectionModule") ?: return null
-            val resolved = resolveProjectionRegistrarClasses(entries) { name ->
+            val linked = if (dependencies.isNotEmpty() && local.isNotEmpty())
+                runtime("generatedLinkedProjectionModule") else null
+            val moduleFactory = linked ?: runtime("generatedIndexedProjectionModule") ?: return null
+            val resolved = resolveProjectionRegistrarClasses(if (linked == null) entries else local) { name ->
                 context.findClassSymbol(ClassId.topLevel(FqName(name)), file)
             }
             val blocks = mutableListOf<JvmProjectionBlock>()
@@ -98,14 +103,34 @@ internal class JvmProjectionRegistration private constructor(
                 length += row.record.length + 1
             }
             if (rows.isNotEmpty()) blocks += JvmProjectionBlock(rows)
-            return JvmProjectionRegistration(blocks, blockFactory, moduleFactory, install)
+            return JvmProjectionRegistration(blocks, blockFactory, moduleFactory, install, if (linked == null) emptyList() else dependencies)
         }
     }
 
     fun emitIr(context: IrPluginContext, anchors: List<IrFile>, hash: String): IrSimpleFunctionSymbol {
         val blockType = blockFactory.owner.returnType
+        // The merged dependency index can be much larger than the local
+        // registrar. Bound class literals and Metadata references per JVM
+        // constant pool even when the producer supplied only one anchor.
+        val blocksPerClass = 4096 / WinRTProjectionSupportLayout.REGISTRAR_CHUNK_SIZE
+        val hosts = anchors.toMutableList<IrDeclarationContainer>()
+        while (hosts.size * blocksPerClass < blocks.size) {
+            val file = anchors.first()
+            val holder = context.irFactory.buildClass {
+                kind = ClassKind.CLASS
+                name = Name.identifier("WinRTProjectionResolvers_${hash}_${hosts.size}")
+                visibility = DescriptorVisibilities.PRIVATE
+                modality = Modality.FINAL
+            }.apply {
+                parent = file
+                superTypes = listOf(context.irBuiltIns.anyType)
+                createThisReceiverParameter()
+            }
+            file.declarations += holder
+            hosts += holder
+        }
         val factories = blocks.mapIndexed { index, block ->
-            val file = anchors[index % anchors.size]
+            val file = hosts[index % hosts.size]
             val factory = context.irFactory.buildFun {
                 name = Name.identifier("kotlinWinRTProjectionBlock_${hash}_${index.toString().padStart(3, '0')}")
                 returnType = blockType
@@ -160,6 +185,7 @@ internal class JvmProjectionRegistration private constructor(
             }
             +irReturn(irCall(moduleFactory).apply {
                 arrays.forEachIndexed { i, array -> arguments[i] = array }
+                if (dependencies.isNotEmpty()) arguments[5] = irString(dependencies.joinToString(","))
                 arguments[4] = IrFunctionExpressionImpl(create.startOffset, create.endOffset,
                     moduleFactory.owner.parameters[4].type, dispatch, IrStatementOrigin.LAMBDA)
             })

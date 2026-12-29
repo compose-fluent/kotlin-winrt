@@ -149,6 +149,66 @@ class ProjectionRuntimeCompatibilityTest {
         }
     }
 
+    @OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+    @Test fun isolated_index_installs_dependency_without_embedding_its_rows() {
+        val root = temporary.newFolder()
+        val iid = "d75ebfaa-fd99-4477-bf8b-e0ed3a19e53f"
+        val libraries = listOf(Unit::class.java, Guid::class.java, GuidGenerator::class.java)
+            .map { File(it.protectionDomain.codeSource.location.toURI()).path }.distinct()
+        val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +
+            System.getProperty("winrt.test.fullPluginJar")
+        val option = "plugin:io.github.composefluent.winrt.compiler:"
+        fun table(owner: String) = if (owner == "Imported") "projection-registrar-0.tsv" else "projection-registrar-1.tsv"
+        fun produce(owner: String, dependency: File? = null): File {
+            val anchor = "WinRTProjectionSupportAnchor_$owner"
+            val source = root.resolve("$anchor.kt").apply {
+                writeText("""
+                    package io.github.composefluent.winrt.projections.support
+                    import io.github.composefluent.winrt.runtime.*
+                    interface $owner { companion object Metadata }
+                    fun ${anchor}Initialize() = WinRTProjectionSupportIntrinsic.ensureInitialized()
+                """.trimIndent())
+            }
+            val pkg = "io.github.composefluent.winrt.projections.support"
+            root.resolve(table(owner)).writeText(
+                "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\n" +
+                    "$pkg.$owner\tIsolated.$owner\tInterface\t\t$pkg.$owner.Metadata\t" +
+                    (if (dependency == null) iid else "") + "\n")
+            val manifest = root.resolve("$owner-manifest.tsv").apply {
+                writeText("kind\tclassName\tsourceFile\tentries\towner\n" +
+                    (if (dependency == null) listOf(owner) else listOf(owner, "Imported")).joinToString("") {
+                        "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\t${table(it)}\t1\t$it\n"
+                    })
+            }
+            val output = root.resolve(owner)
+            val classpath = (libraries + listOfNotNull(dependency?.path)).joinToString(File.pathSeparator)
+            val (exit, diagnostics) = compile(listOf("-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
+                "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
+                "-P", "${option}compilerSupportManifest=${manifest.path}",
+                "-P", "${option}projectionSupportOwnerArtifactName=$owner",
+                "-P", "${option}isolatedProjection=true",
+                "-d", output.path, source.path), Runtime.version().feature().toString())
+            assertEquals(diagnostics, ExitCode.OK, exit)
+            return output
+        }
+        val imported = produce("Imported")
+        val local = produce("Local", imported)
+        val bytes = local.walk().filter { it.extension == "class" }.joinToString { it.readText(Charsets.ISO_8859_1) }
+        assertTrue("Isolated.Local" in bytes && "Isolated.Imported" !in bytes)
+        val pkg = "io.github.composefluent.winrt.projections.support"
+        val optional = produce("Absent", imported)
+        java.net.URLClassLoader(arrayOf(optional.toURI().toURL()), javaClass.classLoader).use { loader ->
+            loader.loadClass("$pkg.WinRTProjectionSupportAnchor_AbsentKt")
+                .getMethod("WinRTProjectionSupportAnchor_AbsentInitialize").invoke(null)
+        }
+        java.net.URLClassLoader(arrayOf(local.toURI().toURL(), imported.toURI().toURL()), javaClass.classLoader).use { loader ->
+            loader.loadClass("$pkg.WinRTProjectionSupportAnchor_LocalKt")
+                .getMethod("WinRTProjectionSupportAnchor_LocalInitialize").invoke(null)
+            val type = loader.loadClass("$pkg.Imported").kotlin
+            assertEquals(Guid(iid), io.github.composefluent.winrt.runtime.requireRegisteredWinRTInterfaceTypeHandle(type).interfaceId)
+        }
+    }
+
     private fun compile(arguments: List<String>, target: String = "17"): Pair<ExitCode, String> {
         val diagnostics = ByteArrayOutputStream()
         val exit = PrintStream(diagnostics).use { output ->

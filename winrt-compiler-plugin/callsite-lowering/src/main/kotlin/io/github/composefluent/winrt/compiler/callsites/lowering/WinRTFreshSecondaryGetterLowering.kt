@@ -82,9 +82,7 @@ private fun IrCall.lowerActivatedGetter(
     val owner = fresh.symbol.owner.parent as? IrClass ?: return null
     if (owner.typeParameters.isNotEmpty() || (readScoped == null && symbol.owner.parent != owner)) return null
     val fastAbi = owner.getAnnotation(fastAbiBases) != null
-    val factory = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
-        it.name.asString() == "ActivationFactory" && it.kind == ClassKind.OBJECT
-    } ?: return null
+    val factory = owner.activationFactoryOwner() ?: return null
     val activate = factory.functions.singleOrNull {
         it.name.asString() == "__winrtActivateUnpublished" && it.returnType == fresh.type &&
             it.getAnnotation(publishedApi) != null &&
@@ -222,7 +220,12 @@ private fun IrCall.directActivation(
     }
     val factoryName = activation.fact("factory", "")
     val create = activation.fact("factorySlot", -1)
-    if (if (factoryName == "ActivationFactory") create != -1 else factoryName != "ComposableFactory" || create < 6) return null
+    when (factoryName) {
+        "ActivationFactory" -> if (create != -1) return null
+        "ComposableFactory" -> if (create < 6) return null
+        "Metadata" -> if (create != -1 && create < 6) return null
+        else -> return null
+    }
     val factory = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
         it.kind == ClassKind.OBJECT && it.name.asString() == factoryName
     } ?: return null

@@ -159,6 +159,11 @@ internal class ProjectionUseCollector(
                 construct(owner)
                 return
             }
+            // Ordinary Metadata lookups and static calls do not require constructors.
+            if (owner?.isCompanion == true && owner.name.asString() == "Metadata" && declaration is IrSimpleFunction &&
+                declaration.name.asString().let { it.startsWith("__winrtActivate") ||
+                    it.startsWith("__winrtFactory_") || it.startsWith("__winrtCompose_") || it == "__winrtDirectFactory" }
+            ) construct(owner.parent as? IrClass)
             construct(factoryOwner(declaration as? IrClass) ?: factoryOwner(owner))
             if (owner != null) {
                 val type = if (owner.isCompanion) owner.parent as? IrClass else owner

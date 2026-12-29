@@ -101,7 +101,7 @@ internal fun lowerScopedActivationArguments(files: Iterable<IrFile>, plugin: IrP
             if (!type.isFinalProjection() || type.symbol != fresh.type.classOrNull || ctor.isPrimary ||
                 ctor.parameters.size != fresh.arguments.size || fresh.arguments.any { it == null }) return call
             val activation = type.abiContract() ?: return call
-            if (activation.fact("kind", "") != "activation" || activation.fact("factory", "") != "ActivationFactory" ||
+            if (activation.fact("kind", "") != "activation" || activation.fact("factory", "") !in setOf("ActivationFactory", "Metadata") ||
                 activation.fact("factorySlot", -1) != -1) return call
             val low = activation.fact("iidLow", 0L)
             val high = activation.fact("iidHigh", 0L)
@@ -118,7 +118,7 @@ internal fun lowerScopedActivationArguments(files: Iterable<IrFile>, plugin: IrP
                 else -> return call
             }
             val factory = type.declarations.filterIsInstance<IrClass>().singleOrNull {
-                it.kind == ClassKind.OBJECT && it.name.asString() == "ActivationFactory"
+                it.kind == ClassKind.OBJECT && it.name.asString() == activation.fact("factory", "")
             } ?: return call
             val simple = fresh.arguments.isEmpty()
             val contract = ctor.abiContract()

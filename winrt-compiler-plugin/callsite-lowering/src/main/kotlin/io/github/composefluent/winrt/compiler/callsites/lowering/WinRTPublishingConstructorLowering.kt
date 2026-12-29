@@ -21,8 +21,14 @@ import org.jetbrains.kotlin.name.Name
 
 private const val RUNTIME = "io.github.composefluent.winrt.runtime"
 
-// Specialize only the generated delegating call. ActivationFactory.activate() is
-// public and also feeds temporary getters which can skip registration entirely.
+// Older projections have both objects. Prefer the dedicated factory in that case.
+internal fun IrClass.activationFactoryOwner(): IrClass? {
+    val objects = declarations.filterIsInstance<IrClass>().filter { it.kind == ClassKind.OBJECT }
+    return objects.singleOrNull { it.name.asString() == "ActivationFactory" }
+        ?: objects.singleOrNull { it.isCompanion && it.name.asString() == "Metadata" }
+}
+
+// Only the delegating call can assume immediate registration.
 internal fun lowerPublishingConstructors(module: IrModuleFragment, plugin: IrPluginContext) {
     for (file in module.files) {
         for (owner in file.declarations.filterIsInstance<IrClass>()) {
@@ -31,9 +37,7 @@ internal fun lowerPublishingConstructors(module: IrModuleFragment, plugin: IrPlu
             if (primary.parameters.getOrNull(1)?.name?.asString() != "__winrtRegisterIdentity") continue
             val fused = primary.parameters.getOrNull(2)?.name?.asString() == "__winrtBits"
             if (!owner.hasIdentityRegistration()) continue
-            val factory = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
-                it.kind == ClassKind.OBJECT && it.name.asString() == "ActivationFactory"
-            } ?: continue
+            val factory = owner.activationFactoryOwner() ?: continue
             for (constructor in owner.constructors) {
                 val delegation = constructor.delegation() ?: continue
                 val call = delegation.arguments.firstOrNull() as? IrCall ?: continue

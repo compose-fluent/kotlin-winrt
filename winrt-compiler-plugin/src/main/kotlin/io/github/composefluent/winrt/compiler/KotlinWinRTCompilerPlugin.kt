@@ -292,6 +292,7 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
         val declarations = XamlSemanticOptions.declarations(configuration)
         val projection = KotlinWinRTIrGenerationExtension(
+            isolatedProjection = configuration.get(KotlinWinRTCommandLineProcessor.ISOLATED_PROJECTION_KEY) == true,
             metadataIndexPath = configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY),
             typeIndexOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.TYPE_INDEX_OUTPUT_KEY),
             authoredCandidatesOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_CANDIDATES_OUTPUT_KEY),
@@ -357,6 +358,7 @@ class KotlinWinRTIrGenerationExtension(
     private val xamlFramework: XamlFramework = XamlFramework.WinUI,
     private val compilerSupportReferenceOutputDirectoryPath: String? = null,
     compilationSourcesPath: String? = null,
+    private val isolatedProjection: Boolean = false,
 ) : IrGenerationExtension {
     internal val inputs = WinRTCompilationInputs(metadataIndexPath, compilationSourcesPath, compilerSupportManifestPath)
 
@@ -370,7 +372,9 @@ class KotlinWinRTIrGenerationExtension(
                 pluginContext.reportWinRTError(message)
             }) return
         val compilerSupportEntries = inputs.supportEntries
-        val projectionRegistrarEntries = readProjectionRegistrarEntries(compilerSupportEntries)
+        val registrarInputs = compilerSupportEntries.filter { it.kind == "projection-registrar" }
+            .groupBy { it.sourceFile }.values.associateWith { readProjectionRegistrarEntries(it) }
+        val projectionRegistrarEntries = registrarInputs.values.flatten().distinct()
         val nativeTarget = pluginContext.platform?.componentPlatforms?.any { it.platformName == "Native" } == true
         // CsWinRT Authoring/WinRT.SourceGenerator/Generator.Generate checks diagnostics
         // before emitting support. Validate before rewriting constructors/intrinsics. Invalid
@@ -486,7 +490,19 @@ class KotlinWinRTIrGenerationExtension(
             else -> error("Unsupported kotlin-winrt projectionSupportMode '$projectionSupportMode'.")
         }
         val jvmInitializer = if (!nativeTarget && emitProjectionSupport && moduleFragment.files.isNotEmpty()) {
-            JvmProjectionRegistration.create(pluginContext, moduleFragment.files.first(), projectionRegistrarEntries)
+            // Legacy merged files cannot distinguish owners. Keep their complete
+            // index, as for applications, Native, and dependency-only consumers.
+            val owners = registrarInputs.keys.flatten().map { it.owner }.distinct()
+            val partition = isolatedProjection && projectionSupportOwnerIdentity in owners &&
+                owners.size > 1 && owners.none { it.isBlank() } &&
+                registrarInputs.keys.all { rows -> rows.all { it.owner == rows.first().owner } }
+            val dependencies = if (partition) owners.filter { it != projectionSupportOwnerIdentity }
+                .map(::winRTProjectionSupportAnchorFileName) else emptyList()
+            val local = if (partition) registrarInputs.filterKeys { it.first().owner == projectionSupportOwnerIdentity }
+                .values.flatten().distinct() else projectionRegistrarEntries
+            // Keep the merged hash for public entry points resolved by external consumers.
+            JvmProjectionRegistration.create(pluginContext, moduleFragment.files.first(), projectionRegistrarEntries,
+                local, dependencies)
                 ?.emitIr(
                     pluginContext,
                     moduleFragment.projectionSupportAnchorFiles(projectionSupportOwnerIdentity)
@@ -1789,7 +1805,9 @@ private fun parseCompilerSupportManifestLine(
     if (expected.className != null && parts[1] != expected.className) {
         return null
     }
-    if (parts[2] != expected.sourceFile) {
+    val ownedRegistrar = parts[0] == "projection-registrar" &&
+        parts[2].matches(Regex("""projection-registrar-[0-9]+\.tsv"""))
+    if (parts[2] != expected.sourceFile && !ownedRegistrar) {
         return null
     }
     val entries = parts[3].toIntOrNull()?.takeIf { it >= 0 } ?: return null
