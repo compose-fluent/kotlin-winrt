@@ -28,6 +28,10 @@ mavenPublishing {
 kotlin {
     jvm()
     mingwX64()
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+        implementation(project(":winrt-projections:windows-sdk"))
+    }
 }
 
 dependencies {
