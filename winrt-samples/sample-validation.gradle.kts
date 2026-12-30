@@ -1,7 +1,9 @@
+import java.io.ByteArrayOutputStream
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
@@ -94,6 +96,26 @@ val verifyWinRTSampleMingwRun by tasks.registering {
     dependsOn("runReleaseExecutableMingwX64")
 }
 
+val verifyWinRTSampleShimmer by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Checks loading and shutdown of a real Shimmer on the WinUI thread."
+    dependsOn("stageWinAppPackageMingwX64MainReleaseExecutable")
+    val release = tasks.named<Exec>("runReleaseExecutableMingwX64").get()
+    workingDir(release.workingDir)
+    executable(checkNotNull(release.executable))
+    environment("kotlin.winrt.samples.runWinUISmoke", "true")
+    environment("kotlin.winrt.samples.enableShimmerLoading", "true")
+    environment("kotlin.winrt.samples.autoExitWinUI", "true")
+    environment("kotlin.winrt.samples.autoShowMenuFlyout", "false")
+    doFirst { (this as Exec).standardOutput = ByteArrayOutputStream() }
+    doLast {
+        val output = (this as Exec).standardOutput.toString()
+        val started = output.indexOf("applied WinUIEssential Shimmer loading")
+        val stopped = output.indexOf("stopped WinUIEssential Shimmer loading")
+        check(started >= 0 && stopped > started) { "Expected Shimmer to start and stop before exit:\n$output" }
+    }
+}
+
 val validateWinRTSampleIntegration by tasks.registering {
     group = "verification"
     description = "Runs the sample-specific identity, asset, and JVM/native smoke checks."
@@ -102,4 +124,5 @@ val validateWinRTSampleIntegration by tasks.registering {
     dependsOn(verifyWinRTSampleRuntimeAssets)
     dependsOn(verifyWinRTSampleRun)
     dependsOn(verifyWinRTSampleMingwRun)
+    if (sampleWinUIEnabled.get()) dependsOn(verifyWinRTSampleShimmer)
 }

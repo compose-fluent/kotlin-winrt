@@ -49,8 +49,8 @@ object WinUIControlsSample {
 
 class WinUIControlsApp : Application(), AutoCloseable {
     private var myWindow: Window? = null
-    private val deferredLoadingShimmers = mutableListOf<Shimmer>()
-    private val deferredLoadingShimmerTokens = mutableMapOf<Shimmer, EventRegistrationToken>()
+    private var loadingShimmer: Shimmer? = null
+    private var shimmerLoadedToken: EventRegistrationToken? = null
     private var deferredMenuFlyoutButton: Button? = null
     private var deferredMenuFlyoutToken: EventRegistrationToken? = null
 
@@ -62,16 +62,16 @@ class WinUIControlsApp : Application(), AutoCloseable {
     }
 
     override fun close() {
-        deferredLoadingShimmerTokens.forEach { (shimmer, token) ->
-            runCatching { shimmer.removeLoaded(token) }
+        shimmerLoadedToken?.let { token ->
+            runCatching { loadingShimmer?.removeLoaded(token) }
         }
         deferredMenuFlyoutToken?.let { token ->
             deferredMenuFlyoutButton?.let { button ->
                 runCatching { button.removeLoaded(token) }
             }
         }
-        deferredLoadingShimmerTokens.clear()
-        deferredLoadingShimmers.clear()
+        shimmerLoadedToken = null
+        loadingShimmer = null
         deferredMenuFlyoutToken = null
         deferredMenuFlyoutButton = null
         myWindow = null
@@ -98,10 +98,13 @@ class WinUIControlsApp : Application(), AutoCloseable {
         }
         println("winui-controls: controls surface assigned")
         myWindow = window
+        loadingShimmer?.let { shimmer ->
+            window.closed += { _, _ -> stopShimmerLoading() }
+            scheduleShimmerLoading(shimmer)
+        }
         window.activate()
         println("winui-controls: window activated native")
-        val pendingDeferredLoading = applyDeferredShimmerLoading()
-        exitIfDeferredWinUIWorkIsReady(pendingDeferredLoading)
+        exitIfDeferredWinUIWorkIsReady()
 
         return WinUIControlsSampleResult(
             xamlResourcesInstalled = true,
@@ -136,7 +139,6 @@ class WinUIControlsApp : Application(), AutoCloseable {
         val enableShimmerLoading =
             !winRTSampleOptionConfigured(shimmerLoadingOption) || winRTSampleOption(shimmerLoadingOption)
         val skipShimmerSizing = winRTSampleOption("kotlin.winrt.samples.skipShimmerSizing")
-        deferredLoadingShimmers.clear()
         deferredMenuFlyoutToken = null
         deferredMenuFlyoutButton = null
         println("winui-controls: create StackPanel")
@@ -220,7 +222,7 @@ class WinUIControlsApp : Application(), AutoCloseable {
             println("winui-controls: add WinUIEssential Shimmer")
             rootChildren.add(Shimmer().apply {
                 if (enableShimmerLoading) {
-                    deferredLoadingShimmers.add(this)
+                    loadingShimmer = this
                 }
                 if (!skipShimmerSizing) {
                     width = 320.0
@@ -278,33 +280,24 @@ class WinUIControlsApp : Application(), AutoCloseable {
             deferredMenuFlyoutToken = null
             deferredMenuFlyoutButton = null
             showMenuFlyoutWithOffset(menuFlyout, button)
-            exitAfterDeferredMenuFlyoutIfReady()
+            exitIfDeferredWinUIWorkIsReady()
         })
         deferredMenuFlyoutToken = token
         deferredMenuFlyoutButton = button
     }
 
-    private fun applyDeferredShimmerLoading(): Boolean {
-        if (deferredLoadingShimmers.isEmpty()) {
-            return false
+    private fun scheduleShimmerLoading(shimmer: Shimmer) {
+        println("winui-controls: defer WinUIEssential Shimmer loading until Loaded")
+        if (shimmer.isLoaded) {
+            applyLoadedShimmerLoading(shimmer)
+            return
         }
-        deferredLoadingShimmers.toList().forEach { shimmer ->
-            println("winui-controls: defer WinUIEssential Shimmer loading until Loaded")
-            if (shimmer.isLoaded) {
-                applyLoadedShimmerLoading(shimmer)
-            } else {
-                var token = EventRegistrationToken()
-                token = shimmer.addLoaded(RoutedEventHandler { _, _ ->
-                    shimmer.removeLoaded(token)
-                    deferredLoadingShimmerTokens.remove(shimmer)
-                    applyLoadedShimmerLoading(shimmer)
-                    exitAfterDeferredShimmerLoadingIfReady()
-                })
-                deferredLoadingShimmerTokens[shimmer] = token
-            }
-        }
-        deferredLoadingShimmers.clear()
-        return deferredLoadingShimmerTokens.isNotEmpty()
+        shimmerLoadedToken = shimmer.addLoaded(RoutedEventHandler { _, _ ->
+            shimmer.removeLoaded(checkNotNull(shimmerLoadedToken))
+            shimmerLoadedToken = null
+            applyLoadedShimmerLoading(shimmer)
+            exitIfDeferredWinUIWorkIsReady()
+        })
     }
 
     private fun applyLoadedShimmerLoading(shimmer: Shimmer) {
@@ -315,27 +308,25 @@ class WinUIControlsApp : Application(), AutoCloseable {
         println("winui-controls: applied WinUIEssential Shimmer loading")
     }
 
-    private fun exitAfterDeferredShimmerLoadingIfReady() {
-        if (deferredLoadingShimmerTokens.isEmpty() && deferredMenuFlyoutToken == null &&
-            winRTSampleOption("kotlin.winrt.samples.autoExitWinUI")
-        ) {
-            checkNotNull(Application.current) { "Expected current WinUI application after deferred Shimmer loading." }.exit()
+    private fun stopShimmerLoading() {
+        // WinUIEssential stops the gradient brush animations when IsLoading is cleared.
+        // Final COM release can run after Application.start returns and the compositor has closed.
+        val shimmer = loadingShimmer ?: return
+        shimmerLoadedToken?.let { token ->
+            shimmer.removeLoaded(token)
+            shimmerLoadedToken = null
         }
+        shimmer.isLoading = false
+        loadingShimmer = null
+        println("winui-controls: stopped WinUIEssential Shimmer loading")
     }
 
-    private fun exitAfterDeferredMenuFlyoutIfReady() {
-        if (deferredLoadingShimmerTokens.isEmpty() && deferredMenuFlyoutToken == null &&
-            winRTSampleOption("kotlin.winrt.samples.autoExitWinUI")
-        ) {
-            checkNotNull(Application.current) { "Expected current WinUI application after deferred MenuFlyout.ShowAt." }.exit()
-        }
-    }
-
-    private fun exitIfDeferredWinUIWorkIsReady(pendingDeferredLoading: Boolean) {
+    private fun exitIfDeferredWinUIWorkIsReady() {
         if (winRTSampleOption("kotlin.winrt.samples.autoExitWinUI") &&
-            !pendingDeferredLoading &&
+            shimmerLoadedToken == null &&
             deferredMenuFlyoutToken == null
         ) {
+            stopShimmerLoading()
             checkNotNull(Application.current) { "Expected current WinUI application before auto-exit." }.exit()
         }
     }

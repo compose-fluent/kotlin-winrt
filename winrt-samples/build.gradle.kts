@@ -258,6 +258,7 @@ val standardSampleSmokeDefaults = mapOf(
     "kotlin.winrt.samples.runNativeSmoke" to "true",
     "kotlin.winrt.samples.runComponentSmoke" to "true",
     "kotlin.winrt.samples.runWinUISmoke" to "true",
+    "kotlin.winrt.samples.enableShimmerLoading" to "true",
     "kotlin.winrt.samples.autoShowMenuFlyout" to "true",
     "kotlin.winrt.samples.autoExitWinUI" to "true",
 )
