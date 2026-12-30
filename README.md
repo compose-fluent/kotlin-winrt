@@ -153,9 +153,9 @@ The IDE plugin adds completion, navigation, diagnostics, project templates and r
 
 | ZIP variant | IDE SDK used to build and validate it |
 | --- | --- |
-| `idea-262` | IntelliJ IDEA 2026.2.2 |
-| `as-261` | Android Studio Quail 4 / 2026.1.4.7 |
-| `as-canary-262` | Android Studio Rabbit 2 Canary 2 / 2026.2.2.2 |
+| `idea-263` | IntelliJ IDEA 2026.3.2 |
+| `as-262` | Android Studio Rabbit 3 / 2026.2.3.6 |
+| `as-canary-263` | Android Studio Stingray 2 Canary 2 / 2026.3.2.2 |
 
 IDE Run/Debug and Hot Reload currently target JVM WinUI applications. XAML Preview is temporarily disabled. UWP designer, Hot Reload and packaged `--debug-output` are not implemented. See [IDE setup](winrt-compiler-plugin/ide/README.md) and [Hot Reload](winrt-runtime/HOT_RELOAD.md) for supported edits and current limitations.
 

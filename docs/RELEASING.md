@@ -54,7 +54,7 @@ The compiler and bootstrap lowering each publish one artifact per supported Kotl
 
 The `gradle-portal` job submits `io.github.compose-fluent.windows-toolkit:0.1.0` for tag `v0.1.0`. It checks the implementation JAR and marker versions, runs `publishPlugins --validate-only`, then runs `publishPlugins` with the same tag version. Its JARs, POMs and validation reports are retained as an Actions artifact.
 
-GitHub assets are the two `Kotlin-WinUI-Gallery-0.1.0-{jvm,mingwX64}.msix` packages, three `kotlin-winrt-ide-0.1.0-{idea-262,as-261,as-canary-262}.zip` packages, `winui-gallery-signing.cer` and `SHA256SUMS.txt`.
+GitHub assets are the two `Kotlin-WinUI-Gallery-0.1.0-{jvm,mingwX64}.msix` packages, three `kotlin-winrt-ide-0.1.0-{idea-263,as-262,as-canary-263}.zip` packages, `winui-gallery-signing.cer` and `SHA256SUMS.txt`.
 
 The Gallery manifest uses `0.1.0.0` and the production identity; snapshots retain their `.snapshot` identity. Release targets share one identity and are alternative installations. Snapshot and standalone IDE workflows remain available separately.
 

@@ -90,12 +90,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: idea-262
-            sdk-version: '2026.2.2'
-          - variant: as-261
-            sdk-version: '2026.1.4.7'
-          - variant: as-canary-262
-            sdk-version: '2026.2.2.2'
+          - variant: idea-263
+            sdk-version: '2026.3.2'
+          - variant: as-262
+            sdk-version: '2026.2.3.6'
+          - variant: as-canary-263
+            sdk-version: '2026.3.2.2'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -170,7 +170,7 @@ jobs:
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $variants = @('idea-262', 'as-261', 'as-canary-262')
+          $variants = @('idea-263', 'as-262', 'as-canary-263')
           $checksums = foreach ($variant in $variants) {
             $metadata = Get-Content -LiteralPath "packages/$variant.json" -Raw | ConvertFrom-Json
             $expectedFile = "kotlin-winrt-ide-$env:RELEASE_VERSION-$variant.zip"
@@ -188,9 +188,9 @@ jobs:
 
           | Package | Validated IDE SDK |
           | --- | --- |
-          | idea-262 | IntelliJ IDEA 2026.2.2 |
-          | as-261 | Android Studio Quail 4 / 2026.1.4.7 |
-          | as-canary-262 | Android Studio Rabbit 2 Canary 2 / 2026.2.2.2 |
+          | idea-263 | IntelliJ IDEA 2026.3.2 |
+          | as-262 | Android Studio Rabbit 3 / 2026.2.3.6 |
+          | as-canary-263 | Android Studio Stingray 2 Canary 2 / 2026.3.2.2 |
 
           Install the matching ZIP through Settings > Plugins > Install Plugin from Disk.
           Each package includes the project toolchain and default application icons.

@@ -12,29 +12,38 @@ application build. The shared Kotlin/JVM 17 Tooling API contract is imported fro
 `windows-toolkit-gradle-plugin/ide-model`; plugin code targets Java 25, matching
 the validated IDE runtimes and the metadata toolchain.
 
-The initial target is IntelliJ IDEA 2026.2.2 (build 262). Compose and Jewel are
-provided by that IDE through `composeUI()`; a separate desktop runtime or
-Material theme is not packaged. `WinRTToolWindowFactory` uses Jewel's IDE theme
-bridge. Gradle sync requests `WinRTIdeModel`, materializes transport proxies into
+The default SDK is IntelliJ IDEA 2026.3.2 (build 263). Each IDE provides
+Compose and Jewel through `composeUI()` and its bundled modules.
+`WinRTToolWindowFactory` uses Jewel's IDE theme bridge. Gradle sync requests
+`WinRTIdeModel`, materializes transport proxies into
 IDE data, and publishes module snapshots to the Compose tool window. Reimport
 replaces a build's models, including removal of previously configured modules.
 
 ## Compatibility boundary
 
-| IDE / compiler combination | Compose/Jewel adaptation | FIR adaptation | Validation |
-| --- | --- | --- | --- |
-| Windows IDEA 2026.2.2 / IU-262.10315.125, analysis compiler 2.4.20-ij262-52, JBR 25 | Bundled Compose/Jewel bridge | Separate fir-adapter compiled from the owning frontend sources | Platform/editor/Analysis API tests, native Gradle import and cold workspace recovery, real XAMLC and JVM WinUI updates |
-| Android Studio / AI-261.26222.65.2614.16204760, analysis compiler 2.4.255-dev-255, JBR 25 | That distribution's bundled Compose/Jewel bridge | Recompiled against its analysis compiler; native Kotlin reference resolution shared with 262 | Platform/editor/Analysis API tests, native project/module gallery registration, native Gradle import/cache recovery and real XAMLC |
-| Android Studio Canary / AI-262.10315.125.2622.16434108, analysis compiler 2.4.255-dev-255, JBR 25 | That distribution's bundled Compose/Jewel bridge | Recompiled against its analysis compiler | Platform/editor/Analysis API tests, native project/module gallery registration, native Gradle import/cache recovery and real XAMLC |
-| Other distributions or patch releases | Check their bundled UI APIs | Rebuild and validate against their analysis compiler | No compatibility claim |
+The Windows builds below use the default test suite and packaging checks in
+[`build-ide-plugin.ps1`](../../.github/scripts/build-ide-plugin.ps1). Each run
+checks the minimum Windows version diagnostic on a shared Kotlin facet without
+XAML. Studio runs also check the native project and module galleries.
 
-Each package's metadata accepts only its SDK's build line (261 or 262). Packages
-are rebuilt for each distribution; one binary is not declared compatible across
-both lines. The JVM 17 ide-model transport stays independent of both adapters.
-The analysis compiler is read from the Kotlin plugin's analysis libraries, rather
-than its separate JPS compiler. Changes to the build compiler do not implicitly
-upgrade the IDE adapter; embedded Kotlin is selected by the IDE distribution.
-The projection baseline is JVM first; Native development transport, project-code
+| Variant | Windows SDK | Build | Kotlin analysis compiler | Bundled JBR |
+| --- | --- | --- | --- | --- |
+| `idea-263` | Local 2026.3.1 | `IU-263.8311.190` | `2.5.0-ij263-59` | `25.0.5.1+1-b635.102` |
+| `idea-263` | CI 2026.3.2 | `IU-263.9005.84` | `2.5.0-ij263-78` | `25.0.5.1+1-b635.117` |
+| `as-262` | Local 2026.2.2 | `AI-262.10968.63.2622.17032966` | `2.4.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-262` | CI 2026.2.3.6 | `AI-262.10968.63.2623.17128235` | `2.4.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-canary-263` | Local 2026.3.1.5 | `AI-263.7307.200.2631.17104177` | `2.5.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-canary-263` | CI 2026.3.2.2 | `AI-263.8311.190.2632.17328860` | `2.5.255-dev-255` | `25.0.5.1+-17147041-b635.102` |
+
+Each ZIP targets its own build line (262 or 263). Build 262 provides JNA on the
+platform classpath. Build 263 requires the bundled `intellij.libraries.jna` module
+on the compile classpath and in the installed descriptor. Both builds compile
+`fir-adapter` against the selected SDK's Kotlin plugin. Read the analysis version
+from `META-INF/compiler.version` in the JARs directly under `plugins/Kotlin/lib`.
+The compiler JAR names differ between build lines and the JPS compiler has its
+own version. The JVM 17 ide-model transport stays independent of both adapters.
+
+The projection baseline is JVM first. Native development transport, project-code
 preview and LLDB debugging have their own Windows integration coverage.
 
 Forms use the IDE theme bridge, scroll long wizard/module/source lists, and expose
@@ -47,7 +56,7 @@ screen reader, cancellation during real work and closing/reopening a full IDE mu
 still be checked in the installed desktop distribution. Platform tests validate
 editor semantics and native import/cache recovery; they do not claim those UI checks.
 
-Interactive checks in the isolated IDEA baseline have covered dark/light theme
+Earlier interactive checks in the isolated IDEA baseline covered dark/light theme
 switching, 100/150% layout, Tab/Shift-Tab between preview dimensions, focus return
 from Settings and cancelling project import during IDE exit. The 200% check
 exposed inaccessible preview options; the controls now scroll within a bounded
@@ -93,7 +102,7 @@ To reuse a locally installed SDK, add
 `'-PkotlinWinRT.ide.path=D:/Program Files/JetBrains IDEA'` to the command. The
 selected local installation must match a validated build line. When switching
 distributions, supply `-PkotlinWinRT.ide.variant=<simple-name>`, for example
-`as-261` or `as-canary-262`, together with
+`idea-263`, `as-262` or `as-canary-263`, together with
 `--project-cache-dir <absolute IDE build root>/.gradle/variants/<name>`.
 Settings require that cache path and select separate output directories before
 Kotlin plugins initialize their source sets, including `fir-adapter` and
@@ -101,7 +110,7 @@ Kotlin plugins initialize their source sets, including `fir-adapter` and
 task; sharing its project cache lets one SDK build delete another's classes,
 even with distinct output directories. Both layers are isolated so packages and
 running native tests retain the selected distribution's adapters.
-Run SDK builds sequentially: included toolchain producers are shared, and Windows
+Run SDK builds sequentially. Included toolchain producers are shared, and Windows
 can lock their JARs while native Gradle import uses them.
 
 The `as-` variants also compile the Android Studio gallery adapter against
@@ -122,17 +131,18 @@ the matching stable Maven toolchain (`0.1.0`) and are attached alongside the Gal
 packages. The standalone `ide-v*` path below retains its independent snapshot
 toolchain.
 
-The **IDE Plugin** workflow builds on Windows with JDK 25. Pull requests and
+The [IDE Plugin workflow](../../.github/workflows/ide-plugin.yml) builds on Windows with JDK 25. Pull requests and
 `master` commits run the platform/editor/FIR tests, verify plugin structure and
 unique class ownership, and upload three installable ZIPs with checksums and
-test reports. Optional real application/import fixtures still require their
-explicit properties; they are not part of the default CI suite.
+test reports. The default suite skips optional tests that require configured
+applications, development sessions or external tools. Real project imports
+require the explicit properties described below.
 
 | Package variant | Downloaded IDE SDK |
 | --- | --- |
-| `idea-262` | IntelliJ IDEA `2026.2.2` |
-| `as-261` | Android Studio Quail 4 `2026.1.4.7` |
-| `as-canary-262` | Android Studio Rabbit 2 Canary 2 `2026.2.2.2` |
+| `idea-263` | IntelliJ IDEA `2026.3.2` |
+| `as-262` | Android Studio Rabbit 3 `2026.2.3.6` |
+| `as-canary-263` | Android Studio Stingray 2 Canary 2 `2026.3.2.2` |
 
 Versions are pinned to the compatibility matrix above. Both the UI and FIR
 adapter compile against the same downloaded SDK. To download another validated
@@ -153,11 +163,19 @@ portable project toolchain retains its separately versioned bundled snapshot
 publications. Install the ZIP matching your IDE through **Settings > Plugins >
 Install Plugin from Disk**.
 
-The same packaging and artifact checks can be run locally:
+From the repository root, run the same checks against installed SDKs in sequence.
+The script supplies the absolute project cache path for each variant. To reproduce
+CI, omit `-LocalIdePath` and use the corresponding downloaded version above.
 
 ```powershell
-./.github/scripts/build-ide-plugin.ps1 -Variant as-canary-262 `
-  -SdkVersion 2026.2.2.2 -Version 0.1.0-SNAPSHOT `
+./.github/scripts/build-ide-plugin.ps1 -Variant idea-263 `
+  -SdkVersion 2026.3.1 -Version 0.1.0-SNAPSHOT `
+  -LocalIdePath 'D:/Program Files/JetBrains IDEA'
+./.github/scripts/build-ide-plugin.ps1 -Variant as-262 `
+  -SdkVersion 2026.2.2 -Version 0.1.0-SNAPSHOT `
+  -LocalIdePath 'D:/Program Files/Android Studio'
+./.github/scripts/build-ide-plugin.ps1 -Variant as-canary-263 `
+  -SdkVersion 2026.3.1.5 -Version 0.1.0-SNAPSHOT `
   -LocalIdePath 'D:/Program Files/Android Studio Canary'
 ```
 
