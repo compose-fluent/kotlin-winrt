@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.compiler
 import io.github.composefluent.winrt.runtime.XamlFramework
 import io.github.composefluent.winrt.compiler.xaml.XamlSemanticOptions
 import io.github.composefluent.winrt.compiler.xaml.XamlFirRegistrar
+import io.github.composefluent.winrt.compiler.platform.WindowsPlatformOptions
 import io.github.composefluent.winrt.compiler.xaml.XamlPageBodies
 import io.github.composefluent.winrt.compiler.xaml.XamlConstruction
 import io.github.composefluent.winrt.compiler.xaml.XamlLibraryOptions
@@ -124,6 +125,7 @@ import java.nio.file.Path
 class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
     override val pluginId: String = PLUGIN_ID
     override val pluginOptions: Collection<AbstractCliOption> = XamlSemanticOptions.options + XamlLibraryOptions.options + listOf(
+        WindowsPlatformOptions.minimum,
         CliOption("compilationSources", "<path>", "Live Kotlin source inventory for incremental compilation", false),
         CliOption(
             optionName = "metadataIndex",
@@ -248,6 +250,8 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             configuration.put(COMPILER_SUPPORT_MANIFEST_KEY, value)
         } else if (option.optionName == "compilerSupportClassOutputDirectory") {
             configuration.put(COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY, value)
+        } else if (option.optionName == WindowsPlatformOptions.minimum.optionName) {
+            WindowsPlatformOptions.setMinimum(configuration, value)
         } else if (option.optionName == "isolatedProjection") {
             configuration.put(ISOLATED_PROJECTION_KEY, value.toBooleanStrict())
         } else if (option.optionName == "projectionRegistrationMode") {
@@ -285,7 +289,7 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             CompilerConfigurationKey("kotlin-winrt compiler support manifest")
         val COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt compiler support class output directory")
-        internal val ISOLATED_PROJECTION_KEY = CompilerConfigurationKey<Boolean>("kotlin-winrt isolated projection")
+        internal val ISOLATED_PROJECTION_KEY = WindowsPlatformOptions.isolated
         val SHRINKABLE_KEY = CompilerConfigurationKey<Boolean>("shrinkable JVM projection registration")
         val PROJECTION_SUPPORT_MODE_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt projection support mode")
@@ -300,6 +304,7 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        WindowsPlatformOptions.registrar(configuration)?.let { FirExtensionRegistrarAdapter.registerExtension(it) }
         val declarations = XamlSemanticOptions.declarations(configuration)
         val projection = KotlinWinRTIrGenerationExtension(
             isolatedProjection = configuration.get(KotlinWinRTCommandLineProcessor.ISOLATED_PROJECTION_KEY) == true,

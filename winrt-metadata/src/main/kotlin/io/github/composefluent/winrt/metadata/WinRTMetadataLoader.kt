@@ -2663,7 +2663,7 @@ private fun readIndex(offset: Int, size: Int, buffer: ByteBuffer): Int =
 private fun alignToFour(size: Int): Int = (size + 3) and 3.inv()
 
 // Contract versions are upper bounds, in ascending order (CsWinRT ContractPlatforms).
-internal fun getContractPlatform(contractName: String, contractVersion: Int): String? =
+fun getContractPlatform(contractName: String, contractVersion: Int): String? =
     CONTRACT_PLATFORM_VERSIONS[contractName]?.firstOrNull { it.first >= contractVersion }?.second
 
 private val CONTRACT_PLATFORM_VERSIONS = mapOf(
