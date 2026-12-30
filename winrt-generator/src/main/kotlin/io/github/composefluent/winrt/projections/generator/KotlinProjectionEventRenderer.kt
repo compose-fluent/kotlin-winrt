@@ -89,7 +89,7 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
     slotInterface: String? = null,
     xamlLifetime: Boolean = false,
 ): List<FunSpec> {
-    val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
+    val typeName = eventType(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val propertyName = event.name.replaceFirstChar(Char::lowercase)
     return listOf(
         FunSpec.builder("add${event.name}")
@@ -116,7 +116,7 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
     modifiers: List<KModifier>,
     slotInterface: String? = null,
 ): List<FunSpec> {
-    val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
+    val typeName = eventType(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
             .addAnnotations(declarationAnnotations(event, slotInterface))
@@ -150,7 +150,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
     fallbackToAddRemove: Boolean = true,
     xamlLifetime: Boolean = false,
 ) {
-    val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
+    val typeName = eventType(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val eventType = WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName)
     val property = PropertySpec.builder(event.name.replaceFirstChar(Char::lowercase), eventType)
         .addAnnotations(declarationAnnotations(event, slotInterface))
@@ -214,7 +214,7 @@ internal fun KotlinProjectionRenderer.renderEventFunctions(
     override: Boolean = false,
     modifiers: List<KModifier> = if (override) listOf(KModifier.OVERRIDE) else emptyList(),
 ): List<FunSpec> {
-    val typeName = resolveTypeName(event.delegateTypeName)
+    val typeName = eventType(event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
             .addAnnotations(declarationAnnotations(event))
@@ -267,7 +267,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
             appendMetadataCompanionMembers(this, plan, normalizeSealedWrapperInputs)
             appendFactoryMembers(this, plan, scopedFastAbi)
             projectedStaticMethods.forEach { method ->
-                val rendered = renderBoundStaticMethod(plan, method) ?: renderStubMethod(method)
+                val rendered = renderBoundStaticMethod(plan, method) ?: renderStubMethod(plan.type.qualifiedName, method)
                 addFunction(rendered)
                 // GuidHelper.Equals takes two read-only GUID pointers. Preserve the original
                 // Kotlin value overload without allocating two holders for this comparison.
@@ -391,11 +391,12 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
             .build()
     }
     val binding = plan.staticMethodBinding(method) ?: return null
-    val invocation = renderBoundStaticInvocation(binding)
+    val result = methodResult(plan.type.qualifiedName, method)
+    val invocation = renderBoundStaticInvocation(binding, result)
     return FunSpec.builder(method.projectedMethodName())
         .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
         .addTypeVariables(methodVariables(method))
-        .returns(resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .returns(result)
         .addParameters(methodParameters(method))
         .addCode("%L\n", invocation)
         .build()
@@ -428,7 +429,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticProperty(
         property.name.replaceFirstChar(Char::lowercase),
         propertyType,
     ).mutable(!property.isReadOnly)
-    val getterInvocation = renderBoundStaticInvocation(getterBinding, getterType = propertyType)
+    val getterInvocation = renderBoundStaticInvocation(getterBinding, resultType = propertyType)
     builder.addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
     builder.getter(
         FunSpec.getterBuilder()

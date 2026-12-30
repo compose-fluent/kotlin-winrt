@@ -90,6 +90,8 @@ internal fun KotlinProjectionSupportRenderer.renderProjectionExtensions(
         bufferExtensions(planNames, demand),
         streamExtensions(planNames, demand),
         coreDispatcherAddition(planNames, demand),
+        enqueueAsyncAddition("Microsoft.UI.Dispatching", planNames, demand),
+        enqueueAsyncAddition("Windows.System", planNames, demand),
     ) + typeRenderer.xamlExtensions(planNames, plans, demand, staticMembers)
 
 internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizationContextAdditions(planNames: Set<String>): List<KotlinProjectionFile> =
@@ -195,6 +197,40 @@ private fun coreDispatcherAddition(planNames: Set<String>, demand: NativeInstanc
 
             public fun CoreDispatcher.asCoroutineDispatcher(): CoreDispatcherCoroutineDispatcher =
               CoreDispatcherCoroutineDispatcher(this)
+        """.trimIndent() + "\n",
+    )
+}
+
+private fun enqueueAsyncAddition(
+    namespace: String,
+    names: Set<String>,
+    demand: NativeInstanceMemberDemand?,
+): KotlinProjectionFile? {
+    val queue = "$namespace.DispatcherQueue"
+    if (queue !in names || "$namespace.DispatcherQueuePriority" !in names || "$namespace.DispatcherQueueHandler" !in names ||
+        demand?.usesExtension(queue, "enqueueAsync") == false || demand?.retain(queue, "tryEnqueue") == false) return null
+    val pkg = projectionClassNameForQualifiedName(queue).packageName
+    return KotlinProjectionFile(
+        relativePath = "${pkg.replace('.', '/')}/DispatcherQueueExtensions.kt",
+        packageName = pkg,
+        contents = """
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+
+            package $pkg
+
+            import kotlin.coroutines.cancellation.CancellationException
+            import kotlinx.coroutines.suspendCancellableCoroutine
+
+            /** Always posts to this queue. Cancellation skips work that has not started. */
+            public suspend fun <T> DispatcherQueue.enqueueAsync(
+              priority: DispatcherQueuePriority = DispatcherQueuePriority.Normal,
+              block: () -> T,
+            ): T = suspendCancellableCoroutine { continuation ->
+              val accepted = tryEnqueue(priority) {
+                if (continuation.isActive) continuation.resumeWith(runCatching(block))
+              }
+              if (!accepted) continuation.cancel(CancellationException("DispatcherQueue rejected enqueued work."))
+            }
         """.trimIndent() + "\n",
     )
 }

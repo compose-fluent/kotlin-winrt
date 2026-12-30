@@ -49,6 +49,47 @@ internal fun KotlinProjectionRenderer.xamlExtensions(
             if (body.isNotEmpty()) add(xamlFile(pkg + suffix, "WinRTXamlAttachedProperties", body))
         }
 
+        val dp = "$ns.DependencyProperty"
+        if (listOf(dp, "$ns.PropertyMetadata", "$ns.PropertyChangedCallback", "$ns.DependencyPropertyChangedEventArgs")
+                .all { it in names }) {
+            val registration = buildString {
+                for (attachedProperty in listOf(false, true)) {
+                    val method = if (attachedProperty) "registerAttached" else "register"
+                    if (demand?.usesExtension(dp, method) == false || !retainsNativeStaticMember(staticMembers, dp, method)) continue
+                    val plan = types[dp] ?: continue
+                    if (mergedStaticMethods(plan, plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod))
+                            .none { it.projectedMethodName() == method && it.parameters.size == 4 }) continue
+                    val bound = if (attachedProperty) "Any" else "DependencyObject"
+                    val receiver = if (attachedProperty) "DependencyObject" else "Owner"
+                    val sender = if (attachedProperty) "checkNotNull(sender)" else "checkNotNull(sender).asWinRT<Owner>()"
+                    // Projected companions are named Metadata. Null metadata is the
+                    // documented null-default overload and needs no activation.
+                    appendLine("""
+
+                        @WinRTProjectionLookup
+                        public inline fun <reified Owner : $bound, reified T : Any> DependencyProperty.Metadata.$method(
+                          name: String,
+                          defaultValue: T? = null,
+                          noinline onChanged: ($receiver.(DependencyPropertyChangedEventArgs) -> Unit)? = null,
+                        ): DependencyProperty {
+                          val metadata = when {
+                            onChanged != null -> PropertyMetadata(defaultValue, PropertyChangedCallback { sender, args ->
+                              onChanged($sender, args)
+                            })
+                            defaultValue != null -> PropertyMetadata(defaultValue)
+                            else -> null
+                          }
+                          return $method(name, T::class, Owner::class, metadata)
+                        }
+                    """.trimIndent())
+                }
+            }
+            if (registration.isNotEmpty()) add(xamlFile(pkg, "WinRTXamlRegistration", """
+                import io.github.composefluent.winrt.runtime.WinRTProjectionLookup
+                import io.github.composefluent.winrt.runtime.asWinRT
+            """.trimIndent() + "\n" + registration))
+        }
+
         val dependencyObject = "$ns.DependencyObject"
         val dictionary = "$ns.ResourceDictionary"
         val canRead = "$ns.DependencyProperty" in names &&

@@ -106,7 +106,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceNativeProjection(
         interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
             .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { method ->
             val renderedMethod = if (method.genericParameterCount > 0) {
-                renderStubMethod(method.substituteInterfaceArguments(proxyBinding.genericArguments), override = true)
+                renderStubMethod(interfaceType.qualifiedName, method.substituteInterfaceArguments(proxyBinding.genericArguments), override = true)
             } else {
                 renderInterfaceProxyMethod(
                     slotInterfaceType = interfaceType,

@@ -250,15 +250,15 @@ private fun KotlinProjectionRenderer.renderFlagsEnumShell(plan: KotlinTypeProjec
                     .addModifiers(KModifier.OPERATOR)
                     .addParameter("flag", resolveTypeName(plan.type.qualifiedName))
                     .returns(Boolean::class)
-                    .addStatement("val masked = abiValue and flag.abiValue")
-                    .addStatement("return masked == flag.abiValue")
+                    .addStatement("return hasFlag(flag)")
                     .build(),
             )
             addFunction(
                 FunSpec.builder("hasFlag")
                     .addParameter("flag", resolveTypeName(plan.type.qualifiedName))
                     .returns(Boolean::class)
-                    .addCode("return (flag in this)\n")
+                    .addStatement("val masked = abiValue and flag.abiValue")
+                    .addStatement("return masked == flag.abiValue")
                     .build(),
             )
             val type = resolveTypeName(plan.type.qualifiedName)

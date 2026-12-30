@@ -7,6 +7,8 @@ import io.github.composefluent.winrt.runtime.Guid
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
+import com.squareup.kotlinpoet.ParameterizedTypeName
+import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.UNIT
 
 internal fun abiArgumentKindForIntegralType(type: WinRTIntegralType): KotlinProjectionComArgumentKind =
@@ -237,6 +239,7 @@ internal fun KotlinProjectionRenderer.directDelegateInvokeBodyCode(
 internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
     binding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
+    handler: TypeName? = null,
 ): CodeBlock? {
     val invokeShape = outboundDelegateInvokeShape(binding) ?: return null
     val invokeBody = directDelegateInvokeBodyCode(invokeShape, receiver = "this") ?: return null
@@ -246,11 +249,15 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
         binding.hasClosedGuidSignature() -> hoistClosedProjectionIid(checkNotNull(binding.guidSignature))
         else -> delegateInterfaceIdCode(binding, invokeShape) ?: return null
     }
-    val projectedType = runCatching { resolveValueTypeName(binding).copy(nullable = false) }.getOrNull()
+    val projectedType = handler ?: runCatching { resolveValueTypeName(binding).copy(nullable = false) }.getOrNull()
         ?: return null
-    val parameters = invokeShape.parameterBindings.joinToString(", ") { parameter ->
-        "${parameter.name.escapeAsKotlinIdentifierIfNeeded()}: ${resolveValueTypeName(parameter.typeBinding)}"
-    }
+    val parameters = invokeShape.parameterBindings.mapIndexed { index, parameter ->
+        val type = resolveValueTypeName(parameter.typeBinding)
+        val required = (binding.typeArguments.isEmpty() || handler is ParameterizedTypeName && !handler.typeArguments.last().isNullable) &&
+            invokeShape.parameterBindings.size == 2 &&
+            index == 1 && isEventArgs(parameter.typeBinding.typeName)
+        "${parameter.name.escapeAsKotlinIdentifierIfNeeded()}: ${if (required) type.copy(nullable = false) else type}"
+    }.joinToString(", ")
     val returnType = resolveValueTypeName(invokeShape.returnBinding)
     return CodeBlock.of(
         """
@@ -387,11 +394,13 @@ internal fun KotlinProjectionRenderer.delegateInvokeReturnCode(
 
 internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
     shape: KotlinProjectionDelegateInvokeShape,
+    requiredArgs: Boolean = shape.parameterBindings.size == 2 && isEventArgs(shape.parameterBindings[1].typeBinding.typeName),
 ): CodeBlock {
     val call = CodeBlock.builder().add("this(")
     shape.parameterBindings.forEachIndexed { index, parameter ->
         if (index > 0) call.add(", ")
-        call.add("%L", delegateCallbackArgumentCode(index, parameter.typeBinding))
+        val value = delegateCallbackArgumentCode(index, parameter.typeBinding)
+        call.add(if (requiredArgs && index == 1) requiredDelegateArgument(value) else value)
     }
     val invoke = call.add(")").build()
     detachAsyncResult(shape.returnBinding, invoke)?.let { return it }
@@ -402,6 +411,9 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
         ?.let(::retainProjectionMetadata)
         ?: error("Missing collection ABI for delegate result ${shape.returnBinding.describeAbiKind()}")
 }
+
+internal fun requiredDelegateArgument(value: CodeBlock): CodeBlock =
+    CodeBlock.of("(%L) ?: error(%S)", value, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
 
 internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     index: Int,

@@ -500,7 +500,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardMethod(
     val targetFunctionName = objectShape?.name ?: method.projectedMethodName()
     val parameterSpecs = objectShape?.parameters ?: methodParameters(method, KModifier.OVERRIDE in modifiers)
     val arguments = parameterSpecs.joinToString(", ") { parameter -> parameter.name.escapeAsKotlinIdentifierIfNeeded() }
-    val returns = objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName())
+    val returns = objectShape?.returnType ?: methodResult(plan.type.qualifiedName, method)
     return FunSpec.builder(functionName)
         .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
         .addTypeVariables(methodVariables(method))
@@ -592,7 +592,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
     val target = runtimeClassInterfaceProjectionForwardTargets(plan)[addBinding.ownerInterfaceQualifiedName.substringBefore('<')]
         ?: return null
     val eventName = event.name.replaceFirstChar(Char::lowercase)
-    val delegateTypeName = resolveTypeName(event.delegateTypeName)
+    val delegateTypeName = eventType(event.delegateTypeName)
     val property = PropertySpec.builder(eventName, WINRT_EVENT_CLASS_NAME.parameterizedBy(delegateTypeName))
         .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))

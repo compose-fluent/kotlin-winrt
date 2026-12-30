@@ -125,7 +125,7 @@ private fun KotlinProjectionSupportRenderer.inboundEventCallSiteFunction(
             .build())
             .returns(Long::class)
             .addCode("val handler = %L\n", authoringCcwDecodeDelegateArgumentCode(
-                parameter.typeBinding, CodeBlock.of("handlerPointer")))
+                parameter.typeBinding, CodeBlock.of("handlerPointer"), event))
             .addCode("return value.add%L(handler).value.also { TODO(%S) }\n", event.name,
                 "Lowered while compiling the generated WinRT inbound CallSite")
     } else {

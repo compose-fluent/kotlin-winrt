@@ -2040,7 +2040,7 @@ class KotlinProjectionMemberTest {
 
         assertFalse(filesByName.containsKey("PropertyChangedEventHandler.kt"))
         eventProjectionHelpers.assertContainsAll(
-            "WinRTEventHandlerBinding<PropertyChangedEventArgs?>",
+            "WinRTEventHandlerBinding<PropertyChangedEventArgs>",
             "private val EVENT_HANDLER_IID_",
             "Guid(\"E3DE52F6-1E32-5DA6-BB2D-B5B6096C962D\")",
         )
@@ -2146,6 +2146,49 @@ class KotlinProjectionMemberTest {
             "fun addChanged(handler: TypedEventHandler<IWidget?, Any?>?): EventRegistrationToken",
         )
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("WinRTTypedEventHandlerBinding<"))
+    }
+
+    @Test
+    fun methodContractsOnlyNarrowTheOuterResultAndPreserveTryMethods() {
+        val renderer = KotlinProjectionRenderer()
+        val ns = "Windows.Foundation"
+        val results = listOf("IAsyncAction", "IAsyncOperation<Object>",
+            "IAsyncActionWithProgress<Int>", "IAsyncOperationWithProgress<Object, Int>")
+        for (result in results) {
+            val type = "$ns.$result"
+            val definition = WinRTTypeDefinition(ns, result.substringBefore('<'), WinRTTypeKind.Interface)
+            renderer.projectionTypesByQualifiedName = mapOf(definition.qualifiedName to definition)
+            val abi = renderer.resolveValueTypeName(type)
+            assertTrue(type, abi.isNullable)
+            for (owner in listOf("Sample.IWorker", "Sample.Worker")) {
+                for (name in listOf("RunAsync", "runAsync", "TryoutAsync")) {
+                    assertEquals(abi.copy(nullable = false), renderer.methodResult(owner, WinRTMethodDefinition(name, type)))
+                }
+                for (name in listOf("TryRunAsync", "tryRunAsync")) {
+                    assertEquals(abi, renderer.methodResult(owner, WinRTMethodDefinition(name, type)))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun closedEventsGetConcreteRequiredArguments() {
+        val renderer = KotlinProjectionRenderer()
+        val args = WinRTTypeDefinition("Sample", "ChangedEventArgs", WinRTTypeKind.RuntimeClass)
+        val sender = WinRTTypeDefinition("Sample", "Window", WinRTTypeKind.RuntimeClass)
+        renderer.projectionTypesByQualifiedName = listOf(args, sender).associateBy { it.qualifiedName }
+        val prefix = "Windows.Foundation.TypedEventHandler<Sample.Window, "
+        val handler = "$prefix${args.qualifiedName}>"
+        val typed = renderer.eventType(handler) as com.squareup.kotlinpoet.ParameterizedTypeName
+        val closed = renderer.eventType("Windows.Foundation.EventHandler<Sample.ChangedEventArgs>")
+        assertFalse((closed as com.squareup.kotlinpoet.ParameterizedTypeName).typeArguments.single().isNullable)
+        assertTrue(typed.typeArguments.first().isNullable)
+        assertFalse(typed.typeArguments.last().isNullable)
+        assertTrue((renderer.resolveTypeName(handler) as com.squareup.kotlinpoet.ParameterizedTypeName).typeArguments.last().isNullable)
+        for (type in listOf("Object", "Windows.Foundation.IReference<Int>", "Sample.Window")) {
+            val optional = "$prefix$type>"
+            assertEquals(renderer.resolveTypeName(optional), renderer.eventType(optional))
+        }
     }
 
     @Test

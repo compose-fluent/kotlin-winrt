@@ -200,7 +200,7 @@ internal fun KotlinProjectionRenderer.renderVisibility(visibility: KotlinProject
     KotlinProjectionVisibility.Internal -> KModifier.INTERNAL
 }
 
-internal fun KotlinProjectionRenderer.renderInterfaceMethod(method: WinRTMethodDefinition): FunSpec {
+internal fun KotlinProjectionRenderer.renderInterfaceMethod(owner: String, method: WinRTMethodDefinition): FunSpec {
     val objectShape = runtimeObjectMethodShape(method)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addModifiers(KModifier.ABSTRACT)
@@ -212,17 +212,17 @@ internal fun KotlinProjectionRenderer.renderInterfaceMethod(method: WinRTMethodD
             }
         }
         .addParameters(objectShape?.parameters ?: methodParameters(method))
-        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .returns(objectShape?.returnType ?: methodResult(owner, method))
         .build()
 }
 
-internal fun KotlinProjectionRenderer.renderStubMethod(method: WinRTMethodDefinition, override: Boolean = false): FunSpec {
+internal fun KotlinProjectionRenderer.renderStubMethod(owner: String, method: WinRTMethodDefinition, override: Boolean = false): FunSpec {
     val objectShape = runtimeObjectMethodShape(method)
     val builder = FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addAnnotations(declarationAnnotations(method))
         .addTypeVariables(methodVariables(method))
         .addParameters(objectShape?.parameters ?: methodParameters(method, override))
-        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .returns(objectShape?.returnType ?: methodResult(owner, method))
         .addCode("return %L\n", missingAbiBindingError("method ${method.name}"))
     if (override || objectShape != null) {
         builder.addModifiers(KModifier.OVERRIDE)
@@ -234,7 +234,7 @@ internal fun KotlinProjectionRenderer.renderRuntimeMethod(
     plan: KotlinTypeProjectionPlan,
     method: WinRTMethodDefinition,
 ): FunSpec =
-    renderBoundMethod(plan, method) ?: renderStubMethod(method)
+    renderBoundMethod(plan, method) ?: renderStubMethod(plan.type.qualifiedName, method)
 
 internal fun KotlinProjectionRenderer.renderInterfaceProperty(
     ownerTypeName: String,
@@ -333,7 +333,11 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
 ): FunSpec? {
     val (binding, callPlan) = prepareBoundMethodCall(plan, method) ?: return null
     val objectShape = runtimeObjectMethodShape(method)
-    val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan, plan.fusesReceiver(binding.ownerCachePropertyName))
+    val result = objectShape?.returnType ?: methodResult(plan.type.qualifiedName, method)
+    val invocation = renderInlineAbiInvocation(
+        binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan,
+        plan.fusesReceiver(binding.ownerCachePropertyName), result,
+    )
     val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
     // Expose WinMD call facts before external Native inline lowering. Fresh SAM
     // analysis belongs to the caller compiler, not to runtime cache inspection.
@@ -371,7 +375,7 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
                     .build())
             }
         }
-        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .returns(result)
         .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().mapIndexed { index, parameter ->
             parameter.projectedParameter(resolveMethodType(method, parameter.typeName), KModifier.OVERRIDE in modifiers)
                 .apply { directPlan?.metadata?.parameters?.get(index)?.annotationSpecOrNull()?.let(::addAnnotation) }
@@ -687,7 +691,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
             plan.fusesReceiver(getterBinding.ownerCachePropertyName),
-            getterType = propertyType,
+            resultType = propertyType,
         )).build())
     if (!property.isReadOnly) {
         val setterInvocation = calls.getOrNull(1)?.let { (binding, callPlan) ->
@@ -869,14 +873,14 @@ internal fun KotlinProjectionRenderer.prepareBoundStaticInvocation(
 
 internal fun KotlinProjectionRenderer.renderBoundStaticInvocation(
     binding: KotlinProjectionStaticMemberBinding,
-    getterType: TypeName? = null,
+    resultType: TypeName? = null,
 ): CodeBlock {
     val callPlan = prepareBoundStaticInvocation(binding)
     return renderInlineAbiInvocation(
         invokeTargetExpression = "Metadata.${binding.ownerAccessorName}()",
         slotExpression = writeTimeSlotCodeBlock(binding),
         callPlan = callPlan,
-        getterType = getterType,
+        resultType = resultType,
     ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
 }
 
@@ -1036,12 +1040,13 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     method: WinRTMethodDefinition,
 ): FunSpec? {
     val modifiers = plan.methodModifiers(ownerInterfaceName, method)
+    val result = methodResult(slotInterfaceType.qualifiedName, method)
     if (method.genericParameterCount > 0) {
         return FunSpec.builder(method.projectedMethodName())
             .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
             .addTypeVariables(methodVariables(method))
             .addModifiers(modifiers)
-            .returns(resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+            .returns(result)
             .addParameters(methodParameters(method, KModifier.OVERRIDE in modifiers))
             .addCode("return %L\n", missingAbiBindingError("method ${method.name}"))
             .build()
@@ -1054,13 +1059,14 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
         invokeTargetExpression = referenceExpression,
         slotExpression = slotExpression,
         callPlan = callPlan,
+        resultType = result,
     ) ?: return null
     val objectShape = closableMethodShape(slotInterfaceType, method)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
         .addTypeVariables(methodVariables(method))
         .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else modifiers)
-        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .returns(objectShape?.returnType ?: result)
         .addParameters(objectShape?.parameters ?: methodParameters(method, KModifier.OVERRIDE in modifiers))
         .addCode("%L\n", invocation)
         .build()
@@ -1128,7 +1134,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
             invokeTargetExpression = plan.ownerCachePropertyName(getter.ownerInterfaceName),
             slotExpression = metadataSlotExpression(getter.slotInterfaceType.qualifiedName, "${getter.property.name.uppercase()}_GETTER_SLOT"),
             callPlan = callPlan,
-            getterType = propertyType,
+            resultType = propertyType,
         ) ?: return null
         builder.getter(
             FunSpec.getterBuilder()

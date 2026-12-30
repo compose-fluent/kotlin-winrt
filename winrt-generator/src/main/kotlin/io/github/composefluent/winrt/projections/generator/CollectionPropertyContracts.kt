@@ -5,15 +5,17 @@ import io.github.composefluent.winrt.compiler.ProjectionMemberId
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 
-// A Kotlin getter contract only. Leave the nullable ABI binding, CCW marshaling,
-// generic arguments, methods and event signatures unchanged.
+// A Kotlin getter contract only. Writable collections (e.g. GradientBrush.GradientStops
+// in both XAML families) must accept null on assignment, including split setters.
 internal fun KotlinProjectionRenderer.resolvePropertyType(
     owner: String,
     property: WinRTPropertyDefinition,
     projectedName: String,
 ): TypeName {
     val value = resolveValueTypeName(projectedName)
-    return if (value.isNullable && collectionProperties.isRequired(owner, property)) {
+    val required = collectionProperties.isRequired(owner, property) ||
+        (property.isReadOnly && property.name == "Compositor" && isCreatingCompositor(owner, property.typeName))
+    return if (value.isNullable && required) {
         value.copy(nullable = false)
     } else value
 }

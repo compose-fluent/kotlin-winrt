@@ -354,7 +354,7 @@ internal class KotlinExpectActualProjectionRenderer(
         }
         plan.type.methods
             .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .forEach { method -> builder.addFunction(baseRenderer.renderInterfaceMethod(method)) }
+            .forEach { method -> builder.addFunction(baseRenderer.renderInterfaceMethod(plan.type.qualifiedName, method)) }
         plan.type.properties
             .filterNot(WinRTPropertyDefinition::isStatic)
             .filter { it.hasNativeProjectionPropertyAccessor() }
@@ -550,7 +550,7 @@ internal class KotlinExpectActualProjectionRenderer(
                 .forEach { method ->
                     val key = "${method.projectedMethodName()}:${method.parameters.joinToString(",") { it.typeName }}"
                     if (emittedMethods.add(key)) {
-                        builder.addFunction(renderJvmRuntimeClassForwardMethod(cacheName, method))
+                        builder.addFunction(renderJvmRuntimeClassForwardMethod(cacheName, interfaceType.qualifiedName, method))
                     }
                 }
             interfaceType.properties
@@ -576,15 +576,16 @@ internal class KotlinExpectActualProjectionRenderer(
 
     private fun renderJvmRuntimeClassForwardMethod(
         cacheName: String,
+        owner: String,
         method: WinRTMethodDefinition,
     ): FunSpec {
         val objectShape = runtimeObjectMethodShape(method)
         return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
             .addModifiers(KModifier.OVERRIDE)
             .addParameters(objectShape?.parameters ?: method.parameters.map { ParameterSpec.builder(it.name, baseRenderer.resolveValueTypeName(it.typeName)).build() })
-            .returns(objectShape?.returnType ?: baseRenderer.resolveValueTypeName(method.returnTypeName))
+            .returns(objectShape?.returnType ?: baseRenderer.methodResult(owner, method))
             .addCode(
-                if ((objectShape?.returnType ?: baseRenderer.resolveValueTypeName(method.returnTypeName)) == UNIT) {
+                if ((objectShape?.returnType ?: baseRenderer.methodResult(owner, method)) == UNIT) {
                     "%L.%L(%L)\n"
                 } else {
                     "return %L.%L(%L)\n"
@@ -626,7 +627,7 @@ internal class KotlinExpectActualProjectionRenderer(
         val propertyName = event.name.replaceFirstChar(Char::lowercase)
         return PropertySpec.builder(
             propertyName,
-            WINRT_EVENT_CLASS_NAME.parameterizedBy(baseRenderer.resolveTypeName(event.delegateTypeName)),
+            WINRT_EVENT_CLASS_NAME.parameterizedBy(baseRenderer.eventType(event.delegateTypeName)),
         )
             .addModifiers(KModifier.OVERRIDE)
             .getter(FunSpec.getterBuilder().addCode("return %L.%L\n", cacheName, propertyName).build())
@@ -637,7 +638,7 @@ internal class KotlinExpectActualProjectionRenderer(
         cacheName: String,
         event: WinRTEventDefinition,
     ): List<FunSpec> {
-        val typeName = baseRenderer.resolveTypeName(event.delegateTypeName)
+        val typeName = baseRenderer.eventType(event.delegateTypeName)
         return listOf(
             FunSpec.builder("add${event.name}")
                 .addModifiers(KModifier.OVERRIDE)
@@ -735,7 +736,9 @@ internal class KotlinExpectActualProjectionRenderer(
             suppressHResultCheck = method.isNoException,
             typesByQualifiedName = typesByQualifiedName,
         ) ?: error("Generator interface proxy parity failed to plan ${slotInterfaceType.qualifiedName}.${method.name}")
+        val result = baseRenderer.methodResult(slotInterfaceType.qualifiedName, method)
         val invocation = baseRenderer.renderInlineAbiInvocation(
+            resultType = result,
             invokeTargetExpression = invokeTargetExpression,
             slotExpression = baseRenderer.metadataSlotExpression(slotInterfaceType, method.abiSlotConstantName(slotInterfaceType.methods)),
             callPlan = callPlan,
@@ -745,7 +748,7 @@ internal class KotlinExpectActualProjectionRenderer(
             .addModifiers(KModifier.OVERRIDE)
             .addTypeVariables(baseRenderer.methodVariables(method))
             .addParameters(objectShape?.parameters ?: baseRenderer.methodParameters(method, override = true))
-            .returns(objectShape?.returnType ?: baseRenderer.resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+            .returns(objectShape?.returnType ?: result)
             .addCode("%L\n", invocation)
             .build()
     }
@@ -779,7 +782,7 @@ internal class KotlinExpectActualProjectionRenderer(
                             invokeTargetExpression = invokeTargetExpression,
                             slotExpression = CodeBlock.of("%T.Metadata.%L", baseRenderer.resolveTypeName(slotInterfaceType.qualifiedName), "${property.name.uppercase()}_GETTER_SLOT"),
                             callPlan = getterCallPlan,
-                            getterType = propertyType,
+                            resultType = propertyType,
                         ),
                     )
                     .build(),

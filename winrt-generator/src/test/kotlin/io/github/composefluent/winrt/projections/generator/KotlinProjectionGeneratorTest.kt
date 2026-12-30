@@ -803,7 +803,7 @@ class KotlinProjectionGeneratorTest {
             "public val Control: VirtualKeyModifiers", "get() = VirtualKeyModifiers(1.toUInt())",
             "public fun fromAbi(abiValue: UInt): VirtualKeyModifiers",
             "VirtualKeyModifiers(abiValue)",
-            "public operator fun contains(flag: VirtualKeyModifiers): Boolean {",
+            "public operator fun contains(flag: VirtualKeyModifiers): Boolean = hasFlag(flag)",
             "val masked = abiValue and flag.abiValue", "return masked == flag.abiValue",
             "public fun hasFlag(flag: VirtualKeyModifiers): Boolean",
             "public infix fun or(other: VirtualKeyModifiers): VirtualKeyModifiers",

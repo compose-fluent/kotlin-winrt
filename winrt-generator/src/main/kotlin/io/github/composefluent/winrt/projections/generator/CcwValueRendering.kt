@@ -154,8 +154,10 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeDelegateArgumentC
 internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeDelegateArgumentCode(
     binding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
+    event: WinRTEventDefinition? = null,
 ): CodeBlock {
-    val decoded = typeRenderer.delegateFromBorrowedAbiCode(binding, pointerExpression)
+    val handler = event?.let { typeRenderer.eventType(it.delegateTypeName) }
+    val decoded = typeRenderer.delegateFromBorrowedAbiCode(binding, pointerExpression, handler)
     return if (binding.isNullableAbiTypeName) {
         decoded
     } else {

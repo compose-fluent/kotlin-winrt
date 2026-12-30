@@ -305,7 +305,7 @@ class KotlinProjectionRenderer(
             builder.addSuperinterface(resolveTypeName(implemented.interfaceName))
         }
         plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { builder.addFunction(renderInterfaceMethod(it)) }
+            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { builder.addFunction(renderInterfaceMethod(plan.type.qualifiedName, it)) }
         builder.addTryOrNullFunctions()
         plan.type.properties.filterNot { it.isStatic }.filter { it.hasNativeProjectionPropertyAccessor() }
             .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { property ->
@@ -433,10 +433,15 @@ class KotlinProjectionRenderer(
             suppressHResultCheck = method.isNoException,
         )
         val slotExpression = metadataSlotExpression(slotInterfaceType, method.abiSlotConstantName(slotInterfaceType.methods))
+        val result = methodResult(
+            slotInterfaceType.qualifiedName, method,
+            method.projectedKotlinReturnTypeName().substituteProjectedGenericTypeArguments(genericTypeArguments),
+        )
         val invocation = renderInlineAbiInvocation(
             invokeTargetExpression = invokeTargetExpression,
             slotExpression = slotExpression,
             callPlan = callPlan,
+            resultType = result,
         ) ?: error("Generator interface proxy parity failed to emit ${method.name}")
         val objectShape = closableMethodShape(slotInterfaceType, method) ?: runtimeObjectMethodShape(method)
         return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
@@ -450,13 +455,7 @@ class KotlinProjectionRenderer(
                     ).build()
                 },
             )
-            .returns(
-                objectShape?.returnType ?: resolveMethodType(
-                    method,
-                    method.projectedKotlinReturnTypeName()
-                        .substituteProjectedGenericTypeArguments(genericTypeArguments),
-                ),
-            )
+            .returns(objectShape?.returnType ?: result)
             .addCode("%L\n", invocation)
             .build()
     }
@@ -499,7 +498,7 @@ class KotlinProjectionRenderer(
                             invokeTargetExpression = invokeTargetExpression,
                             slotExpression = getterSlotExpression,
                             callPlan = getterCallPlan,
-                            getterType = propertyType,
+                            resultType = propertyType,
                         ) ?: error("Generator interface proxy parity failed to emit getter ${property.name}"),
                     )
                     .build(),
@@ -557,7 +556,7 @@ class KotlinProjectionRenderer(
         slotInterfaceType: WinRTTypeDefinition,
         event: WinRTEventDefinition,
     ): List<FunSpec> {
-        val typeName = resolveTypeName(event.delegateTypeName)
+        val typeName = eventType(event.delegateTypeName)
         val propertyName = event.name.replaceFirstChar(Char::lowercase)
         return listOf(
             FunSpec.builder("add${event.name}")
