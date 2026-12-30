@@ -11,6 +11,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -64,8 +65,12 @@ class WinRTPanelComponentsTest : BasePlatformTestCase() {
     }
 
     private fun ImageComposeScene.click(position: Offset) {
-        sendPointerEvent(PointerEventType.Press, position, button = PointerButton.Primary)
-        sendPointerEvent(PointerEventType.Release, position, button = PointerButton.Primary)
+        // Jewel 263 enables outside dismissal when the pointer leaves the anchor.
+        // Recompose that hover change before dispatching the press.
+        sendPointerEvent(PointerEventType.Move, position)
+        render().close()
+        sendPointerEvent(PointerEventType.Press, position, buttons = PointerButtons(isPrimaryPressed = true), button = PointerButton.Primary)
+        sendPointerEvent(PointerEventType.Release, position, buttons = PointerButtons(), button = PointerButton.Primary)
         render().close()
     }
 

@@ -19,7 +19,7 @@ import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
 import org.junit.Assume.assumeTrue
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt

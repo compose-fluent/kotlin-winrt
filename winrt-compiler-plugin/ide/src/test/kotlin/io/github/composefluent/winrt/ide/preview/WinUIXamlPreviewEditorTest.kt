@@ -16,6 +16,8 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.*
 import com.intellij.openapi.fileEditor.TextEditorWithPreview.Layout
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.ui.UIUtil
@@ -65,8 +67,7 @@ class WinUIXamlPreviewEditorTest : BasePlatformTestCase() {
         val editor = provider.createEditor(project, file) as TextEditorWithPreview
         editor.selectNotify()
         try {
-            editor.component
-            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            editor.awaitTextEditor()
             assertEquals("New XAML documents open beside their automatic designer", Layout.SHOW_EDITOR_AND_PREVIEW, editor.getLayout())
             assertSame(FileDocumentManager.getInstance().getDocument(file), editor.editor.document)
             assertSame(editor, TextEditorWithPreview.getParentSplitEditor(editor.textEditor))
@@ -106,22 +107,34 @@ class WinUIXamlPreviewEditorTest : BasePlatformTestCase() {
         val first = provider.createEditor(project, file) as TextEditorWithPreview
         val saved = Element("state")
         try {
-            first.component
+            first.awaitTextEditor()
             first.editor.caretModel.moveToOffset(markup.indexOf("TextBlock"))
             first.setLayout(Layout.SHOW_EDITOR_AND_PREVIEW)
             provider.writeState(first.getState(FileEditorStateLevel.FULL), project, saved)
         } finally { provider.disposeEditor(first) }
         val reopened = provider.createEditor(project, file) as TextEditorWithPreview
         try {
-            reopened.setState(provider.readState(saved, project, file))
-            reopened.component
-            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            reopened.setState(provider.readState(saved, project, lazyOf(file)))
+            reopened.awaitTextEditor()
             assertEquals(Layout.SHOW_EDITOR_AND_PREVIEW, reopened.getLayout())
             assertTrue(reopened.textEditor.component.isVisible && reopened.previewEditor.component.isVisible)
             assertEquals(markup.indexOf("TextBlock"), reopened.editor.caretModel.offset)
             reopened.setLayout(Layout.SHOW_EDITOR)
         } finally { provider.disposeEditor(reopened) }
     }
+
+    private fun TextEditorWithPreview.awaitTextEditor() {
+        component
+        // Finish asynchronous markup initialization while the editor still owns its document.
+        PlatformTestUtil.waitWithEventsDispatching("Loading the XML editor", { textEditor.isEditorLoaded }, 10)
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+    }
+
+    // 263 overrides the lazy overload and returns an empty state from the old one.
+    // Only 262 needs this fallback. Kotlin resolves a matching member first.
+    @Suppress("EXTENSION_SHADOWED_BY_MEMBER", "DEPRECATION")
+    private fun FileEditorProvider.readState(state: Element, project: Project, file: Lazy<VirtualFile>) =
+        readState(state, project, file.value)
 
     fun testFitZoomUsesViewportAndDisplayDensity() {
         assertEquals(.5f, previewScale(800, 600, 800.0, 600.0, 2f, null))

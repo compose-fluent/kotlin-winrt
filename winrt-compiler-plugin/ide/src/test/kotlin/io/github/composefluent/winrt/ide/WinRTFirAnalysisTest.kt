@@ -25,7 +25,7 @@ import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlGeneratedNavigation
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlNameRenameHandler
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.symbols.markers.KaNamedSymbol
@@ -222,6 +222,12 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         val renamedMarkup = PsiManager.getInstance(project).findFile(markupFile)!!
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("x:Name=\"Run\""))
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("ElementName=Run"))
+        // Rename queues a document harvest. This fixture has no XAMLC input, so
+        // wait for its empty result before publishing the next compiler snapshot.
+        val key = WinUIXamlSnapshotService.key(declarations.toString())
+        PlatformTestUtil.waitWithEventsDispatching("XAML rename harvest", {
+            snapshots.state.value[key]?.error != null
+        }, 10)
         snapshots.publish(declarations.toString(), declaration("Run"))
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
         assertFalse(memberNames(file).contains("Open"))
