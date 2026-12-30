@@ -750,7 +750,8 @@ class KotlinProjectionGeneratorTest {
                     source("Rect").assertContainsAll("x + width", "y + height", "point.x <= right", "point.y <= bottom")
                     source("Size").assertContainsAll("width < 0f || height < 0f")
                     source("GridLength").assertContainsAll("GridUnitType.Auto", "GridUnitType.Star", "GridUnitType.Pixel")
-                    source("Color").assertContainsAll("HexFormat.UpperCase", "argb shr 24", "argb shr 8", "255u")
+                    source("Color").assertContainsAll("0123456789ABCDEF", "CharArray(9)", "argb shr 24", "argb shr 8", "255u")
+                    source("Color").assertExcludesAll("HexFormat", "toHexString(")
                 }
             }
         }

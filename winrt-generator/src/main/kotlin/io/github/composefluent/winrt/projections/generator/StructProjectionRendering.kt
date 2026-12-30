@@ -142,8 +142,16 @@ private fun TypeSpec.Builder.addStructConveniences(plan: KotlinTypeProjectionPla
         }
         "Windows.UI.Color" -> if (fields.size == 4) addFunction(FunSpec.builder("toString").addModifiers(KModifier.OVERRIDE)
             .returns(String::class)
-            .addStatement("val format = %T.UpperCase", ClassName("kotlin.text", "HexFormat"))
-            .addStatement("return %S + a.toHexString(format) + r.toHexString(format) + g.toHexString(format) + b.toHexString(format)", "#")
+            .addStatement("val digits = %S", "0123456789ABCDEF")
+            .addStatement("val chars = CharArray(9)")
+            .addStatement("chars[0] = '#'")
+            .apply {
+                listOf("a", "r", "g", "b").forEachIndexed { index, channel ->
+                    addStatement("chars[%L] = digits[%N.toInt() shr 4]", 2 * index + 1, channel)
+                    addStatement("chars[%L] = digits[%N.toInt() and 15]", 2 * index + 2, channel)
+                }
+            }
+            .addStatement("return chars.concatToString()")
             .build())
         "Windows.Foundation.Rect", "Windows.Foundation.Size" -> {
             if (fields.size != (if (plan.type.name == "Rect") 4 else 2)) return
