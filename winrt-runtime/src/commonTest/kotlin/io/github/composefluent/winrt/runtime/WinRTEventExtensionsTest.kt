@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -21,6 +22,45 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class WinRTEventExtensionsTest {
+    @Test
+    fun operators_and_subscription_preserve_occurrence_identity_and_closed_sams() {
+        val handlers = mutableMapOf<EventRegistrationToken, EventHandler<Int>>()
+        var next = 0L
+        val event = WinRTEvent<EventHandler<Int>>(
+            subscribe = { handler -> EventRegistrationToken(++next).also { handlers[it] = handler } },
+            unsubscribe = { handlers.remove(it) },
+        )
+        var sum = 0
+        val handler = EventHandler<Int> { _, value -> sum += value }
+        event += handler
+        event += { _, value -> sum += value }
+        event += handler
+        event -= handler
+        event.subscribe { _, value -> sum += value }.use {
+            for (registered in handlers.values) registered.createWinRTDelegateHandle().use { handle ->
+                handle.createReference().use { it.invoke(listOf(null, 7)) }
+            }
+        }
+        assertEquals(21, sum)
+        assertEquals(listOf(1L, 2L), handlers.keys.map { it.value })
+        event -= handler
+        event -= handlers.values.single()
+        assertTrue(handlers.isEmpty())
+    }
+
+    @Test
+    fun direct_event_arguments_preserve_nullability_and_close_each_registration() = runBlocking {
+        var removed = 0
+        val event = WinRTEvent<TypedEventHandler<Any?, Any?>>(
+            subscribe = { it(null, null); EventRegistrationToken(1) },
+            unsubscribe = { removed++ },
+        )
+        val flow: Flow<Any?> = event.asFlow()
+        assertEquals(null, flow.first())
+        assertEquals(null, event.awaitOnce())
+        assertEquals(2, removed)
+    }
+
     @Test
     fun subscription_removes_its_own_token_once_even_with_competing_closers() = runBlocking {
         val tokens = mutableListOf<EventRegistrationToken>()

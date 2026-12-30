@@ -4,12 +4,48 @@
 -keep @interface io.github.composefluent.winrt.runtime.WinRTMetadataType { *; }
 # Reflection needs the names and signatures, but not the original method bodies.
 -keep,allowshrinking,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class **
--keepclassmembers,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class ** { *; }
+# The value types below expose WinMD fields through constructors and getters.
+# Kotlin arithmetic, conversions, componentN and copy are ordinary direct calls.
+-keepclassmembers,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class
+    !windows.foundation.numerics.Vector?,!windows.foundation.numerics.Matrix?x?,!windows.foundation.numerics.Quaternion,
+    !windows.foundation.Point,!windows.foundation.Size,!windows.foundation.Rect,
+    !windows.graphics.PointInt32,!windows.graphics.SizeInt32,!windows.graphics.RectInt32,
+    !windows.ui.xaml.Thickness,!microsoft.ui.xaml.Thickness,
+    !windows.ui.xaml.Duration,!microsoft.ui.xaml.Duration,** { *; }
+-keepclassmembers,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class ** {
+    <fields>;
+    *** get*();
+    *** access$*(...);
+    boolean equals(java.lang.Object);
+    int hashCode();
+    java.lang.String toString();
+}
+-keepclassmembers,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class
+    !windows.ui.xaml.Duration,!microsoft.ui.xaml.Duration,** { <init>(...); }
+# Duration's WinMD fields are TimeSpan and DurationType. Its single-argument
+# convenience constructor can disappear independently of the field constructor.
+-keepclassmembers,allowoptimization class windows.ui.xaml.Duration,microsoft.ui.xaml.Duration {
+    <init>(long,int,...);
+}
 # ProGuard evaluates -if against input classes, including dead ones. The retained
 # owner field references its companion. Preserve that companion only while live.
 -if @io.github.composefluent.winrt.runtime.WinRTMetadataType class **
 -keep,allowshrinking,allowoptimization class <1>$Metadata
--keepclassmembers,allowoptimization class **$Metadata { *; }
+-keepclassmembers,allowoptimization class
+    !windows.foundation.numerics.Vector?$Metadata,!windows.foundation.numerics.Matrix?x?$Metadata,
+    !windows.foundation.numerics.Quaternion$Metadata,!windows.ui.text.FontWeight$Metadata,
+    !windows.ui.xaml.Duration$Metadata,!microsoft.ui.xaml.Duration$Metadata,**$Metadata { *; }
+# Retain the struct ABI adapter independently of optional Kotlin preset getters.
+-keepclassmembers,allowoptimization class **$Metadata implements io.github.composefluent.winrt.runtime.NativeStructAdapter {
+    <fields>;
+    <init>(...);
+    *** getLayout();
+    *** read*(...);
+    *** write*(...);
+    *** fromAbi*(...);
+    *** copyTo*(...);
+    *** disposeAbi*(...);
+}
 
 # Dependency anchors are resolved by binary name from the producer's class loader.
 -keep class io.github.composefluent.winrt.projections.support.WinRTProjectionSupportAnchor_* { public static void *Initialize(); }

@@ -24,9 +24,8 @@ private class EventSubscriptionHandle(event: WinRTEvent<*>, private val token: E
  * Each collector registers its own handler. Emission never blocks the event thread.
  * Use Flow.buffer to configure buffering. Events arriving while the buffer is full can be dropped.
  *
- * Construct generic delegates at the call site, e.g. `event.asFlow { emit -> EventHandler<Int> { _, n -> emit(n) } }`.
- * The WinRT plugin lowers SAMs before Kotlin inlining, so even a reified runtime helper
- * constructing EventHandler or TypedEventHandler would lack a closed ABI descriptor.
+ * Use the no-argument overload for standard event arguments. Supply a factory here
+ * for custom delegates or a different result, such as a sender and argument pair.
  */
 fun <T : Any, R> WinRTEvent<T>.asFlow(createHandler: (emit: (R) -> Unit) -> T): Flow<R> = callbackFlow {
     val subscription = subscribe(createHandler { trySend(it) })
