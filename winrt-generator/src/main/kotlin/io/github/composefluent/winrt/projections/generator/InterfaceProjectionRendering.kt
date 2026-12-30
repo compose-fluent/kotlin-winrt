@@ -12,7 +12,6 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionRenderer.InterfaceNativeProjectionEventSourceBinding
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionRenderer.InterfaceProjectionReferences
@@ -47,9 +46,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceNativeProjection(
         .addSuperclassConstructorParameter("nativeObject")
         .addSuperclassConstructorParameter(nativeProjectionTypeHandle)
     if (genericTypeArguments.isEmpty()) {
-        repeat(plan.type.genericParameterCount) { index ->
-            builder.addTypeVariable(TypeVariableName("T$index"))
-        }
+        builder.addTypeVariables(plan.type.projectedTypeVariables())
     }
     val references = InterfaceProjectionReferences(builder, plan)
     for (binding in collectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)) {

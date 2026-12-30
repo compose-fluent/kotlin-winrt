@@ -80,6 +80,15 @@ internal fun KotlinProjectionSupportRenderer.renderProjectionSupportAnchors(
     }
 }
 
+internal fun KotlinProjectionSupportRenderer.renderProjectionExtensions(
+    planNames: Set<String>,
+    demand: NativeInstanceMemberDemand? = null,
+): List<KotlinProjectionFile> =
+    listOfNotNull(
+        bufferExtensions(planNames, demand),
+        coreDispatcherAddition(planNames, demand),
+    )
+
 internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizationContextAdditions(planNames: Set<String>): List<KotlinProjectionFile> =
     listOfNotNull(
         dispatcherQueueSynchronizationContextAddition(
@@ -93,6 +102,99 @@ internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizatio
             planNames = planNames,
         ),
     )
+
+private fun bufferExtensions(planNames: Set<String>, demand: NativeInstanceMemberDemand?): KotlinProjectionFile? {
+    val type = "Windows.Storage.Streams.IBuffer"
+    if (type !in planNames || demand?.retain(type, "length") == false || demand?.retain(type, "capacity") == false) return null
+    val packageName = projectionClassNameForQualifiedName(type).packageName
+    val source = buildString {
+        appendLine("""
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
+            package $packageName
+
+            import io.github.composefluent.winrt.runtime.copyWinRTBufferFrom
+            import io.github.composefluent.winrt.runtime.copyWinRTBufferTo
+            import io.github.composefluent.winrt.runtime.readWinRTBuffer
+
+            public fun IBuffer.toByteArray(): ByteArray = readWinRTBuffer(this, length)
+
+            public fun IBuffer.copyTo(
+              destination: ByteArray,
+              destinationOffset: Int = 0,
+              sourceOffset: Int = 0,
+              count: Int = length.toInt() - sourceOffset,
+            ) {
+              copyWinRTBufferTo(this, length, destination, destinationOffset, sourceOffset, count)
+            }
+
+            public fun IBuffer.copyFrom(
+              source: ByteArray,
+              sourceOffset: Int = 0,
+              count: Int = source.size - sourceOffset,
+            ) {
+              copyWinRTBufferFrom(this, capacity, source, sourceOffset, count)
+              length = count.toUInt()
+            }
+        """.trimIndent())
+        val concrete = "Windows.Storage.Streams.Buffer"
+        if (concrete in planNames && demand?.retainsFactories(concrete) != false) {
+            appendLine()
+            appendLine("""
+                public fun ByteArray.toWinRTBuffer(offset: Int = 0, count: Int = size - offset): Buffer {
+                  require(offset in 0..size && count in 0..(size - offset)) { "Invalid ByteArray range." }
+                  val buffer = Buffer(count.toUInt())
+                  try {
+                    buffer.copyFrom(this, offset, count)
+                    return buffer
+                  } catch (failure: Throwable) {
+                    buffer.nativeObject.close()
+                    throw failure
+                  }
+                }
+            """.trimIndent())
+        }
+    }
+    return KotlinProjectionFile(
+        relativePath = "${packageName.replace('.', '/')}/WinRTBufferExtensions.kt",
+        packageName = packageName,
+        contents = source,
+    )
+}
+
+private fun coreDispatcherAddition(planNames: Set<String>, demand: NativeInstanceMemberDemand?): KotlinProjectionFile? {
+    if ("Windows.UI.Core.CoreDispatcher" !in planNames ||
+        demand?.retain("Windows.UI.Core.CoreDispatcher", "runAsync") == false ||
+        "Windows.UI.Core.DispatchedHandler" !in planNames ||
+        "Windows.UI.Core.CoreDispatcherPriority" !in planNames
+    ) return null
+    val packageName = projectionClassNameForQualifiedName("Windows.UI.Core.CoreDispatcher").packageName
+    return KotlinProjectionFile(
+        relativePath = "${packageName.replace('.', '/')}/CoreDispatcherCoroutineDispatcher.kt",
+        packageName = packageName,
+        contents = """
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+
+            package $packageName
+
+            import kotlin.coroutines.CoroutineContext
+            import kotlinx.coroutines.CoroutineDispatcher
+            import kotlinx.coroutines.Runnable
+
+            public class CoreDispatcherCoroutineDispatcher(
+              private val dispatcher: CoreDispatcher,
+            ) : CoroutineDispatcher() {
+              override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatcher.runAsync(CoreDispatcherPriority.Normal, DispatchedHandler(block::run))
+              }
+            }
+
+            public fun CoreDispatcher.asCoroutineDispatcher(): CoreDispatcherCoroutineDispatcher =
+              CoreDispatcherCoroutineDispatcher(this)
+        """.trimIndent() + "\n",
+    )
+}
 
 private fun KotlinProjectionSupportRenderer.dispatcherQueueSynchronizationContextAddition(
     dispatcherQueueTypeName: String,

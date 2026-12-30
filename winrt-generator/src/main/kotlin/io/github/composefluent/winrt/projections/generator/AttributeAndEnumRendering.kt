@@ -1,8 +1,10 @@
 package io.github.composefluent.winrt.projections.generator
 
 
+import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.guidSignatureFragment
 import io.github.composefluent.winrt.metadata.isWinRTTypeTypeName
@@ -24,6 +26,8 @@ internal fun KotlinProjectionRenderer.buildAttributeClassShell(plan: KotlinTypeP
         .apply {
             addModifiers(renderVisibility(plan.visibility))
             addWinRTMetadataIdentity(plan.type)
+            addAnnotations(declarationAnnotations(plan.type, attributes = plan.projectedAttributes))
+            addAttributeTargets(plan)
             val constructorParameters = attributeConstructorParameters(plan)
             if (constructorParameters.isNotEmpty()) {
                 primaryConstructor(
@@ -43,11 +47,12 @@ internal fun KotlinProjectionRenderer.buildAttributeClassShell(plan: KotlinTypeP
         }
         .build()
 
-private fun KotlinProjectionRenderer.attributeConstructorParameters(plan: KotlinTypeProjectionPlan): List<ParameterSpec> {
-    val primaryCtorParameters = plan.type.methods
-        .filter { method -> method.name == ".ctor" && method.isRuntimeSpecialName }
+internal fun WinRTTypeDefinition.attributeConstructor(): WinRTMethodDefinition? =
+    methods.filter { it.name == ".ctor" }
         .maxWithOrNull(compareBy<WinRTMethodDefinition>({ it.parameters.size }, { -(it.methodRowId ?: Int.MAX_VALUE) }))
-        ?.parameters
+
+private fun KotlinProjectionRenderer.attributeConstructorParameters(plan: KotlinTypeProjectionPlan): List<ParameterSpec> {
+    val primaryCtorParameters = plan.type.attributeConstructor()?.parameters
         .orEmpty()
         .mapNotNull { parameter ->
             attributeParameterSpec(parameter.name, parameter.typeName, hasDefault = false)
@@ -59,7 +64,7 @@ private fun KotlinProjectionRenderer.attributeConstructorParameters(plan: Kotlin
     val optionalPropertyParameters = plan.type.properties
         .filterNot { property -> property.isStatic || property.name in requiredNames }
         .mapNotNull { property -> attributeParameterSpec(property.name, property.typeName, hasDefault = true) }
-    return primaryCtorParameters + optionalFieldParameters + optionalPropertyParameters
+    return (primaryCtorParameters + optionalFieldParameters + optionalPropertyParameters).distinctBy { it.name }
 }
 
 private fun KotlinProjectionRenderer.attributeParameterSpec(
@@ -81,12 +86,16 @@ private fun KotlinProjectionRenderer.attributeParameterTypeName(typeName: String
     val trimmed = typeName.trim()
     if (trimmed.startsWith("Array<") && trimmed.endsWith(">")) {
         val elementType = attributeParameterTypeName(trimmed.substringAfter('<').substringBeforeLast('>')) ?: return null
-        return Array::class.asClassName().parameterizedBy(elementType)
+        return if (elementType is ClassName && elementType != String::class.asClassName()) {
+            ClassName("kotlin", elementType.simpleName + "Array")
+        } else Array::class.asClassName().parameterizedBy(elementType)
     }
     winRTFundamentalTypeForName(trimmed)?.let { fundamentalType ->
         return fundamentalType.toAttributeParameterTypeName()
     }
-    return if (isWinRTTypeTypeName(trimmed)) KCLASS_STAR_TYPE_NAME else Long::class.asClassName()
+    if (isWinRTTypeTypeName(trimmed)) return KCLASS_STAR_TYPE_NAME
+    return projectionTypesByQualifiedName[trimmed]?.enumUnderlyingType?.let(::resolveIntegralTypeName)
+        ?: Long::class.asClassName()
 }
 
 private fun KotlinProjectionRenderer.attributeParameterDefaultValue(typeName: String): CodeBlock? {
@@ -97,7 +106,51 @@ private fun KotlinProjectionRenderer.attributeParameterDefaultValue(typeName: St
     winRTFundamentalTypeForName(trimmed)?.let { fundamentalType ->
         return fundamentalType.toAttributeParameterDefaultValue()
     }
-    return if (isWinRTTypeTypeName(trimmed)) CodeBlock.of("Any::class") else CodeBlock.of("0L")
+    if (isWinRTTypeTypeName(trimmed)) return CodeBlock.of("Any::class")
+    return attributeIntegralLiteral(0, projectionTypesByQualifiedName[trimmed]?.enumUnderlyingType)
+}
+
+internal fun attributeIntegralLiteral(value: Long, underlying: WinRTIntegralType?): CodeBlock =
+    CodeBlock.of("%L", when (underlying) {
+        WinRTIntegralType.Int8 -> value.toByte().toString()
+        WinRTIntegralType.UInt8 -> value.toUByte().toString() + "u"
+        WinRTIntegralType.Int16 -> value.toShort().toString()
+        WinRTIntegralType.UInt16 -> value.toUShort().toString() + "u"
+        WinRTIntegralType.Int32 -> value.toInt().toString()
+        WinRTIntegralType.UInt32 -> value.toUInt().toString() + "u"
+        WinRTIntegralType.UInt64 -> value.toULong().toString() + "uL"
+        WinRTIntegralType.Int64, null -> if (value == Long.MIN_VALUE) "kotlin.Long.MIN_VALUE" else value.toString() + "L"
+    })
+
+private fun TypeSpec.Builder.addAttributeTargets(plan: KotlinTypeProjectionPlan) {
+    addAnnotation(AnnotationSpec.builder(ClassName("kotlin.annotation", "Retention"))
+        .addMember("%T.BINARY", AnnotationRetention::class).build())
+    val usage = plan.projectedAttributes.firstOrNull { it.projectedTypeName == "System.AttributeUsage" } ?: return
+    if (usage.allowsMultipleApplications()) {
+        addAnnotation(ClassName("kotlin.annotation", "Repeatable"))
+    }
+    val target = usage.arguments.firstOrNull()
+    val mask = when (target) {
+        is WinRTCustomAttributeValue.EnumValue -> target.value
+        is WinRTCustomAttributeValue.IntegralValue -> target.value
+        else -> return
+    }
+    // WinRT AttributeTargets and CLR AttributeTargets use different bit assignments.
+    val clr = (target as? WinRTCustomAttributeValue.EnumValue)?.enumTypeName == "System.AttributeTargets"
+    val targets = buildList {
+        if (mask and (if (clr) 0x141cL else 0x2613L) != 0L) add("CLASS")
+        if (!clr && mask and 0x800L != 0L) add("TYPE")
+        if (mask and 0x40L != 0L) add("FUNCTION")
+        if (mask and (if (clr) 0x380L else 0x10cL) != 0L) add("PROPERTY")
+        if (mask and (if (clr) 0x100L else 0x8L) != 0L) add("FIELD")
+        if (mask and (if (clr) 0x800L else 0x80L) != 0L) add("VALUE_PARAMETER")
+        if (clr && mask and 0x20L != 0L) add("CONSTRUCTOR")
+    }
+    if (targets.isNotEmpty()) {
+        val annotation = AnnotationSpec.builder(ClassName("kotlin.annotation", "Target"))
+        for (name in targets) annotation.addMember("%T.%L", AnnotationTarget::class, name)
+        addAnnotation(annotation.build())
+    }
 }
 
 internal fun KotlinProjectionRenderer.buildStaticClassShell(plan: KotlinTypeProjectionPlan): TypeSpec =
@@ -168,46 +221,7 @@ private fun KotlinProjectionRenderer.renderOpenEnumShell(plan: KotlinTypeProject
                 addKdoc("api contract WinRT declaration shell\n")
             }
             addFunction(renderEnumToString(plan, underlyingType, flags = false))
-            addType(
-                TypeSpec.companionObjectBuilder("Metadata")
-                    .apply {
-                        addProperty(
-                            PropertySpec.builder("TYPE_NAME", String::class)
-                                .addModifiers(KModifier.CONST)
-                                .initializer("%S", plan.type.qualifiedName)
-                                .build(),
-                        )
-                        plan.type.enumMembers.forEach { member ->
-                            addProperty(
-                                PropertySpec.builder(enumConstantName(member.name), enumTypeName)
-                                    .addAnnotation(
-                                        AnnotationSpec.builder(WINRT_ENUM_CONSTANT_CLASS_NAME)
-                                            .useSiteTarget(AnnotationSpec.UseSiteTarget.GET)
-                                            .addMember("valueBits = %LL", member.valueBits.toLong())
-                                            .build(),
-                                    )
-                                    .getter(FunSpec.getterBuilder().addStatement("return %T(%L)", enumTypeName, integralLiteral(member.valueBits, underlyingType)).build())
-                                    .build(),
-                            )
-                        }
-                    }
-                    .addInitializerBlock(renderEnumRegistration(plan, underlyingType))
-                    .addFunction(
-                        FunSpec.builder("fromAbi")
-                            .addParameter("abiValue", abiTypeName)
-                            .returns(enumTypeName)
-                            .addCode("return %T(abiValue)\n", enumTypeName)
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("toAbi")
-                            .addParameter("value", enumTypeName)
-                            .returns(abiTypeName)
-                            .addCode("return value.abiValue\n")
-                            .build(),
-                    )
-                    .build(),
-            )
+            addType(enumMetadata(plan, underlyingType, flags = false))
         }
         .build()
 }
@@ -247,62 +261,22 @@ private fun KotlinProjectionRenderer.renderFlagsEnumShell(plan: KotlinTypeProjec
                     .addCode("return (flag in this)\n")
                     .build(),
             )
-            addFunction(
-                FunSpec.builder("or")
-                    .addModifiers(KModifier.INFIX)
-                    .addParameter("other", resolveTypeName(plan.type.qualifiedName))
-                    .returns(resolveTypeName(plan.type.qualifiedName))
-                    .addCode("return %T(abiValue or other.abiValue)\n", resolveTypeName(plan.type.qualifiedName))
-                    .build(),
-            )
-            addFunction(
-                FunSpec.builder("and")
-                    .addModifiers(KModifier.INFIX)
-                    .addParameter("other", resolveTypeName(plan.type.qualifiedName))
-                    .returns(resolveTypeName(plan.type.qualifiedName))
-                    .addCode("return %T(abiValue and other.abiValue)\n", resolveTypeName(plan.type.qualifiedName))
-                    .build(),
-            )
-            addType(
-                TypeSpec.companionObjectBuilder("Metadata")
-                    .apply {
-                        addProperty(
-                            PropertySpec.builder("TYPE_NAME", String::class)
-                                .addModifiers(KModifier.CONST)
-                                .initializer("%S", plan.type.qualifiedName)
-                                .build(),
-                        )
-                        plan.type.enumMembers.forEach { member ->
-                            addProperty(
-                                PropertySpec.builder(enumConstantName(member.name), resolveTypeName(plan.type.qualifiedName))
-                                    .addAnnotation(
-                                        AnnotationSpec.builder(WINRT_ENUM_CONSTANT_CLASS_NAME)
-                                            .useSiteTarget(AnnotationSpec.UseSiteTarget.GET)
-                                            .addMember("valueBits = %LL", member.valueBits.toLong())
-                                            .build(),
-                                    )
-                                    .getter(FunSpec.getterBuilder().addStatement("return %T(%L)", resolveTypeName(plan.type.qualifiedName), integralLiteral(member.valueBits, WinRTIntegralType.UInt32)).build())
-                                    .build(),
-                            )
-                        }
-                    }
-                    .addInitializerBlock(renderEnumRegistration(plan, WinRTIntegralType.UInt32))
-                    .addFunction(
-                        FunSpec.builder("fromAbi")
-                            .addParameter("abiValue", KOTLIN_UINT_CLASS_NAME)
-                            .returns(resolveTypeName(plan.type.qualifiedName))
-                            .addCode("return %T(abiValue)\n", resolveTypeName(plan.type.qualifiedName))
-                            .build(),
-                    )
-                    .addFunction(
-                        FunSpec.builder("toAbi")
-                            .addParameter("flags", resolveTypeName(plan.type.qualifiedName))
-                            .returns(KOTLIN_UINT_CLASS_NAME)
-                            .addCode("return flags.abiValue\n")
-                            .build(),
-                    )
-                    .build(),
-            )
+            val type = resolveTypeName(plan.type.qualifiedName)
+            fun binary(name: String, operation: String, modifier: KModifier) {
+                addFunction(FunSpec.builder(name).addModifiers(modifier)
+                    .addParameter("other", type).returns(type)
+                    .addStatement("return %T(abiValue %L)", type, operation).build())
+            }
+            binary("or", "or other.abiValue", KModifier.INFIX)
+            binary("and", "and other.abiValue", KModifier.INFIX)
+            binary("xor", "xor other.abiValue", KModifier.INFIX)
+            binary("plus", "or other.abiValue", KModifier.OPERATOR)
+            binary("minus", "and other.abiValue.inv()", KModifier.OPERATOR)
+            addFunction(FunSpec.builder("inv").returns(type)
+                .addStatement("return %T(abiValue.inv())", type).build())
+            addProperty(PropertySpec.builder("isEmpty", Boolean::class)
+                .getter(FunSpec.getterBuilder().addStatement("return abiValue == 0u").build()).build())
+            addType(enumMetadata(plan, WinRTIntegralType.UInt32, flags = true))
         }
         .build()
 
@@ -327,25 +301,66 @@ private fun KotlinProjectionRenderer.renderEnumToString(plan: KotlinTypeProjecti
     return FunSpec.builder("toString").addModifiers(KModifier.OVERRIDE).returns(String::class).addCode(body.build()).build()
 }
 
+private fun KotlinProjectionRenderer.enumMetadata(
+    plan: KotlinTypeProjectionPlan,
+    underlyingType: WinRTIntegralType,
+    flags: Boolean,
+): TypeSpec {
+    val enumType = resolveTypeName(plan.type.qualifiedName)
+    val abiType = resolveIntegralTypeName(underlyingType)
+    val argument = if (flags) "flags" else "value"
+    val metadata = TypeSpec.companionObjectBuilder("Metadata")
+        .addProperty(PropertySpec.builder("TYPE_NAME", String::class)
+            .addModifiers(KModifier.CONST).initializer("%S", plan.type.qualifiedName).build())
+    val values = CodeBlock.builder().add("arrayOf(")
+    val lookup = FunSpec.builder("valueOfOrNull").addParameter("name", String::class)
+        .returns(enumType.copy(nullable = true))
+    val seen = hashSetOf<ULong>()
+    plan.type.enumMembers.forEachIndexed { index, member ->
+        val name = enumConstantName(member.name)
+        metadata.addProperty(PropertySpec.builder(name, enumType)
+            .addAnnotations(declarationAnnotations(member))
+            .addAnnotation(AnnotationSpec.builder(WINRT_ENUM_CONSTANT_CLASS_NAME)
+                .useSiteTarget(AnnotationSpec.UseSiteTarget.GET)
+                .addMember("valueBits = %LL", member.valueBits.toLong()).build())
+            .getter(FunSpec.getterBuilder().addStatement("return %T(%L)", enumType,
+                integralLiteral(member.valueBits, underlyingType)).build()).build())
+        if (index > 0) values.add(", ")
+        values.add("%N", name)
+        // An alias can have a different name but the same bits as the first constant.
+        if (!seen.add(member.valueBits)) lookup.addStatement("if (name == %S) return·%N", member.name, name)
+    }
+    values.add(")")
+    lookup.addStatement("return %T.enumValueOfOrNull(enumEntries, name)", PROJECTIONS_CLASS_NAME)
+    // In a closed Native application the registration can own the array directly
+    // when neither helper is called. Full projections always publish both helpers.
+    val entriesUsed = retainsStaticMember(plan, "entries")
+    val lookupUsed = retainsStaticMember(plan, "valueOfOrNull")
+    val entries = if (entriesUsed || lookupUsed) {
+        metadata.addProperty(PropertySpec.builder("enumEntries", ClassName("kotlin", "Array").parameterizedBy(enumType))
+            .addModifiers(KModifier.PRIVATE).initializer(values.build()).build())
+        CodeBlock.of("enumEntries")
+    } else values.build()
+    if (entriesUsed) {
+        metadata.addProperty(PropertySpec.builder("entries", ClassName("kotlin.collections", "List").parameterizedBy(enumType))
+            .getter(FunSpec.getterBuilder().addStatement("return %T.enumEntries(enumEntries)", PROJECTIONS_CLASS_NAME).build()).build())
+    }
+    if (lookupUsed) metadata.addFunction(lookup.build())
+    return metadata
+        .addInitializerBlock(renderEnumRegistration(plan, underlyingType, entries))
+        .addFunction(FunSpec.builder("fromAbi").addParameter("abiValue", abiType).returns(enumType)
+            .addStatement("return %T(abiValue)", enumType).build())
+        .addFunction(FunSpec.builder("toAbi").addParameter(argument, enumType).returns(abiType)
+            .addStatement("return %L.abiValue", argument).build())
+        .build()
+}
+
 private fun KotlinProjectionRenderer.renderEnumRegistration(
     plan: KotlinTypeProjectionPlan,
     underlyingType: WinRTIntegralType,
+    entries: CodeBlock,
 ): CodeBlock {
     val enumType = resolveTypeName(plan.type.qualifiedName)
-    val enumEntries = if (plan.type.enumMembers.isEmpty()) {
-        CodeBlock.of("emptyArray<%T>()", enumType)
-    } else {
-        CodeBlock.builder()
-            .add("arrayOf(")
-            .apply {
-                plan.type.enumMembers.forEachIndexed { index, member ->
-                    if (index > 0) add(", ")
-                    add("%L", enumConstantName(member.name))
-                }
-            }
-            .add(")")
-            .build()
-    }
     val registrationFunction = when (underlyingType) {
         WinRTIntegralType.Int32 -> "registerInt32EnumType"
         WinRTIntegralType.UInt32 -> "registerUInt32EnumType"
@@ -365,7 +380,7 @@ private fun KotlinProjectionRenderer.renderEnumRegistration(
                 add("abiValue = { value -> value.abiValue.toInt() },\n")
             }
         }
-        .add("enumEntries = %L,\n", enumEntries)
+        .add("enumEntries = %L,\n", entries)
         .unindent()
         .add(")\n")
         .build()

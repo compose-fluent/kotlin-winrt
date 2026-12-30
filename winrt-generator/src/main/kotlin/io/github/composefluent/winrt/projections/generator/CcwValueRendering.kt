@@ -5,6 +5,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
+import com.squareup.kotlinpoet.MemberName
 
 internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeArgumentCode(
     parameter: KotlinProjectionAbiParameterBinding,
@@ -13,6 +14,24 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeArgumentCode(
     when {
         parameter.typeBinding.kind == KotlinProjectionAbiValueKind.Array ->
             authoringCcwDecodeArrayArgumentCode(parameter, rawIndex)
+        parameter.category == WinRTMetadataParameterCategory.Ref -> {
+            val binding = parameter.typeBinding
+            val address = CodeBlock.of("rawArgs[%L] as %T", rawIndex, RAW_ADDRESS_CLASS_NAME)
+            val pointer = CodeBlock.of("%T.readPointer(%L)", PLATFORM_ABI_CLASS_NAME, address)
+            val initial = when (binding.kind) {
+                KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.fromAbi(%L)", NATIVE_STRING_MARSHALER_CLASS_NAME, pointer)
+                KotlinProjectionAbiValueKind.Object -> CodeBlock.of("%T.fromAbi(%L)", WINRT_OBJECT_MARSHALLER_CLASS_NAME, pointer)
+                KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
+                KotlinProjectionAbiValueKind.ProjectedInterface -> authoringCcwDecodeProjectedObject(binding, pointer)
+                KotlinProjectionAbiValueKind.Reference, KotlinProjectionAbiValueKind.ReferenceArray ->
+                    authoringCcwDecodeReferenceArgumentCode(binding, pointer, if (binding.kind == KotlinProjectionAbiValueKind.Reference)
+                        WINRT_REFERENCE_PROJECTION_CLASS_NAME else WINRT_REFERENCE_ARRAY_PROJECTION_CLASS_NAME)
+                else -> requireNotNull(typeRenderer.nativeValueReadCode(binding, address)) {
+                    "Unsupported authored ref storage: ${binding.describeAbiKind()}"
+                }
+            }
+            CodeBlock.of("%T<%T>(%L)", WINRT_REF_CLASS_NAME, typeRenderer.resolveValueTypeName(binding), initial)
+        }
         parameter.category == WinRTMetadataParameterCategory.Out ->
             CodeBlock.of(
                 "%T<%T>()",
@@ -60,12 +79,8 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeArgumentCode(
         }
     KotlinProjectionAbiValueKind.Object -> CodeBlock.of("%T.fromAbi(rawArgs[%L] as %T)", WINRT_OBJECT_MARSHALLER_CLASS_NAME, index, RAW_ADDRESS_CLASS_NAME)
     KotlinProjectionAbiValueKind.PropertyValue -> CodeBlock.of("%T.tryFromBorrowedAbi(rawArgs[%L] as %T)", WINRT_PROPERTY_VALUE_PROJECTION_CLASS_NAME, index, RAW_ADDRESS_CLASS_NAME)
-    KotlinProjectionAbiValueKind.ProjectedInterface ->
-        customObjectAbi(binding)?.let { authoringCcwDecodeCustomObjectArgumentCode(binding, it, index) }
-            ?: typeRenderer.borrowedProjectedInterfaceExpression(binding, CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME))
-    KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-        customObjectAbi(binding)?.let { authoringCcwDecodeCustomObjectArgumentCode(binding, it, index) }
-            ?: authoringCcwDecodeProjectedRuntimeClassArgumentCode(binding, index)
+    KotlinProjectionAbiValueKind.ProjectedInterface, KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
+        authoringCcwDecodeProjectedObject(binding, CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME))
     KotlinProjectionAbiValueKind.Delegate -> authoringCcwDecodeDelegateArgumentCode(binding, index)
     KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of(
         "%T.fromAbi<%T>(rawArgs[%L] as %T)",
@@ -76,12 +91,12 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeArgumentCode(
     )
     KotlinProjectionAbiValueKind.Reference -> authoringCcwDecodeReferenceArgumentCode(
         binding = binding,
-        index = index,
+        pointer = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME),
         projectionClass = WINRT_REFERENCE_PROJECTION_CLASS_NAME,
     )
     KotlinProjectionAbiValueKind.ReferenceArray -> authoringCcwDecodeReferenceArgumentCode(
         binding = binding,
-        index = index,
+        pointer = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME),
         projectionClass = WINRT_REFERENCE_ARRAY_PROJECTION_CLASS_NAME,
     )
     KotlinProjectionAbiValueKind.MappedIterable,
@@ -108,17 +123,16 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwDecodeArgumentCode(
     else -> CodeBlock.of("error(%S)", "Unsupported authored ABI argument ${binding.describeAbiKind()}")
 }
 
-private fun KotlinProjectionSupportRenderer.authoringCcwDecodeProjectedRuntimeClassArgumentCode(
+private fun KotlinProjectionSupportRenderer.authoringCcwDecodeProjectedObject(
     binding: KotlinProjectionAbiTypeBinding,
-    index: Int,
+    pointer: CodeBlock,
 ): CodeBlock {
+    customObjectAbi(binding)?.let { return authoringCcwDecodeCustomObjectArgumentCode(binding, it, pointer) }
+    if (binding.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+        return typeRenderer.borrowedProjectedInterfaceExpression(binding, pointer)
+    }
     val projectedType = typeRenderer.resolveTypeName(binding.resolvedTypeName).copy(nullable = false)
-    val acquiredReference = CodeBlock.of(
-        "%M(rawArgs[%L] as %T)",
-        ACQUIRE_BORROWED_INSPECTABLE_REFERENCE_FUNCTION_NAME,
-        index,
-        RAW_ADDRESS_CLASS_NAME,
-    )
+    val acquiredReference = CodeBlock.of("%M(%L)", ACQUIRE_BORROWED_INSPECTABLE_REFERENCE_FUNCTION_NAME, pointer)
     return CodeBlock.of(
         "run {\n·val __reference = %L\n·%L\n}",
         acquiredReference,
@@ -159,16 +173,15 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwEventForBinding(
 
 private fun KotlinProjectionSupportRenderer.authoringCcwDecodeReferenceArgumentCode(
     binding: KotlinProjectionAbiTypeBinding,
-    index: Int,
+    pointer: CodeBlock,
     projectionClass: ClassName,
 ): CodeBlock {
     val interfaceId = typeRenderer.referenceInterfaceIdCode(binding)
         ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI reference argument ${binding.describeAbiKind()}")
     return CodeBlock.of(
-        "%T.fromAbi(rawArgs[%L] as %T, %L) as %T",
+        "%T.fromAbi(%L, %L) as %T",
         projectionClass,
-        index,
-        RAW_ADDRESS_CLASS_NAME,
+        pointer,
         interfaceId,
         typeRenderer.resolveValueTypeName(binding),
     )
@@ -206,9 +219,8 @@ private fun KotlinProjectionSupportRenderer.authoringCcwDecodeMappedKeyValuePair
 private fun KotlinProjectionSupportRenderer.authoringCcwDecodeCustomObjectArgumentCode(
     binding: KotlinProjectionAbiTypeBinding,
     customAbi: KotlinProjectionCustomObjectAbi,
-    index: Int,
+    pointerExpression: CodeBlock,
 ): CodeBlock {
-    val pointerExpression = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME)
     val type = typeRenderer.resolveTypeName(binding.resolvedTypeName)
     val expression = typeRenderer.retainProjectionMetadata(
         typeRenderer.customObjectRead(customAbi, pointerExpression, type, owned = false),
@@ -312,6 +324,31 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwPostInvocationParameter
     rawIndex: Int,
     valueExpression: String,
 ): CodeBlock? {
+    if (parameter.category == WinRTMetadataParameterCategory.Ref) {
+        val binding = parameter.typeBinding
+        val address = CodeBlock.of("rawArgs[%L] as %T", rawIndex, RAW_ADDRESS_CLASS_NAME)
+        val write = if (binding.kind == KotlinProjectionAbiValueKind.Object) {
+            CodeBlock.of("%T.writePointer(%L, %T.fromManaged(%L.value))", PLATFORM_ABI_CLASS_NAME, address,
+                WINRT_OBJECT_MARSHALLER_CLASS_NAME, valueExpression)
+        } else authoringCcwWriteReturnCode(binding, "rawArgs[$rawIndex] as RawAddress", "$valueExpression.value")
+        val release = when (binding.kind) {
+            KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.disposeAbi(previous)", NATIVE_STRING_MARSHALER_CLASS_NAME)
+            KotlinProjectionAbiValueKind.ProjectedInterface, KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
+            KotlinProjectionAbiValueKind.Reference, KotlinProjectionAbiValueKind.ReferenceArray, KotlinProjectionAbiValueKind.Object ->
+                CodeBlock.of("%M(previous)", MemberName(PLATFORM_ABI_CLASS_NAME.packageName, "disposeComAbi"))
+            else -> null
+        }
+        if (release != null) {
+            return CodeBlock.of("run {\nval previous = %T.readPointer(%L)\n%L\n%L\n}",
+                PLATFORM_ABI_CLASS_NAME, address, write, release)
+        }
+        if (binding.kind == KotlinProjectionAbiValueKind.Struct && customStructAbi(binding) == null) {
+            typeRenderer.nativeStructClassName(binding)?.let { type ->
+                return CodeBlock.of("%T.Metadata.disposeAbi(%L)\n%L", type, address, write)
+            }
+        }
+        return write
+    }
     if (parameter.category == WinRTMetadataParameterCategory.Out) {
         return authoringCcwWriteReturnCode(
             parameter.typeBinding,

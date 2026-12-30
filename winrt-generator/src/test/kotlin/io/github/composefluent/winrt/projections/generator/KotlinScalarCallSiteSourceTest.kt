@@ -2,7 +2,16 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.CodeBlock
 import java.io.File
+import io.github.composefluent.winrt.metadata.WinRTCustomAttributeDefinition
+import io.github.composefluent.winrt.metadata.WinRTEnumMemberDefinition
+import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
+import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
+import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
+import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -132,6 +141,131 @@ class KotlinScalarCallSiteSourceTest {
                 appendLine("} } } }")
             })
         }
+    }
+
+    @Test
+    fun reference_cells_round_trip_through_generated_outbound_and_ccw_code() {
+        val namespace = "Sample.Storage"
+        val point = WinRTTypeDefinition(namespace, "Position", WinRTTypeKind.Struct,
+            abiSize = 8, abiAlignment = 4, isBlittable = true,
+            fields = listOf("X", "Y").mapIndexed { index, name ->
+                WinRTFieldDefinition(name, "Float", offset = index * 4, abiSize = 4, abiAlignment = 4)
+            })
+        val flags = WinRTTypeDefinition(namespace, "Options", WinRTTypeKind.Enum,
+            customAttributes = listOf(WinRTCustomAttributeDefinition("System.FlagsAttribute")),
+            enumUnderlyingType = WinRTIntegralType.UInt32,
+            enumMembers = listOf(WinRTEnumMemberDefinition("First", 1UL), WinRTEnumMemberDefinition("Second", 2UL)))
+        val mode = WinRTTypeDefinition(namespace, "Mode", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.Int32,
+            enumMembers = listOf(WinRTEnumMemberDefinition("One", 1UL), WinRTEnumMemberDefinition("Alias", 1UL),
+                WinRTEnumMemberDefinition("AnAliasLongEnoughToWrapAtTheReturnKeyword", 1UL)))
+        val model = modelIn(namespace, point, flags, mode)
+        val files = KotlinProjectionGenerator().generate(model)
+        val support = KotlinModulePlatformAbiCallSupport(com.squareup.kotlinpoet.ClassName("sample.storage", "StorageAbi"))
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val parameters = listOf(
+            "count" to KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int"),
+            "position" to KotlinProjectionAbiTypes(mapOf(point.qualifiedName to point), false, null)
+                .classify(point.qualifiedName, namespace),
+            "label" to KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String"),
+            "item" to KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "Object"),
+        ).map { (name, binding) -> KotlinProjectionAbiParameterBinding(name, binding, WinRTMetadataParameterCategory.Ref) }
+        val method = WinRTMethodDefinition("Change", "Unit", parameters.map {
+            WinRTParameterDefinition(it.name, it.typeBinding.typeName, typeIsByRef = true)
+        })
+        assertEquals(parameters.map { "io.github.composefluent.winrt.runtime.WinRTRef<" + it.typeBinding.typeName + ">" },
+            method.projectedKotlinParameters().map { it.typeName })
+        val plan = renderer.requireAbiCallPlan("Change", KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"), parameters)
+        val invocation = renderer.composeTypedProjectionCallSite(plan)
+        val call = support.inlineInvocation(invocation.plan, listOf(CodeBlock.of("receiver"), CodeBlock.of("6")) + invocation.arguments).toString()
+        call.assertContainsAll("WinRTRef<kotlin.Int>", "WinRTRef<sample.storage.Position>", "WinRTRef<kotlin.String>", "WinRTCallSiteParameterDirection.REF")
+        val ccw = KotlinProjectionSupportRenderer()
+        val reads = parameters.mapIndexed { index, parameter ->
+            "val " + parameter.name + " = " + ccw.authoringCcwDecodeArgumentCode(parameter, index)
+        }.joinToString("\n")
+        val writes = parameters.mapIndexed { index, parameter ->
+            requireNotNull(ccw.authoringCcwPostInvocationParameterCode(parameter, index, parameter.name)).toString()
+        }.joinToString("\n")
+        reads.assertContainsAll("PlatformAbi.readInt32(rawArgs[0]", "Position.Metadata.fromAbi(rawArgs[1]", "PlatformAbi.readPointer(rawArgs[2]")
+        writes.assertContainsAll("count.value", "position.value", "label.value", "disposeAbi(previous)")
+        val codecs = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
+        codecs.assertContainsAll("WinRTObjectMarshaller.createInputMarshaler(", "WinRTObjectMarshaller.fromOwnedAbi(")
+        val output = System.getProperty("winrt.callsite.integration.output") ?: return
+        // The runtime test module already supplies System.Object via BorrowedObjectCodec.
+        // A module can have only one ABI descriptor and codec set for that identity.
+        for (file in files) {
+            File(output, file.relativePath).apply { parentFile.mkdirs(); writeText(file.contents) }
+        }
+        File(output, "GeneratedRefIntegrationTest.kt").writeText("""
+            package sample.storage
+
+            import io.github.composefluent.winrt.runtime.*
+            import kotlin.test.*
+
+            class GeneratedRefIntegrationTest {
+                @Test fun valuesAndFlags() {
+                    val p = Position(-0f, 4f)
+                    val (x, y) = p
+                    assertEquals(-0f, x)
+                    assertEquals(4f, y)
+                    assertEquals(p, p.copy(x = 0f))
+                    assertEquals(p.hashCode(), p.copy(x = 0f).hashCode())
+                    assertEquals("Position(x=2.0, y=4.0)", p.copy(x = 2f).toString())
+                    assertEquals(listOf(Options.First, Options.Second), Options.entries)
+                    assertEquals(Options.Second, Options.valueOfOrNull("Second"))
+                    assertNull(Options.valueOfOrNull("First, Second"))
+                    assertEquals(Mode.One, Mode.valueOfOrNull("Alias"))
+                    assertEquals(Mode.One, Mode.valueOfOrNull("AnAliasLongEnoughToWrapAtTheReturnKeyword"))
+                    assertEquals(3, Mode.entries.size)
+                    assertNull(Mode.valueOfOrNull("one"))
+                    val both = Options.First + Options.Second
+                    assertEquals(Options.First, both - Options.Second)
+                    assertEquals(Options.Second, both xor Options.First)
+                    assertTrue((both and both.inv()).isEmpty)
+                }
+
+                private fun invoke(receiver: ComObjectReference, count: WinRTRef<Int>, position: WinRTRef<Position>, label: WinRTRef<String>, item: WinRTRef<Any?>) {
+                    $call
+                }
+
+                @Test fun writeBackOnlyOnSuccess() {
+                    val iid = Guid("45ec8b39-ecf1-4fee-bfba-ee900b4ee066")
+                    var fail = true
+                    val pointer = ComAbiValueKind.Pointer
+                    val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(pointer, pointer, pointer, pointer), handler = { rawArgs ->
+                        $reads
+                        count.value += 1
+                        position.value = position.value.copy(x = position.value.x + 3f)
+                        label.value += "!"
+                        item.value = (item.value as Int?)?.takeIf { it < 42 }?.plus(2)
+                        $writes
+                        if (fail) KnownHResults.E_FAIL.value else 0
+                    })
+                    WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(method))), defaultInterfaceId = iid).use { host ->
+                        host.createPrimaryReference().use { receiver ->
+                            val number = WinRTRef(41)
+                            val point = WinRTRef(Position(2f, 8f))
+                            val text = WinRTRef("hello")
+                            val item = WinRTRef<Any?>(40)
+                            assertFailsWith<WinRTRuntimeException> { invoke(receiver, number, point, text, item) }
+                            assertEquals(41, number.value)
+                            assertEquals(Position(2f, 8f), point.value)
+                            assertEquals("hello", text.value)
+                            assertEquals(40, item.value)
+                            fail = false
+                            invoke(receiver, number, point, text, item)
+                            assertEquals(42, number.value)
+                            assertEquals(Position(5f, 8f), point.value)
+                            assertEquals("hello!", text.value)
+                            assertEquals(42, item.value)
+                            invoke(receiver, number, point, text, item)
+                            assertNull(item.value)
+                            invoke(receiver, number, point, text, item)
+                            assertNull(item.value)
+                        }
+                    }
+                }
+            }
+        """.trimIndent())
     }
 
     private data class Case(val kind: KotlinProjectionAbiValueKind, val type: String, val writer: String, val abi: String, val expected: String)

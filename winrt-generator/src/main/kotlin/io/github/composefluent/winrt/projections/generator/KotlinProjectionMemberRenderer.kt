@@ -14,7 +14,6 @@ import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
 import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
 import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
-import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
@@ -24,11 +23,11 @@ import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.ParameterizedTypeName
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
 
@@ -69,10 +68,8 @@ internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     if (plan.declarationKind == KotlinProjectionDeclarationKind.Interface) {
         builder.addAnnotation(WINRT_PROJECTED_INTERFACE_CLASS_NAME)
     }
-    repeat(plan.type.genericParameterCount) { index ->
-        builder.addTypeVariable(TypeVariableName("T$index"))
-    }
-    plan.projectedAttributes.mapNotNull(::renderProjectedAttributeAnnotation).forEach(builder::addAnnotation)
+    builder.addTypeVariables(plan.type.projectedTypeVariables())
+    builder.addAnnotations(declarationAnnotations(plan.type, attributes = plan.projectedAttributes))
     if (addModifiers) {
         plan.modifiers.forEach { modifier ->
             when (modifier) {
@@ -83,7 +80,10 @@ internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     }
 }
 
-internal fun renderProjectedAttributeAnnotation(attribute: WinRTProjectedAttributeDescriptor): AnnotationSpec? =
+internal fun renderProjectedAttributeAnnotation(
+    attribute: WinRTProjectedAttributeDescriptor,
+    types: Map<String, WinRTTypeDefinition> = emptyMap(),
+): AnnotationSpec? =
     when (attribute.projectedTypeName) {
         "System.Runtime.Versioning.SupportedOSPlatform" -> {
             val platform = attribute.arguments.firstOrNull()?.stringValue ?: return null
@@ -102,11 +102,12 @@ internal fun renderProjectedAttributeAnnotation(attribute: WinRTProjectedAttribu
         "Windows.Foundation.Metadata.Experimental" ->
             AnnotationSpec.builder(WINRT_EXPERIMENTAL_CLASS_NAME).build()
         "System.AttributeUsage" -> {
-            val targets = (attribute.arguments.firstOrNull() as? WinRTCustomAttributeValue.EnumValue)?.value ?: return null
-            val allowMultiple = attribute.namedArguments
-                .firstOrNull { it.name == "AllowMultiple" }
-                ?.let { it.value as? WinRTCustomAttributeValue.BooleanValue }
-                ?.value ?: false
+            val targets = when (val value = attribute.arguments.firstOrNull()) {
+                is WinRTCustomAttributeValue.EnumValue -> value.value
+                is WinRTCustomAttributeValue.IntegralValue -> value.value
+                else -> return null
+            }
+            val allowMultiple = attribute.allowsMultipleApplications()
             AnnotationSpec.builder(WINRT_ATTRIBUTE_USAGE_CLASS_NAME)
                 .addMember("targets = %LL", targets)
                 .addMember("allowMultiple = %L", allowMultiple)
@@ -120,21 +121,29 @@ internal fun renderProjectedAttributeAnnotation(attribute: WinRTProjectedAttribu
                 .addMember("%S", name)
                 .build()
         }
-        else -> renderGeneratedWinRTAttributeAnnotation(attribute)
+        else -> renderGeneratedWinRTAttributeAnnotation(attribute, types)
     }
 
-private fun renderGeneratedWinRTAttributeAnnotation(attribute: WinRTProjectedAttributeDescriptor): AnnotationSpec? {
+private fun renderGeneratedWinRTAttributeAnnotation(
+    attribute: WinRTProjectedAttributeDescriptor,
+    types: Map<String, WinRTTypeDefinition>,
+): AnnotationSpec? {
     val attributeTypeName = attribute.metadataTypeName.takeIf { it.endsWith("Attribute") }
         ?: "${attribute.projectedTypeName}Attribute"
+    val definition = types[attributeTypeName]
+    val constructor = definition?.attributeConstructor()
     return AnnotationSpec.builder(projectionClassNameForQualifiedName(attributeTypeName))
         .apply {
-            attribute.arguments.forEach { value ->
-                val rendered = renderGeneratedAttributeValue(value) ?: return null
+            attribute.arguments.forEachIndexed { index, value ->
+                val expected = constructor?.parameters?.getOrNull(index)?.typeName
+                val rendered = renderGeneratedAttributeValue(value, types, expected) ?: return null
                 addMember("%L", rendered)
             }
             attribute.namedArguments.forEach { argument ->
-                val rendered = renderGeneratedAttributeValue(argument.value) ?: return null
-                addMember("%L = %L", argument.name, rendered)
+                val expected = definition?.fields?.firstOrNull { it.name == argument.name }?.typeName
+                    ?: definition?.properties?.firstOrNull { it.name == argument.name }?.typeName
+                val rendered = renderGeneratedAttributeValue(argument.value, types, expected) ?: return null
+                addMember("%N = %L", argument.name, rendered)
             }
         }
         .build()
@@ -147,16 +156,31 @@ private fun WinRTCustomAttributeValue.contractNameValue(): String? =
         else -> null
     }
 
-private fun renderGeneratedAttributeValue(value: WinRTCustomAttributeValue): CodeBlock? =
+private fun renderGeneratedAttributeValue(
+    value: WinRTCustomAttributeValue,
+    types: Map<String, WinRTTypeDefinition>,
+    expected: String?,
+): CodeBlock? =
     when (value) {
         is WinRTCustomAttributeValue.StringValue -> CodeBlock.of("%S", value.value.orEmpty())
-        is WinRTCustomAttributeValue.TypeValue -> value.typeName?.let { CodeBlock.of("%T::class", projectionClassNameForQualifiedName(it)) }
+        is WinRTCustomAttributeValue.TypeValue -> value.typeName?.let { name ->
+            val type = when {
+                isWinRTObjectTypeName(name) -> ANY
+                else -> winRTFundamentalTypeForName(name)?.toProjectionTypeName() ?: projectionClassNameForQualifiedName(name)
+            }
+            CodeBlock.of("%T::class", type)
+        }
         is WinRTCustomAttributeValue.BooleanValue -> CodeBlock.of("%L", value.value)
-        is WinRTCustomAttributeValue.IntegralValue -> CodeBlock.of("%LL", value.value)
-        is WinRTCustomAttributeValue.FloatingPointValue -> CodeBlock.of("%L", value.value)
-        is WinRTCustomAttributeValue.EnumValue -> CodeBlock.of("%LL", value.value)
+        is WinRTCustomAttributeValue.IntegralValue -> if (expected?.let(::winRTFundamentalTypeForName) == WinRTFundamentalType.Char) {
+            CodeBlock.of("'\\u%L'", value.value.toString(16).padStart(4, '0'))
+        } else attributeIntegralLiteral(value.value, types[expected]?.enumUnderlyingType)
+        is WinRTCustomAttributeValue.FloatingPointValue -> if (expected?.let(::winRTFundamentalTypeForName) == WinRTFundamentalType.Float) {
+            CodeBlock.of("%Lf", value.value.toFloat())
+        } else CodeBlock.of("%L", value.value)
+        is WinRTCustomAttributeValue.EnumValue -> attributeIntegralLiteral(value.value, types[expected ?: value.enumTypeName]?.enumUnderlyingType)
         is WinRTCustomAttributeValue.ArrayValue -> {
-            val values = value.values.map { renderGeneratedAttributeValue(it) ?: return null }
+            val element = expected?.removePrefix("Array<")?.removeSuffix(">")
+            val values = value.values.map { renderGeneratedAttributeValue(it, types, element) ?: return null }
             CodeBlock.builder()
                 .add("[")
                 .apply {
@@ -171,18 +195,6 @@ private fun renderGeneratedAttributeValue(value: WinRTCustomAttributeValue): Cod
         WinRTCustomAttributeValue.NullValue -> null
     }
 
-internal fun FunSpec.Builder.addProjectedAttributeAnnotations(
-    attributes: List<WinRTProjectedAttributeDescriptor>,
-): FunSpec.Builder = apply {
-    attributes.mapNotNull(::renderProjectedAttributeAnnotation).forEach(::addAnnotation)
-}
-
-internal fun PropertySpec.Builder.addProjectedAttributeAnnotations(
-    attributes: List<WinRTProjectedAttributeDescriptor>,
-): PropertySpec.Builder = apply {
-    attributes.mapNotNull(::renderProjectedAttributeAnnotation).forEach(::addAnnotation)
-}
-
 internal fun KotlinProjectionRenderer.renderVisibility(visibility: KotlinProjectionVisibility): KModifier = when (visibility) {
     KotlinProjectionVisibility.Public -> KModifier.PUBLIC
     KotlinProjectionVisibility.Internal -> KModifier.INTERNAL
@@ -192,45 +204,30 @@ internal fun KotlinProjectionRenderer.renderInterfaceMethod(method: WinRTMethodD
     val objectShape = runtimeObjectMethodShape(method)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addModifiers(KModifier.ABSTRACT)
-        .addMethodGenericParameters(method, objectShape)
+        .addAnnotations(declarationAnnotations(method))
+        .addTypeVariables(methodVariables(method))
         .apply {
             if (objectShape != null) {
                 addModifiers(KModifier.OVERRIDE)
             }
         }
-        .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
-        .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
+        .addParameters(objectShape?.parameters ?: methodParameters(method))
+        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
         .build()
 }
 
 internal fun KotlinProjectionRenderer.renderStubMethod(method: WinRTMethodDefinition, override: Boolean = false): FunSpec {
     val objectShape = runtimeObjectMethodShape(method)
     val builder = FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
-        .addMethodGenericParameters(method, objectShape)
-        .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
-        .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
+        .addAnnotations(declarationAnnotations(method))
+        .addTypeVariables(methodVariables(method))
+        .addParameters(objectShape?.parameters ?: methodParameters(method, override))
+        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
         .addCode("return %L\n", missingAbiBindingError("method ${method.name}"))
     if (override || objectShape != null) {
         builder.addModifiers(KModifier.OVERRIDE)
     }
     return builder.build()
-}
-
-internal fun FunSpec.Builder.addMethodGenericParameters(
-    method: WinRTMethodDefinition,
-    objectShape: RuntimeObjectMethodShape? = null,
-): FunSpec.Builder = apply {
-    if (objectShape != null) {
-        return@apply
-    }
-    val parameters = method.genericParameters.ifEmpty {
-        (0 until method.genericParameterCount).map { index ->
-            io.github.composefluent.winrt.metadata.WinRTGenericParameterDefinition("M$index", index)
-        }
-    }
-    parameters.forEach { parameter ->
-        addTypeVariable(TypeVariableName("M${parameter.index}"))
-    }
 }
 
 internal fun KotlinProjectionRenderer.renderRuntimeMethod(
@@ -250,6 +247,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceProperty(
         resolveValueTypeName(property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)),
     )
         .mutable(!property.isReadOnly)
+        .addAnnotations(declarationAnnotations(property))
         .addModifiers(KModifier.ABSTRACT)
     if (override) {
         builder.addModifiers(KModifier.OVERRIDE)
@@ -268,6 +266,7 @@ internal fun KotlinProjectionRenderer.renderStubProperty(
         property.name.replaceFirstChar(Char::lowercase),
         resolveValueTypeName(propertyTypeName),
     ).mutable(!property.isReadOnly)
+        .addAnnotations(declarationAnnotations(property))
     if (override) {
         builder.addModifiers(KModifier.OVERRIDE)
     }
@@ -353,8 +352,8 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     } else null
     val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     return FunSpec.builder(functionName)
-        .addProjectedAttributeAnnotations(binding.projectedAttributes)
-        .addMethodGenericParameters(method, objectShape)
+        .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
+        .addTypeVariables(methodVariables(method))
         .addModifiers(modifiers)
         .apply {
             if (objectShape == null && usesPrimaryReceiver && method.genericParameterCount == 0) {
@@ -372,9 +371,9 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
                     .build())
             }
         }
-        .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
+        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
         .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().mapIndexed { index, parameter ->
-            ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName))
+            parameter.projectedParameter(resolveMethodType(method, parameter.typeName), KModifier.OVERRIDE in modifiers)
                 .apply { directPlan?.metadata?.parameters?.get(index)?.annotationSpecOrNull()?.let(::addAnnotation) }
                 .build()
         })
@@ -683,7 +682,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
-        .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
+        .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
             plan.fusesReceiver(getterBinding.ownerCachePropertyName),
@@ -708,6 +707,45 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     return builder.build()
 }
 
+/** Only the declaration owner needs a helper. Overrides inherit the interface default. */
+internal fun TypeSpec.Builder.addTryOrNullFunctions() {
+    val candidates = funSpecs.filter { method ->
+        method.name.startsWith("try") && method.name.getOrNull(3)?.isUpperCase() == true &&
+            method.returnType == com.squareup.kotlinpoet.BOOLEAN &&
+            method.typeVariables.isEmpty() && KModifier.PROTECTED !in method.modifiers &&
+            KModifier.PRIVATE !in method.modifiers && KModifier.OVERRIDE !in method.modifiers &&
+            (method.parameters.lastOrNull()?.type as? ParameterizedTypeName)?.let {
+                it.rawType == WINRT_OUT_CLASS_NAME && (it.typeArguments.single() as? ParameterizedTypeName)?.rawType != com.squareup.kotlinpoet.ARRAY
+            } == true && method.parameters.dropLast(1).none {
+                (it.type as? ParameterizedTypeName)?.rawType == WINRT_OUT_CLASS_NAME
+            }
+    }
+    if (candidates.isEmpty()) return
+    val declaredNames = funSpecs.mapTo(hashSetOf()) { it.name }
+    for (method in candidates) {
+        val name = method.name + "OrNull"
+        val inputs = method.parameters.dropLast(1)
+        // Overloads differing only in their output would have identical Kotlin signatures.
+        if (name in declaredNames ||
+            candidates.any { it !== method && it.name == method.name &&
+                it.parameters.size == method.parameters.size &&
+                inputs.indices.all { index -> it.parameters[index].type == inputs[index].type } }
+        ) continue
+        val output = method.parameters.last()
+        val result = (output.type as ParameterizedTypeName).typeArguments.single()
+        val call = CodeBlock.builder().add("%N(", method.name)
+        inputs.forEach { call.add("%N, ", it) }
+        call.add("%N)", output)
+        val helper = FunSpec.builder(name).addParameters(inputs)
+            .addAnnotations(method.annotations.filter { it.typeName.toString() == "kotlin.Deprecated" })
+            .returns(result.copy(nullable = true))
+            .addStatement("val %N = %T()", output, output.type)
+            .addStatement("return·if (%L) %N.value else null", call.build(), output)
+            .build()
+        addFunction(helper)
+    }
+}
+
 internal fun WinRTMethodDefinition.receiveArrayResultParameter(): WinRTParameterDefinition? {
     return liftedReceiveArrayParameter(parameters, returnTypeName == "Unit") {
         metadataParameterCategoryFor(it) == WinRTMetadataParameterCategory.ReceiveArray
@@ -723,10 +761,12 @@ internal fun <T> liftedReceiveArrayParameter(parameters: List<T>, returnsUnit: B
 internal fun WinRTMethodDefinition.projectedKotlinParameters(): List<WinRTParameterDefinition> =
     (receiveArrayResultParameter()?.let { receiveArray -> parameters.filterNot { it == receiveArray } } ?: parameters)
         .map { parameter ->
-            if (metadataParameterCategoryFor(parameter) in setOf(WinRTMetadataParameterCategory.Out, WinRTMetadataParameterCategory.ReceiveArray)) {
-                parameter.copy(typeName = "io.github.composefluent.winrt.runtime.WinRTOut<${parameter.typeName}>")
-            } else {
-                parameter
+            when (metadataParameterCategoryFor(parameter)) {
+                WinRTMetadataParameterCategory.Ref ->
+                    parameter.copy(typeName = "$WINRT_REF_CLASS_NAME<${parameter.typeName}>")
+                WinRTMetadataParameterCategory.Out, WinRTMetadataParameterCategory.ReceiveArray ->
+                    parameter.copy(typeName = "$WINRT_OUT_CLASS_NAME<${parameter.typeName}>")
+                else -> parameter
             }
         }
 
@@ -991,20 +1031,14 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     slotInterfaceType: WinRTTypeDefinition,
     method: WinRTMethodDefinition,
 ): FunSpec? {
+    val modifiers = plan.methodModifiers(ownerInterfaceName, method)
     if (method.genericParameterCount > 0) {
         return FunSpec.builder(method.projectedMethodName())
-            .addProjectedAttributeAnnotations(
-                slotInterfaceType.projectedAttributes()
-                    .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute),
-            )
-            .addMethodGenericParameters(method)
-            .addModifiers(plan.methodModifiers(ownerInterfaceName, method))
-            .returns(resolveValueTypeName(method.projectedKotlinReturnTypeName()))
-            .addParameters(
-                method.projectedKotlinParameters().map { parameter ->
-                    ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
-                },
-            )
+            .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
+            .addTypeVariables(methodVariables(method))
+            .addModifiers(modifiers)
+            .returns(resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+            .addParameters(methodParameters(method, KModifier.OVERRIDE in modifiers))
             .addCode("return %L\n", missingAbiBindingError("method ${method.name}"))
             .build()
     }
@@ -1018,14 +1052,12 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
         callPlan = callPlan,
     ) ?: return null
     val objectShape = closableMethodShape(slotInterfaceType, method)
-    val projectedAttributes = slotInterfaceType.projectedAttributes()
-        .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
-        .addProjectedAttributeAnnotations(projectedAttributes)
-        .addMethodGenericParameters(method, objectShape)
-        .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else plan.methodModifiers(ownerInterfaceName, method))
-        .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
-        .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
+        .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
+        .addTypeVariables(methodVariables(method))
+        .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else modifiers)
+        .returns(objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .addParameters(objectShape?.parameters ?: methodParameters(method, KModifier.OVERRIDE in modifiers))
         .addCode("%L\n", invocation)
         .build()
 }
@@ -1083,11 +1115,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     val builder = PropertySpec.builder(property.propertyName, propertyType)
         .addModifiers(plan.propertyModifiers(accessor.ownerInterfaceName, accessor.property))
         .mutable(property.setter != null)
-    val projectedAttributes = (property.getter?.slotInterfaceType ?: property.setter?.slotInterfaceType)
-        ?.projectedAttributes()
-        ?.filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute)
-        .orEmpty()
-    builder.addProjectedAttributeAnnotations(projectedAttributes)
+    builder.addAnnotations(declarationAnnotations(accessor.property, accessor.slotInterfaceType.qualifiedName))
     property.getter?.let { getter ->
         val callPlan = prepareRequiredForwardPropertyCall(plan, getter, setter = false) ?: return null
         val invocation = renderInlineAbiInvocation(

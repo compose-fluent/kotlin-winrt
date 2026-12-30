@@ -16,7 +16,6 @@ import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.asClassName
 
 internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPlan): TypeSpec {
@@ -68,6 +67,7 @@ internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPl
     builder.addFunction(
         FunSpec.builder("invoke")
             .addModifiers(KModifier.ABSTRACT, KModifier.OPERATOR)
+            .addAnnotations(declarationAnnotations(invokeMethod))
             .addParameters(
                 invokeMethod.parameters.map { parameter ->
                     ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
@@ -320,9 +320,7 @@ private fun KotlinProjectionRenderer.renderDelegateFromOwnedAbi(
     FunSpec.builder("fromAbi")
         .addModifiers(KModifier.INTERNAL)
         .apply {
-            repeat(plan.type.genericParameterCount) { index ->
-                addTypeVariable(TypeVariableName("T$index"))
-            }
+            addTypeVariables(plan.type.projectedTypeVariables())
             addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
             if (plan.type.genericParameterCount > 0) {
                 addParameter("interfaceId", GUID_CLASS_NAME)
@@ -438,9 +436,7 @@ private fun KotlinProjectionRenderer.renderDelegateRcwFactory(
     return FunSpec.builder("createRcw")
         .addModifiers(KModifier.PRIVATE)
         .apply {
-            repeat(plan.type.genericParameterCount) { index ->
-                addTypeVariable(TypeVariableName("T$index"))
-            }
+            addTypeVariables(plan.type.projectedTypeVariables())
         }
         .apply {
             if (staticHandle) {

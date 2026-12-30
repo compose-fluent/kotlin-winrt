@@ -31,7 +31,7 @@ import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeOrNull
 
-private fun WinRTCallSiteRecipeLowering.encodeArrayElement(
+internal fun WinRTCallSiteRecipeLowering.encodeArrayElement(
     builder: DeclarationIrBuilder,
     recipe: WinRTProjectionCallSiteRecipe,
     value: IrExpression,

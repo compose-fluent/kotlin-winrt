@@ -1922,22 +1922,22 @@ class KotlinProjectionMemberTest {
 
         assertTrue(filesByName.getValue("Point.kt").contents.contains("package windows.foundation"))
         assertTrue(filesByName.getValue("Vector3.kt").contents.contains("package windows.foundation.numerics"))
-        assertTrue(filesByName.getValue("Color.kt").contents.contains("public class Color("))
-        assertTrue(filesByName.getValue("CornerRadius.kt").contents.contains("public class CornerRadius("))
+        assertTrue(filesByName.getValue("Color.kt").contents.contains("public data class Color("))
+        assertTrue(filesByName.getValue("CornerRadius.kt").contents.contains("public data class CornerRadius("))
         val durationContents = filesByName.getValue("Duration.kt").contents
         durationContents.assertContainsAll(
-            "public class Duration(", "NativeStructField(\"timeSpan\", 0, 8)",
+            "public data class Duration(", "NativeStructField(\"timeSpan\", 0, 8)",
             "WinRTSystemProjectionMarshalers.timeSpanFromAbi(",
             "WinRTSystemProjectionMarshalers.copyTimeSpanTo(value.timeSpan",
         )
         durationContents.assertExcludesAll("kotlin.time.Duration.Metadata")
-        assertTrue(filesByName.getValue("GridLength.kt").contents.contains("public class GridLength("))
-        assertTrue(filesByName.getValue("Thickness.kt").contents.contains("public class Thickness("))
-        assertTrue(filesByName.getValue("GeneratorPosition.kt").contents.contains("public class GeneratorPosition("))
-        assertTrue(filesByName.getValue("Matrix.kt").contents.contains("public class Matrix("))
-        assertTrue(filesByName.getValue("KeyTime.kt").contents.contains("public class KeyTime("))
-        assertTrue(filesByName.getValue("RepeatBehavior.kt").contents.contains("public class RepeatBehavior("))
-        assertTrue(filesByName.getValue("Matrix3D.kt").contents.contains("public class Matrix3D("))
+        assertTrue(filesByName.getValue("GridLength.kt").contents.contains("public data class GridLength("))
+        assertTrue(filesByName.getValue("Thickness.kt").contents.contains("public data class Thickness("))
+        assertTrue(filesByName.getValue("GeneratorPosition.kt").contents.contains("public data class GeneratorPosition("))
+        assertTrue(filesByName.getValue("Matrix.kt").contents.contains("public data class Matrix("))
+        assertTrue(filesByName.getValue("KeyTime.kt").contents.contains("public data class KeyTime("))
+        assertTrue(filesByName.getValue("RepeatBehavior.kt").contents.contains("public data class RepeatBehavior("))
+        assertTrue(filesByName.getValue("Matrix3D.kt").contents.contains("public data class Matrix3D("))
         assertFalse(filesByName.containsKey("CornerRadiusHelper.kt"))
         assertFalse(filesByName.containsKey("GeneratorPositionHelper.kt"))
         assertFalse(filesByName.containsKey("MatrixHelper.kt"))

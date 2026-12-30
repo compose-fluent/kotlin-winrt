@@ -90,16 +90,18 @@ internal class WinRTProjectionCallSitePlanner(
                 "but the typed declaration has ${projectedParameters.size}"
         }
 
+        var refDecoders = emptyMap<Int, WinRTProjectionCallSiteRecipe>()
         val slots = projectedParameters.zip(metadata.parameters).mapIndexed { index, (parameter, facts) ->
             val direction = facts.direction.loweringDirection()
-            val projectedType = if (direction == WinRTProjectionCallSiteSlotDirection.OUT) {
+            val holderName = direction.holderName(parameter.type)
+            val projectedType = if (holderName != null) {
                 val holder = parameter.type as? IrSimpleType
-                    ?: error("parameter $index must use WinRTOut<T>")
-                require(holder.classFqName == WINRT_OUT_FQ_NAME && !holder.isNullable()) {
-                    "parameter $index must use non-null WinRTOut<T>"
+                    ?: error("parameter $index must use ${holderName.shortName()}<T>")
+                require(holder.classFqName == holderName && !holder.isNullable()) {
+                    "parameter $index must use non-null ${holderName.shortName()}<T>"
                 }
                 holder.arguments.singleOrNull()?.typeOrNull
-                    ?: error("parameter $index must use a closed WinRTOut<T>")
+                    ?: error("parameter $index must use a closed ${holderName.shortName()}<T>")
             } else {
                 parameter.type
             }
@@ -108,6 +110,11 @@ internal class WinRTProjectionCallSitePlanner(
                 abiType = facts.abiType,
                 usage = direction.recipeUsage(),
             )
+            if (holderName != null && direction == WinRTProjectionCallSiteSlotDirection.REF &&
+                recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE
+            ) {
+                refDecoders = refDecoders + ((index + 2) to recipeFor(projectedType, facts.abiType, RecipeUsage.OUTPUT))
+            }
             WinRTProjectionCallSiteSlot(
                 direction = direction,
                 ownership = direction.ownership(recipe.requiresNativeOwnership),
@@ -171,6 +178,7 @@ internal class WinRTProjectionCallSitePlanner(
                 slots = slots,
             ),
             callerOwnedConstructor = callerOwnedConstructor,
+            refDecoders = refDecoders,
         )
     }
 
@@ -1518,6 +1526,7 @@ internal class WinRTProjectionCallSitePlanner(
 internal data class PlannedWinRTProjectionCallSite(
     val descriptor: WinRTProjectionCallSiteDescriptor,
     val callerOwnedConstructor: org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol? = null,
+    val refDecoders: Map<Int, WinRTProjectionCallSiteRecipe> = emptyMap(),
 )
 
 private fun isCallerOwnedResultAnnotation(annotation: IrFunctionAccessExpression): Boolean =
@@ -1673,7 +1682,6 @@ private fun IrFunctionAccessExpression.namedArgument(name: String): IrExpression
     return arguments.getOrNull(index)
 }
 
-private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
 private val WINRT_GUID_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.Guid")
 private val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
 private val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")

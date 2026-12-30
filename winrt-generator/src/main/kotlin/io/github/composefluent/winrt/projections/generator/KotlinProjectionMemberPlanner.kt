@@ -85,6 +85,8 @@ internal class KotlinProjectionMemberPlanner(
     private val abiTypes: KotlinProjectionAbiTypes,
     private val semanticHelpers: WinRTMetadataSemanticHelpers,
     private val slotCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
+    private val abiDefinitions: Map<String, WinRTTypeDefinition>,
+    private val abiHelpers: WinRTMetadataSemanticHelpers,
 ) {
     private val typesByQualifiedName = abiTypes.typesByQualifiedName
     private val instances = linkedMapOf<String, KotlinProjectionInstanceMemberBinding>()
@@ -435,8 +437,9 @@ internal class KotlinProjectionMemberPlanner(
     }
 
     private fun planAbiSlotBindings(type: WinRTTypeDefinition): List<KotlinProjectionAbiSlotBinding> {
-        val layout = WinRTVtableLayout(type)
-        val start = semanticHelpers.getFastAbiClassForInterface(type)
+        // Removed declarations still occupy their original COM slots (including both accessors).
+        val layout = WinRTVtableLayout(abiDefinitions[type.qualifiedName] ?: type)
+        val start = abiHelpers.getFastAbiClassForInterface(type)
             ?.interfaceSlots
             ?.firstOrNull { it.interfaceName == type.qualifiedName }
             ?.vtableStartIndex ?: WinRTVtableLayout.FIRST_METHOD_SLOT

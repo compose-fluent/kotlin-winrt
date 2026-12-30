@@ -406,7 +406,7 @@ private fun KotlinProjectionSupportRenderer.authoringCcwInterfaceMethodsCode(
     interfacePlan: KotlinTypeProjectionPlan,
     semanticHelpers: WinRTMetadataSemanticHelpers,
 ): CodeBlock {
-    if (interfacePlan.instanceMemberBindings.isEmpty()) {
+    if (interfacePlan.instanceMemberBindings.isEmpty() && interfacePlan.removedSlots.isEmpty()) {
         return CodeBlock.of("emptyList()")
     }
     val slotOrder = interfacePlan.authoredSlotOrder()
@@ -420,14 +420,10 @@ private fun KotlinProjectionSupportRenderer.authoringCcwInterfaceMethodsCode(
             "Support renderer requires authored CCW binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to map to an authored method, property, or event body before rendering authoring CCW definitions."
         }
     }
-    val methods = interfacePlan.instanceMemberBindings.sortedWith(
-        compareBy<KotlinProjectionInstanceMemberBinding> { slotOrder.getValue(it.slotConstantName) }
-            .thenBy { it.bindingName },
-    )
     val code = CodeBlock.builder()
     code.add("listOf(\n")
     code.indent()
-    methods.forEach { binding ->
+    forEachCcwMethod(interfacePlan, code) { binding ->
         code.add("%T(\n", WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME)
         code.indent()
         code.add("signature = %L,\n", authoringCcwMethodSignatureCode(binding))

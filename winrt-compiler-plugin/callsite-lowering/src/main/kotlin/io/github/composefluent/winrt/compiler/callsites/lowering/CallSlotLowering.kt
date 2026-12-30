@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.ir.builders.irGetObject
 import org.jetbrains.kotlin.ir.builders.irIfNull
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
+import org.jetbrains.kotlin.ir.builders.irTry
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -23,21 +24,30 @@ import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.classFqName
+import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.typeOrNull
 import org.jetbrains.kotlin.ir.util.isNullable
 
 import io.github.composefluent.winrt.compiler.callsites.lowering.WinRTCallSiteRecipeLowering.NativeHStringInput
 
+// Handwritten ABI call sites can still pass a read-only value by address.
+internal fun WinRTProjectionCallSiteSlotDirection.holderName(type: IrType) = when (this) {
+    WinRTProjectionCallSiteSlotDirection.OUT -> WINRT_OUT_FQ_NAME
+    WinRTProjectionCallSiteSlotDirection.REF -> RecipeSymbolNames.WINRT_REF_FQ_NAME.takeIf { it == type.classFqName }
+    else -> null
+}
+
 internal fun WinRTCallSiteRecipeLowering.emitSlot(
     builder: DeclarationIrBuilder,
     function: IrSimpleFunction,
-    descriptor: WinRTProjectionCallSiteDescriptor,
+    plan: PlannedWinRTProjectionCallSite,
     folded: FoldedSlot,
     parameters: List<IrValueParameter>,
     pluginContext: IrPluginContext,
     state: LoweringState,
     continuation: (LoweringState) -> IrExpression?,
 ): IrExpression? {
+    val descriptor = plan.descriptor
     val slot = folded.slot
     val value = folded.functionParameterIndex?.let { builder.irGet(parameters[it]) }
     // Result and caller-owned slots have no Kotlin parameter. OUT has an explicit holder.
@@ -66,7 +76,7 @@ internal fun WinRTCallSiteRecipeLowering.emitSlot(
             )
         }
     }
-    if (slot.direction == WinRTProjectionCallSiteSlotDirection.REF) {
+    if (slot.direction == WinRTProjectionCallSiteSlotDirection.REF && slot.direction.holderName(value.type) == null) {
         return emitReferenceStorage(
             builder = builder,
             function = function,
@@ -82,6 +92,61 @@ internal fun WinRTCallSiteRecipeLowering.emitSlot(
                     keepAliveOwners = state.keepAliveOwners + keepAliveOwners,
                 ),
             )
+        }
+    }
+    if (slot.direction == WinRTProjectionCallSiteSlotDirection.REF) {
+        val type = (value.type as? IrSimpleType)?.arguments?.singleOrNull()?.typeOrNull ?: return null
+        val holder = value.type.classOrNull ?: return null
+        val getter = holder.propertyGetter("value") ?: return null
+        val setter = holder.propertySetter("value") ?: return null
+        val initial = resolver.memberCall(builder, getter, value, emptyList(), type)
+        val owned = slot.ownership == WinRTProjectionCallSiteOwnership.OWNED
+        return emitOutputStorage(builder, function, slot.recipe, owned, pluginContext) { storage ->
+            val address = storage.addresses.single()
+            val inputs = standardDirectInputs(slot.abiCarriers, storage.addresses) ?: return@emitOutputStorage null
+            val decoder = plan.refDecoders[folded.functionParameterIndex]
+            // The cell owns its current value even on failure preparing a later argument.
+            // Commit only after HRESULT success, while the cell is still alive.
+            fun withCell(encode: IrExpression, owners: List<IrExpression>): IrExpression? {
+                val copyBack = {
+                    val decoded = if (decoder == null) decodeArrayElement(builder, slot.recipe, type, address)
+                    else readCarrier(builder, address, WinRTProjectionCallSiteAbiCarrier.ADDRESS)?.let {
+                        decodeDirectInboundValue(builder, decoder, type, it, pluginContext)
+                    }
+                    decoded?.let { resolver.memberCall(builder, setter, value, listOf(it)) }
+                }
+                val call = continuation(state.copy(
+                    directInputs = state.directInputs + inputs,
+                    postCalls = state.postCalls + copyBack,
+                    keepAliveOwners = state.keepAliveOwners + owners,
+                )) ?: return null
+                val body = builder.irBlock(resultType = function.returnType) {
+                    +encode
+                    +call
+                }
+                return if (!owned) body else builder.irTry(
+                    type = function.returnType,
+                    tryResult = body,
+                    catches = emptyList(),
+                    finallyExpression = cleanupOwnedRecipe(builder, function, slot.recipe, storage, pluginContext)
+                        ?: return null,
+                )
+            }
+            if (decoder != null) {
+                // Retain the borrowed input separately from the input marshaler's lease.
+                return@emitOutputStorage emitInputRecipe(builder, function, slot.recipe, initial, pluginContext) { input ->
+                    val pointer = input.abiValues.singleOrNull() ?: return@emitInputRecipe null
+                    val retained = builder.irCall(winRTProjectionInboundRetainAddress).apply { arguments[0] = pointer }
+                    val write = writeCarrier(builder, address, WinRTProjectionCallSiteAbiCarrier.ADDRESS, retained)
+                        ?: return@emitInputRecipe null
+                    withCell(write, input.keepAliveOwners)
+                }
+            }
+            val encode = if (slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.HSTRING) {
+                writeCarrier(builder, address, WinRTProjectionCallSiteAbiCarrier.ADDRESS,
+                    objectCall(builder, nativeStringMarshallerToOwnedAbi, listOf(initial)))
+            } else encodeArrayElement(builder, slot.recipe, initial, address)
+            withCell(encode ?: return@emitOutputStorage null, emptyList())
         }
     }
 

@@ -502,6 +502,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
+    internal val nativeStringMarshallerToOwnedAbi: IrSimpleFunctionSymbol by lazy {
+        requiredCallSiteSymbol(
+            "NativeStringMarshaller.toOwnedAbi",
+            resolver.function(WINRT_NATIVE_STRING_MARSHALLER_FQ_NAME, "toOwnedAbi", listOf("kotlin.String"), WINRT_RAW_ADDRESS_FQ_NAME.asString()),
+        ) ?: abortCallSiteLowering()
+    }
+
     internal val nativeStringMarshallerFromAbi: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
             "NativeStringMarshaller.fromAbi",
@@ -526,7 +533,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
-    private val winRTProjectionInboundRetainAddress: IrSimpleFunctionSymbol by lazy {
+    internal val winRTProjectionInboundRetainAddress: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
             "winRTProjectionInboundRetainAddress",
             resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTProjectionInboundRetainAddress", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "io.github.composefluent.winrt.runtime.RawAddress"),
@@ -741,12 +748,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
 
     fun lowerPlan(
         function: IrSimpleFunction,
-        descriptor: WinRTProjectionCallSiteDescriptor,
-        callerOwnedConstructor: IrConstructorSymbol?,
+        plan: PlannedWinRTProjectionCallSite,
         pluginContext: IrPluginContext,
         freshDelegateParameterIndices: Set<Int> = emptySet(),
         nativeCaptureFactories: Map<Int, IrSimpleFunctionSymbol> = emptyMap(),
     ): Boolean {
+        val descriptor = plan.descriptor
+        val callerOwnedConstructor = plan.callerOwnedConstructor
         val foldedSlots = mutableListOf<FoldedSlot>()
         var parameterIndex = 2
         descriptor.slots.forEach { slot ->
@@ -779,7 +787,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             )
         }
         val emitPlan = foldedSlots.asReversed().fold(invoke) { continuation, folded ->
-            { state -> emitSlot(builder, function, descriptor, folded, parameters, pluginContext, state, continuation) }
+            { state -> emitSlot(builder, function, plan, folded, parameters, pluginContext, state, continuation) }
         }
         lastFailureDetail = null
         function.body = builder.irBlockBody {
@@ -1082,6 +1090,7 @@ internal object RecipeSymbolNames {
     val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
     val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")
     val WINRT_GUID_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.Guid")
+    val WINRT_REF_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTRef")
     val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
     val WINRT_HRESULT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.HResult")
     val WINRT_ABI_ARRAY_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTAbiArray")

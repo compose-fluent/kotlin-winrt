@@ -6,7 +6,7 @@ import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
-import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
+import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
@@ -23,7 +23,6 @@ import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
@@ -47,7 +46,7 @@ internal fun KotlinProjectionRenderer.renderBoundEventFunctions(
         event = event,
         eventInvokeDescriptor = plan.eventInvokeDescriptors.firstOrNull { it.eventName == event.name && !it.isStatic },
         modifiers = if (override) plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event) else emptyList(),
-        projectedAttributes = addBinding.projectedAttributes,
+        slotInterface = addBinding.slotInterfaceQualifiedName,
         xamlLifetime = plan.type.hasXamlEventLifetime,
     )
 }
@@ -68,7 +67,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticEventFunctions(
         addInvocation = renderBoundStaticInvocation(addBinding),
         removeInvocation = renderBoundStaticInvocation(removeBinding),
         modifiers = emptyList(),
-        projectedAttributes = addBinding.projectedAttributes,
+        slotInterface = addBinding.slotInterfaceQualifiedName,
     )
 }
 
@@ -87,21 +86,21 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
     event: WinRTEventDefinition,
     eventInvokeDescriptor: WinRTEventInvokeDescriptor?,
     modifiers: List<KModifier>,
-    projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
+    slotInterface: String? = null,
     xamlLifetime: Boolean = false,
 ): List<FunSpec> {
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val propertyName = event.name.replaceFirstChar(Char::lowercase)
     return listOf(
         FunSpec.builder("add${event.name}")
-            .addProjectedAttributeAnnotations(projectedAttributes)
+            .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("handler", typeName.copy(nullable = true))
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("return %L.%L(handler)\n", propertyName, if (xamlLifetime) "addUnscoped" else "add")
             .build(),
         FunSpec.builder("remove${event.name}")
-            .addProjectedAttributeAnnotations(projectedAttributes)
+            .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("%L.remove(token)\n", propertyName)
@@ -115,12 +114,12 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
     addInvocation: CodeBlock,
     removeInvocation: CodeBlock,
     modifiers: List<KModifier>,
-    projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
+    slotInterface: String? = null,
 ): List<FunSpec> {
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
-            .addProjectedAttributeAnnotations(projectedAttributes)
+            .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("handler", typeName.copy(nullable = true))
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
@@ -128,7 +127,7 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
             .addCode("%L\n", addInvocation)
             .build(),
         FunSpec.builder("remove${event.name}")
-            .addProjectedAttributeAnnotations(projectedAttributes)
+            .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("%L\n", removeInvocation)
@@ -143,6 +142,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
     abstract: Boolean,
     override: Boolean = false,
     modifiers: List<KModifier> = if (override) listOf(KModifier.OVERRIDE) else emptyList(),
+    slotInterface: String? = null,
     eventSourceOwnerTypeName: String? = null,
     eventSourceEventTypeName: String? = null,
     eventSourceObjectReference: CodeBlock? = null,
@@ -153,6 +153,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val eventType = WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName)
     val property = PropertySpec.builder(event.name.replaceFirstChar(Char::lowercase), eventType)
+        .addAnnotations(declarationAnnotations(event, slotInterface))
     if (abstract) {
         owner.addProperty(property.addModifiers(KModifier.ABSTRACT).build())
         return
@@ -216,6 +217,7 @@ internal fun KotlinProjectionRenderer.renderEventFunctions(
     val typeName = resolveTypeName(event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
+            .addAnnotations(declarationAnnotations(event))
             .addParameter("handler", typeName.copy(nullable = true))
             .apply {
                 if (abstract) {
@@ -228,6 +230,7 @@ internal fun KotlinProjectionRenderer.renderEventFunctions(
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addAnnotations(declarationAnnotations(event))
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .apply {
                 if (abstract) {
@@ -263,7 +266,20 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
                 .filter { retainsStaticMember(plan, it.name.replaceFirstChar(Char::lowercase), "add${it.name}", "remove${it.name}") }
             appendMetadataCompanionMembers(this, plan, normalizeSealedWrapperInputs)
             appendFactoryMembers(this, plan, scopedFastAbi)
-            projectedStaticMethods.forEach { addFunction(renderBoundStaticMethod(plan, it) ?: renderStubMethod(it)) }
+            projectedStaticMethods.forEach { method ->
+                val rendered = renderBoundStaticMethod(plan, method) ?: renderStubMethod(method)
+                addFunction(rendered)
+                // GuidHelper.Equals takes two read-only GUID pointers. Preserve the original
+                // Kotlin value overload without allocating two holders for this comparison.
+                if (plan.type.qualifiedName == "Windows.Foundation.GuidHelper" && method.name == "Equals" &&
+                    rendered.parameters.size == 2 && rendered.parameters.all { it.type == WINRT_REF_CLASS_NAME.parameterizedBy(GUID_CLASS_NAME) }
+                ) {
+                    addFunction(FunSpec.builder("equals").addAnnotations(rendered.annotations)
+                        .addParameter("target", GUID_CLASS_NAME).addParameter("value", GUID_CLASS_NAME)
+                        .returns(Boolean::class).addStatement("return target == value").build())
+                }
+            }
+            addTryOrNullFunctions()
             projectedStaticProperties.forEach {
                 addProperty(renderBoundStaticProperty(plan, it) ?: renderStubProperty(plan.type.qualifiedName, it, typesByQualifiedName = plan.typesByQualifiedName))
             }
@@ -277,6 +293,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
                     event = event,
                     eventInvokeDescriptor = eventInvokeDescriptor,
                     abstract = false,
+                    slotInterface = addBinding?.slotInterfaceQualifiedName,
                     eventSourceOwnerTypeName = addBinding?.ownerInterfaceQualifiedName,
                     eventSourceObjectReference = addBinding?.let { CodeBlock.of("Metadata.%L()", it.ownerAccessorName) },
                     eventSourceAddSlot = addBinding?.slotCodeBlock(),
@@ -297,6 +314,7 @@ internal fun mergedStaticMethods(
     staticMethods: List<WinRTMethodDefinition>,
 ): List<WinRTMethodDefinition> = buildList {
     val seen = hashSetOf<StaticMethodSignature>()
+    plan.removals?.let { seen.addAll(it.methods) }
     fun include(method: WinRTMethodDefinition) {
         if (seen.add(StaticMethodSignature(method))) {
             add(if (method.isStatic) method else method.copy(isStatic = true))
@@ -316,6 +334,7 @@ internal fun mergedStaticProperties(
 ): List<WinRTPropertyDefinition> {
     val merged = linkedMapOf<Pair<String, String>, WinRTPropertyDefinition>()
     fun add(property: WinRTPropertyDefinition) {
+        if (property.name in plan.removals?.properties.orEmpty()) return
         val staticProperty = property.copy(isStatic = true)
         val key = property.name to property.typeName
         merged[key] = merged[key]?.mergeStaticAccessor(staticProperty) ?: staticProperty
@@ -340,6 +359,7 @@ internal fun mergedStaticEvents(
         .mapNotNull(plan.typesByQualifiedName::get)
         .flatMap(WinRTTypeDefinition::events)
         .forEach { event ->
+            if (event.name in plan.removals?.events.orEmpty()) return@forEach
             merged.putIfAbsent("${event.name}|${event.delegateTypeName}", event.copy(isStatic = true))
         }
     return merged.values.toList()
@@ -365,6 +385,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
 ): FunSpec? {
     if (isActivationFactoryCreateMethod(plan, method)) {
         return FunSpec.builder(method.projectedMethodName())
+            .addAnnotations(declarationAnnotations(method))
             .returns(resolveValueTypeName(method.returnTypeName))
             .addCode("return Metadata.wrap(Metadata.__winrtActivate())\n")
             .build()
@@ -372,14 +393,10 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
     val binding = plan.staticMethodBinding(method) ?: return null
     val invocation = renderBoundStaticInvocation(binding)
     return FunSpec.builder(method.projectedMethodName())
-        .addProjectedAttributeAnnotations(binding.projectedAttributes)
-        .addMethodGenericParameters(method)
-        .returns(resolveValueTypeName(method.projectedKotlinReturnTypeName()))
-        .addParameters(
-            method.projectedKotlinParameters().map { parameter ->
-                ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
-            },
-        )
+        .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
+        .addTypeVariables(methodVariables(method))
+        .returns(resolveMethodType(method, method.projectedKotlinReturnTypeName()))
+        .addParameters(methodParameters(method))
         .addCode("%L\n", invocation)
         .build()
 }
@@ -411,7 +428,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticProperty(
         resolveValueTypeName(propertyTypeName),
     ).mutable(!property.isReadOnly)
     val getterInvocation = renderBoundStaticInvocation(getterBinding)
-    builder.addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
+    builder.addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
     builder.getter(
         FunSpec.getterBuilder()
             .addCode("%L\n", getterInvocation)
@@ -553,7 +570,8 @@ internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinType
                         .addMember("factory = %S", operation.rawEntry).build())
                 }
             }
-            .addParameters(factoryParameters(operation.method.parameters))
+            .addAnnotations(declarationAnnotations(operation.method, operation.owner.qualifiedName, WinRTAttributedFactoryKind.Activatable))
+            .addParameters(methodParameters(operation.method))
             .callThisConstructor(
                 CodeBlock.of(
                     "%L.%N(%L), kotlin.Unit",
@@ -576,7 +594,9 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
         val factory = checkNotNull(operation.composable)
         val factoryName = operation.constructorReference("Metadata", plan.type.name)
         val arguments = operation.constructorArguments()
-        val constructor = FunSpec.constructorBuilder().addParameters(factoryParameters(userParameters))
+        val constructor = FunSpec.constructorBuilder()
+            .addAnnotations(declarationAnnotations(operation.method, operation.owner.qualifiedName, WinRTAttributedFactoryKind.Composable))
+            .addParameters(userParameters.map { it.projectedParameter(resolveValueTypeName(it.typeName), override = false).build() })
         if (!factory.isVisible) constructor.addModifiers(KModifier.PROTECTED)
         if (plan.supportsDerivedComposableConstruction()) {
             val native = operation.constructorReference("nativeObject", "this")
@@ -1070,9 +1090,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
         builder.addFunction(
             FunSpec.builder("wrap")
                 .apply {
-                    repeat(plan.type.genericParameterCount) { index ->
-                        addTypeVariable(TypeVariableName("T$index"))
-                    }
+                    addTypeVariables(plan.type.projectedTypeVariables())
                 }
                 .addParameter("instance", IUNKNOWN_REFERENCE_CLASS_NAME)
                 .returns(plan.projectedSelfTypeName())
@@ -1082,7 +1100,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                         if (plan.type.genericParameterCount == 0) {
                             ""
                         } else {
-                            "<${(0 until plan.type.genericParameterCount).joinToString(", ") { index -> "T$index" }}>"
+                            plan.type.projectedTypeVariables().joinToString(", ", "<", ">")
                         },
                     )
                 }

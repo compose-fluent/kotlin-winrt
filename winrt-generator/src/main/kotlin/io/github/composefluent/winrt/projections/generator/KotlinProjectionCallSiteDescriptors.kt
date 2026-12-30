@@ -69,6 +69,10 @@ private fun KotlinProjectionRenderer.buildTypedProjectionCallSite(
                 callSiteSupport = callSiteSupport,
             )
         } else {
+            if (direction == WinRTProjectionCallSiteSlotDirection.REF) {
+                // A COM ref needs the input factory and the exact closed output decoder.
+                materializeProjectionOutputCodecs(binding.typeBinding, sourceRecipePlan, callSiteSupport)
+            }
             materializeParameterCallSiteRecipe(
                 binding = binding,
                 recipePlan = sourceRecipePlan,
@@ -92,10 +96,10 @@ private fun KotlinProjectionRenderer.buildTypedProjectionCallSite(
             parameterResultAbiType = binding.typeBinding.explicitCallSiteAbiTypeName()
         } else if (slot.functionParameterCount > 0) {
             val projectedType = sharedInput?.first ?: projectedCallSiteType(binding.typeBinding)
-            val parameterType = if (direction == WinRTProjectionCallSiteSlotDirection.OUT) {
-                WINRT_OUT_CLASS_NAME.parameterizedBy(projectedType)
-            } else {
-                projectedType
+            val parameterType = when (direction) {
+                WinRTProjectionCallSiteSlotDirection.OUT -> WINRT_OUT_CLASS_NAME.parameterizedBy(projectedType)
+                WinRTProjectionCallSiteSlotDirection.REF -> WINRT_REF_CLASS_NAME.parameterizedBy(projectedType)
+                else -> projectedType
             }
             parameters += KotlinTypedProjectionCallSiteParameter(
                 type = parameterType,

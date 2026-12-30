@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.projections.generator
 
 
+import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTObjectReferencePlanDescriptor
@@ -304,6 +305,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
     if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds && retainsFactories(plan)) {
         builder.addFunction(
             FunSpec.constructorBuilder()
+                .addAnnotations(declarationAnnotations(WinRTMethodDefinition(".ctor", "Unit"), factory = WinRTAttributedFactoryKind.Activatable))
                 .callThisConstructor(
                     if (plan.usesFusedOwner()) CodeBlock.of("null, true, 0L, false, Metadata._activationFactory")
                     else CodeBlock.of("Metadata.__winrtActivate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"),
@@ -322,6 +324,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
             bridges += renderRuntimeClassAuthoringInvokeBridge(method, rendered)
         }
     }
+    builder.addTryOrNullFunctions()
     bridges.forEach(builder::addFunction)
     forEachRuntimeProperty(plan, mappedCollectionMemberNames) { property ->
         builder.addProperty(renderRuntimeClassInterfaceForwardProperty(plan, property) ?: renderRuntimeProperty(plan, property))
@@ -347,6 +350,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
             abstract = false,
             override = true,
             modifiers = eventModifiers,
+            slotInterface = addBinding?.slotInterfaceQualifiedName,
             eventSourceOwnerTypeName = eventSourceBinding?.ownerTypeName,
             eventSourceEventTypeName = eventSourceBinding?.eventTypeBinding?.typeName,
             eventSourceObjectReference = eventSourceBinding?.let {
@@ -494,14 +498,12 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardMethod(
     val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: plan.methodModifiers(binding.ownerInterfaceQualifiedName, method)
     val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     val targetFunctionName = objectShape?.name ?: method.projectedMethodName()
-    val parameterSpecs = objectShape?.parameters ?: method.projectedKotlinParameters().map { parameter ->
-        ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
-    }
+    val parameterSpecs = objectShape?.parameters ?: methodParameters(method, KModifier.OVERRIDE in modifiers)
     val arguments = parameterSpecs.joinToString(", ") { parameter -> parameter.name.escapeAsKotlinIdentifierIfNeeded() }
-    val returns = objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName())
+    val returns = objectShape?.returnType ?: resolveMethodType(method, method.projectedKotlinReturnTypeName())
     return FunSpec.builder(functionName)
-        .addProjectedAttributeAnnotations(binding.projectedAttributes)
-        .addMethodGenericParameters(method, objectShape)
+        .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
+        .addTypeVariables(methodVariables(method))
         .addModifiers(modifiers)
         .addParameters(parameterSpecs)
         .returns(returns)
@@ -543,7 +545,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardProperty(
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val builder = PropertySpec.builder(propertyName, resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
-        .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
+        .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
         .getter(
             FunSpec.getterBuilder()
@@ -592,6 +594,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
     val eventName = event.name.replaceFirstChar(Char::lowercase)
     val delegateTypeName = resolveTypeName(event.delegateTypeName)
     val property = PropertySpec.builder(eventName, WINRT_EVENT_CLASS_NAME.parameterizedBy(delegateTypeName))
+        .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
         .getter(
             FunSpec.getterBuilder()
@@ -601,12 +604,14 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
         .build()
     val functions = listOf(
         FunSpec.builder("add${event.name}")
+            .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
             .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("handler", delegateTypeName.copy(nullable = true))
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("return %L.add%L(handler)\n", target.projectionPropertyName, event.name)
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
             .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .addCode("%L.remove%L(token)\n", target.projectionPropertyName, event.name)

@@ -299,3 +299,18 @@ internal fun KotlinProjectionSupportRenderer.authoringCcwParameterRawIndex(
 
 internal fun KotlinProjectionSupportRenderer.authoringCcwLocalParameterName(parameterIndex: Int): String =
     "__arg$parameterIndex"
+
+/** COM uses the ordinal in this list, including holes at either end of the interface. */
+internal fun KotlinProjectionSupportRenderer.forEachCcwMethod(
+    plan: KotlinTypeProjectionPlan,
+    code: CodeBlock.Builder,
+    render: (KotlinProjectionInstanceMemberBinding) -> Unit,
+) {
+    val methods = (plan.instanceMemberBindings + plan.removedSlots.values).sortedBy { it.slot }
+    for (binding in methods) {
+        if (plan.removedSlots[binding.slot] === binding) {
+            code.add("%T(signature = %L, handler = { %T.E_NOTIMPL.value }),\n",
+                WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME, authoringCcwMethodSignatureCode(binding), KNOWN_HRESULTS_CLASS_NAME)
+        } else render(binding)
+    }
+}

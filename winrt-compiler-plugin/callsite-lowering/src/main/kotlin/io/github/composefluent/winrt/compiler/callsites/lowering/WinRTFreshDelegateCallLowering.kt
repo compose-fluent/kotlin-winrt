@@ -226,7 +226,7 @@ internal fun lowerFreshDelegateProjectionCalls(
                     index to capture
                 }
             }.toMap()
-            check(recipes.lowerPlan(function, plan.descriptor, plan.callerOwnedConstructor, pluginContext, fresh,
+            check(recipes.lowerPlan(function, plan, pluginContext, fresh,
                 captures.mapValues { (_, capture) -> capture.factoryGetter })) {
                 "Cannot lower proven fresh delegate call: ${recipes.lastFailureDetail}"
             }

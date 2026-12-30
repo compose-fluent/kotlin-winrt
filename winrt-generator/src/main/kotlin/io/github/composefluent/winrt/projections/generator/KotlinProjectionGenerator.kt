@@ -1710,6 +1710,7 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     }
     if (withinBudget && fitsInStableShard(packageDeclaredNames)) {
         val merged = FileSpec.builder(packageName, fileName)
+            .addKotlinDefaultImports(includeJvm = false, includeJs = false)
             .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
             .addAnnotations(flatMap { it.file.annotations }.distinct())
             .apply {

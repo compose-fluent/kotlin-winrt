@@ -58,6 +58,17 @@ class KotlinProjectionRenderer(
     internal var producerForType: ProjectionProducerLookup? = null
     // Redirects and mapping options belong to this renderer. Value and generic argument
     // nullability also depend on the current model, including names in declaration positions.
+    internal var projectionOwner: WinRTTypeDefinition? = null
+        set(value) {
+            if (field !== value && (typeVariables.isNotEmpty() || (value?.genericParameterCount ?: 0) > 0)) {
+                resolvedTypeNames.clear()
+                callSiteRecipes?.clear()
+                typeVariables = value?.projectedTypeVariables().orEmpty()
+            }
+            field = value
+        }
+    internal var typeVariables: List<TypeVariableName> = emptyList()
+        private set
     internal val resolvedTypeNames = HashMap<String, ResolvedProjectionTypeName>()
     internal val callSiteRecipes = if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
         HashMap<Pair<KotlinProjectionAbiTypeBinding, WinRTMetadataParameterCategory?>, KotlinProjectionCallSiteRecipePlan>()
@@ -102,6 +113,7 @@ class KotlinProjectionRenderer(
      */
     internal fun collectCallSites(plan: KotlinTypeProjectionPlan) {
         projectionTypesByQualifiedName = plan.typesByQualifiedName
+        projectionOwner = plan.type
         // Inbound delegate declarations contain managed calls and annotations only. They do
         // not register outbound ABI calls; emit them once in the final projection pass.
         collectCallSitePlans(plan)
@@ -242,6 +254,7 @@ class KotlinProjectionRenderer(
         renderContents: Boolean,
     ): KotlinProjectionFile {
         projectionTypesByQualifiedName = plan.typesByQualifiedName
+        projectionOwner = plan.type
         val file = FileSpec.builder(plan.packageName, plan.type.name)
             .addGeneratedProjectionSuppressions(atomic = true)
             .apply {
@@ -289,6 +302,7 @@ class KotlinProjectionRenderer(
         }
         plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
             .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { builder.addFunction(renderInterfaceMethod(it)) }
+        builder.addTryOrNullFunctions()
         plan.type.properties.filterNot { it.isStatic }.filter { it.hasNativeProjectionPropertyAccessor() }
             .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { property ->
             val getterResolution = property
@@ -381,7 +395,7 @@ class KotlinProjectionRenderer(
         return if (type.genericParameterCount == 0) {
             className
         } else {
-            className.parameterizedBy((0 until type.genericParameterCount).map { index -> TypeVariableName("T$index") })
+            className.parameterizedBy(type.projectedTypeVariables())
         }
     }
 
@@ -423,17 +437,18 @@ class KotlinProjectionRenderer(
         val objectShape = closableMethodShape(slotInterfaceType, method) ?: runtimeObjectMethodShape(method)
         return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
             .addModifiers(KModifier.OVERRIDE)
-            .addMethodGenericParameters(method, objectShape)
+            .addTypeVariables(methodVariables(method))
             .addParameters(
                 objectShape?.parameters ?: method.projectedKotlinParameters().map { parameter ->
                     ParameterSpec.builder(
                         parameter.name,
-                        resolveValueTypeName(parameter.typeName.substituteProjectedGenericTypeArguments(genericTypeArguments)),
+                        resolveMethodType(method, parameter.typeName.substituteProjectedGenericTypeArguments(genericTypeArguments)),
                     ).build()
                 },
             )
             .returns(
-                objectShape?.returnType ?: resolveValueTypeName(
+                objectShape?.returnType ?: resolveMethodType(
+                    method,
                     method.projectedKotlinReturnTypeName()
                         .substituteProjectedGenericTypeArguments(genericTypeArguments),
                 ),

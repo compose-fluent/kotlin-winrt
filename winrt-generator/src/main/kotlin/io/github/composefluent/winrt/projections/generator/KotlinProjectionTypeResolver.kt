@@ -9,6 +9,8 @@ import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
+import io.github.composefluent.winrt.metadata.WinRTGenericParameterDefinition
+import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
@@ -17,6 +19,40 @@ import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
+
+// The model, ABI recipes and closed instantiations always use positional Tn/Mn references.
+// Only the Kotlin declaration and its type uses share these lexical names.
+private fun projectedVariables(
+    parameters: List<WinRTGenericParameterDefinition>,
+    count: Int,
+    prefix: String,
+    owner: String?,
+    enclosing: List<TypeVariableName> = emptyList(),
+): List<TypeVariableName> {
+    if (count == 0) return emptyList()
+    val used = enclosing.mapTo(hashSetOf()) { it.name.removeSurrounding("`") }
+    owner?.let(used::add)
+    return List(count) { index ->
+        val raw = parameters.firstOrNull { it.index == index }?.name?.trim().orEmpty()
+        // Normalization uses Tn for missing names, including method parameters.
+        val base = if (raw.isBlank() || (prefix == "M" && raw == "T$index")) "$prefix$index" else raw
+        var name = base
+        var suffix = 2
+        while (!used.add(name)) name = base + suffix++
+        TypeVariableName(name.escapeAsKotlinIdentifierIfNeeded())
+    }
+}
+
+internal fun WinRTTypeDefinition.projectedTypeVariables() =
+    projectedVariables(genericParameters, genericParameterCount, "T", name)
+
+internal fun KotlinProjectionRenderer.methodVariables(method: WinRTMethodDefinition) =
+    projectedVariables(method.genericParameters, method.genericParameterCount, "M", projectionOwner?.name, typeVariables)
+
+internal fun KotlinProjectionRenderer.resolveMethodType(method: WinRTMethodDefinition, name: String): TypeName {
+    if (method.genericParameterCount == 0) return resolveValueTypeName(name)
+    return resolveDeclaration(name, methodVariables(method)).withOuterNullability(resolveValueTypeName(name).isNullable)
+}
 
 internal class ResolvedProjectionTypeName(val declaration: TypeName) {
     var value: TypeName? = null
@@ -31,7 +67,7 @@ private fun KotlinProjectionRenderer.typeNames(typeName: String): ResolvedProjec
 
 internal fun KotlinProjectionRenderer.resolveTypeName(typeName: String): TypeName = typeNames(typeName).declaration
 
-private fun KotlinProjectionRenderer.resolveDeclaration(typeName: String): TypeName {
+private fun KotlinProjectionRenderer.resolveDeclaration(typeName: String, methodVariables: List<TypeVariableName> = emptyList()): TypeName {
     val trimmed = typeName.trim()
     if (trimmed == "Any?") {
         return ANY.copy(nullable = true)
@@ -42,7 +78,11 @@ private fun KotlinProjectionRenderer.resolveDeclaration(typeName: String): TypeN
     if (genericStart >= 0 && effectiveTypeName.endsWith('>')) {
         val rawType = effectiveTypeName.substring(0, genericStart)
         val arguments = splitGenericArguments(effectiveTypeName.substring(genericStart + 1, effectiveTypeName.length - 1))
-            .map(::resolveValueTypeName)
+            .map { argument ->
+                val value = resolveValueTypeName(argument)
+                if (methodVariables.isEmpty()) value else
+                    resolveDeclaration(argument, methodVariables).withOuterNullability(value.isNullable)
+            }
         if (rawType == "Array") {
             return Array::class.asClassName().parameterizedBy(arguments).withOuterNullability(nullable)
         }
@@ -57,7 +97,9 @@ private fun KotlinProjectionRenderer.resolveDeclaration(typeName: String): TypeN
         return mappedType.projectedTypeResolver(emptyList()).withOuterNullability(nullable)
     }
     if ((effectiveTypeName.startsWith("T") || effectiveTypeName.startsWith("M")) && effectiveTypeName.drop(1).toIntOrNull() != null) {
-        return TypeVariableName(effectiveTypeName).withOuterNullability(nullable)
+        val variables = if (effectiveTypeName.startsWith("T")) typeVariables else methodVariables
+        return (variables.getOrNull(effectiveTypeName.drop(1).toInt()) ?: TypeVariableName(effectiveTypeName))
+            .withOuterNullability(nullable)
     }
 
     if (isWinRTVoidTypeName(effectiveTypeName)) {

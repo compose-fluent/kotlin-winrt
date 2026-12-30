@@ -5,6 +5,7 @@ import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryShape
 import io.github.composefluent.winrt.metadata.WinRTCustomAttributeDefinition
 import io.github.composefluent.winrt.metadata.WinRTEnumMemberDefinition
+import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTGenericParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
@@ -12,6 +13,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
+import io.github.composefluent.winrt.metadata.WinRTParameterDirection
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
@@ -707,6 +709,76 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun well_known_struct_helpers_survive_reference_emission() {
+        fun struct(namespace: String, name: String, type: String, vararg names: String) =
+            WinRTTypeDefinition(namespace, name, WinRTTypeKind.Struct, fields = names.map { WinRTFieldDefinition(it, type) })
+        for (xaml in listOf("Windows.UI.Xaml", "Microsoft.UI.Xaml")) {
+            val model = modelOf(
+                namespaceOf("Windows.Foundation",
+                    struct("Windows.Foundation", "Point", "Float", "X", "Y"),
+                    struct("Windows.Foundation", "Rect", "Float", "X", "Y", "Width", "Height"),
+                    struct("Windows.Foundation", "Size", "Float", "Width", "Height")),
+                namespaceOf("Windows.UI", struct("Windows.UI", "Color", "UInt8", "A", "R", "G", "B")),
+                namespaceOf(xaml,
+                    struct(xaml, "Thickness", "Double", "Left", "Top", "Right", "Bottom"),
+                    struct(xaml, "CornerRadius", "Double", "TopLeft", "TopRight", "BottomRight", "BottomLeft"),
+                    WinRTTypeDefinition(xaml, "GridLength", WinRTTypeKind.Struct,
+                        fields = listOf(WinRTFieldDefinition("Value", "Double"), WinRTFieldDefinition("GridUnitType", "$xaml.GridUnitType"))),
+                    WinRTTypeDefinition(xaml, "GridUnitType", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.Int32,
+                        enumMembers = listOf("Auto", "Pixel", "Star").mapIndexed { i, name -> WinRTEnumMemberDefinition(name, i.toULong()) })),
+                namespaceOf("Sample", struct("Sample", "Thickness", "Double", "Left", "Top", "Right", "Bottom"),
+                    struct("Sample", "Empty", "Int")),
+            )
+            for (reference in listOf(false, true)) {
+                val files = KotlinProjectionGenerator(referenceProjection = reference).generate(model)
+                fun source(name: String) = files.single { it.relativePath.endsWith("/$name.kt") && !it.relativePath.startsWith("sample/") }
+                    .contents.replace(Regex("\\s+"), " ")
+                source("Point").assertContainsAll("data class Point(", "x: Float = 0.0f", "y: Float = 0.0f",
+                    "override fun equals(", "override fun hashCode(")
+                source("Size").assertContainsAll("val isEmpty: Boolean")
+                source("Rect").assertContainsAll("val left: Float", "val top: Float", "val right: Float", "val bottom: Float",
+                    "val isEmpty: Boolean", "operator fun contains(point: Point): Boolean")
+                source("Thickness").assertContainsAll("constructor(uniformLength: Double)", "constructor(horizontal: Double, vertical: Double)")
+                source("CornerRadius").assertContainsAll("constructor(uniformRadius: Double)")
+                source("GridLength").assertContainsAll("GridUnitType = GridUnitType.fromAbi(0)", "constructor(pixels: Double)", "val isAbsolute: Boolean", "val isAuto: Boolean",
+                    "val isStar: Boolean", "val auto: GridLength", "fun star(", "Double = 1.0", "fun pixel(")
+                source("Color").assertContainsAll("a: UByte = 0u", "override fun toString()", "fun fromArgb(", "argb: UInt", "fun fromRgb(")
+                assertEquals(2, Regex("fun fromArgb").findAll(source("Color")).count())
+                files.single { it.relativePath == "sample/Thickness.kt" }.contents.assertExcludesAll("uniformLength")
+                files.single { it.relativePath == "sample/Empty.kt" }.contents.assertExcludesAll("data class", "fun copy(")
+                if (!reference) {
+                    source("Rect").assertContainsAll("x + width", "y + height", "point.x <= right", "point.y <= bottom")
+                    source("Size").assertContainsAll("width < 0f || height < 0f")
+                    source("GridLength").assertContainsAll("GridUnitType.Auto", "GridUnitType.Star", "GridUnitType.Pixel")
+                    source("Color").assertContainsAll("HexFormat.UpperCase", "argb shr 24", "argb shr 8", "255u")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun try_helpers_are_default_methods_and_avoid_output_only_overloads() {
+        val output = WinRTParameterDefinition("result", "Int", direction = WinRTParameterDirection.Out,
+            isOutParameter = true, typeIsByRef = true)
+        val method = WinRTMethodDefinition("TryRead", "Boolean", listOf(WinRTParameterDefinition("key", "String"), output))
+        val api = sampleWidgetInterface().copy(methods = listOf(
+            method, method.copy(name = "TryPair", parameters = listOf(output.copy(name = "first"), output)),
+            method.copy(name = "TryList", parameters = listOf(output.copy(typeName = "Array<Int>"))),
+            method.copy(name = "TryOther", returnTypeName = "Int"),
+            method.copy(name = "TryOverload"), method.copy(name = "TryOverload",
+                parameters = listOf(method.parameters.first(), output.copy(typeName = "String"))),
+            method.copy(name = "TryExisting"), WinRTMethodDefinition("TryExistingOrNull", "String"),
+        ))
+        for (reference in listOf(false, true)) {
+            val source = KotlinProjectionGenerator(referenceProjection = reference).generate(modelIn(api.namespace, api))
+                .single { it.relativePath.endsWith("IWidget.kt") }.contents.substringBefore("companion object")
+            source.assertContainsAll("fun tryReadOrNull(key: String): Int?")
+            source.assertExcludesAll("tryPairOrNull", "tryListOrNull", "tryOtherOrNull", "tryOverloadOrNull", "tryExistingOrNull(key")
+            if (!reference) source.assertContainsAll("val result = WinRTOut<Int>()", "if (tryRead(key, result)) result.value else null")
+        }
+    }
+
+    @Test
     fun generator_projects_flags_enums_as_bitmask_value_types() {
         val model = modelIn("Windows.System",
             WinRTTypeDefinition("Windows.System", "VirtualKeyModifiers", WinRTTypeKind.Enum,
@@ -736,7 +808,11 @@ class KotlinProjectionGeneratorTest {
             "public infix fun or(other: VirtualKeyModifiers): VirtualKeyModifiers",
             "Projections.registerUInt32EnumType(",
             "signature = \"enum(Windows.System.VirtualKeyModifiers;u4)\"",
-            "enumEntries = arrayOf(None, Control, Shift)",
+            "public infix fun xor(", "public operator fun plus(", "public operator fun minus(",
+            "public fun inv()", "public val isEmpty: Boolean", "abiValue and other.abiValue.inv()",
+            "val entries: List<VirtualKeyModifiers>", "fun valueOfOrNull(name: String): VirtualKeyModifiers?",
+            "arrayOf(None, Control, Shift)",
+            "enumEntries = enumEntries",
         )
         contents.assertExcludesAll(
             "abiValue = { value ->", "internal fun register()", "enum class VirtualKeyModifiers",
@@ -767,11 +843,36 @@ class KotlinProjectionGeneratorTest {
             "public fun fromAbi(abiValue: Int): VirtualKey", "VirtualKey(abiValue)",
             "Projections.registerInt32EnumType(",
             "signature = \"enum(Windows.System.VirtualKey;i4)\"",
-            "enumEntries = arrayOf(None, LeftButton)",
+            "val entries: List<VirtualKey>", "fun valueOfOrNull(name: String): VirtualKey?",
+            "arrayOf(None, LeftButton)",
+            "enumEntries = enumEntries",
         )
         contents.assertExcludesAll(
             "abiValue = { value ->", "internal fun register()", "enum class VirtualKey", "entries.forEach",
             "Unknown Windows.System.VirtualKey ABI value",
+        )
+    }
+
+    @Test
+    fun projected_ref_methods_and_authoring_overrides_share_the_same_holder_types() {
+        val api = sampleWidgetInterface("11111111-2222-3333-4444-555555555571").copy(
+            methods = listOf(WinRTMethodDefinition("Change", "Unit", methodRowId = 5, parameters = listOf(
+                WinRTParameterDefinition("number", "Int32", typeIsByRef = true),
+                WinRTParameterDefinition("label", "String", typeIsByRef = true),
+                WinRTParameterDefinition("item", "Object", typeIsByRef = true),
+            ))),
+        )
+        val model = modelIn(api.namespace, api, sampleWidget(overridable = true))
+        val files = KotlinProjectionGenerator(emitSupportFiles = true,
+            projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), component = true)).generate(model)
+        fun source(suffix: String) = files.single { it.relativePath.endsWith(suffix) }.contents.normalizedSource()
+        for (suffix in listOf("/IWidget.kt", "/Widget.kt")) {
+            source(suffix).assertContainsAll("number: WinRTRef<Int>", "label: WinRTRef<String>", "item: WinRTRef<Any?>")
+        }
+        source("WinRTAuthoringCcwFactories.kt").assertContainsAll(
+            "WinRTRef<Int>(PlatformAbi.readInt32(", "WinRTRef<String>(NativeStringMarshaller.fromAbi(",
+            "WinRTRef<Any?>(WinRTObjectMarshaller.fromAbi(", "__winrtAuthoringInvokeChange(",
+            "PlatformAbi.writeInt32(", "NativeStringMarshaller.disposeAbi(previous)", "disposeComAbi(previous)",
         )
     }
 

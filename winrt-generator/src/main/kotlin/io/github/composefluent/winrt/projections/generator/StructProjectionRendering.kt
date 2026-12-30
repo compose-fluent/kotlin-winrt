@@ -47,21 +47,41 @@ internal fun KotlinProjectionRenderer.buildStruct(plan: KotlinTypeProjectionPlan
     if (fields.isEmpty()) hash.add("0")
     equality.add(")\n")
     hash.add(")\n")
+    // Kotlin supplies componentN, copy (including its defaults) and toString in both
+    // projections. Explicit equality and hashing keep WinRT signed-zero semantics.
+    val types = fields.map { resolveStructFieldTypeName(plan, it.typeName) }
+    val defaults = fields.mapIndexed { index, field ->
+        val type = types[index]
+        when {
+            type.isNullable -> CodeBlock.of("null")
+            else -> when (val scalar = winRTFundamentalTypeForName(field.typeName)) {
+                WinRTFundamentalType.Int8, WinRTFundamentalType.Int16, WinRTFundamentalType.Int32 -> CodeBlock.of("0")
+                WinRTFundamentalType.UInt8, WinRTFundamentalType.UInt16, WinRTFundamentalType.UInt32 -> CodeBlock.of("0u")
+                WinRTFundamentalType.UInt64 -> CodeBlock.of("0uL")
+                null -> plan.typesByQualifiedName[field.typeName]?.enumUnderlyingType?.let {
+                    CodeBlock.of("%T.fromAbi(%L)", type, integralLiteral(0UL, it))
+                }
+                else -> scalar.toAttributeParameterDefaultValue()
+            }
+        }
+    }
+    val defaultable = defaults.none { it == null }
     return TypeSpec.classBuilder(plan.type.name)
+        .apply { if (fields.isNotEmpty()) addModifiers(KModifier.DATA) }
         .primaryConstructor(
             FunSpec.constructorBuilder()
-                .addParameters(
-                    fields.map { field ->
-                        ParameterSpec.builder(field.name.replaceFirstChar(Char::lowercase), resolveStructFieldTypeName(plan, field.typeName)).build()
-                    },
-                )
+                .addParameters(fields.mapIndexed { index, field ->
+                    ParameterSpec.builder(field.name.replaceFirstChar(Char::lowercase), types[index])
+                        .apply { if (defaultable) defaultValue(requireNotNull(defaults[index])) }.build()
+                })
                 .build(),
         )
         .apply { applyCommonTypeShape(this, plan, addModifiers = false) }
         .apply {
-            fields.forEach { field ->
+            fields.forEachIndexed { index, field ->
                 addProperty(
-                    PropertySpec.builder(field.name.replaceFirstChar(Char::lowercase), resolveStructFieldTypeName(plan, field.typeName))
+                    PropertySpec.builder(field.name.replaceFirstChar(Char::lowercase), types[index])
+                        .addAnnotations(declarationAnnotations(field))
                         .initializer(field.name.replaceFirstChar(Char::lowercase))
                         .build(),
                 )
@@ -81,11 +101,93 @@ internal fun KotlinProjectionRenderer.buildStruct(plan: KotlinTypeProjectionPlan
                     .addCode(hash.build())
                     .build(),
             )
+            if (fields.isEmpty()) {
+                addFunction(FunSpec.builder("toString").addModifiers(KModifier.OVERRIDE).returns(String::class)
+                    .addStatement("return %S", plan.type.name + "()").build())
+            } else {
+                addStructConveniences(plan, fields)
+            }
             renderStructMetadataCompanion(plan)?.let { companion ->
                 addType(companion)
             }
         }
         .build()
+}
+
+private fun TypeSpec.Builder.addStructConveniences(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>) {
+    fun getter(name: String, type: kotlin.reflect.KClass<*>, expression: String) {
+        addProperty(PropertySpec.builder(name, type)
+            .getter(FunSpec.getterBuilder().addStatement("return %L", expression).build()).build())
+    }
+    fun uniform(name: String) {
+        addFunction(FunSpec.constructorBuilder().addParameter(name, Double::class)
+            .callThisConstructor(name, name, name, name).build())
+    }
+    when (plan.type.qualifiedName) {
+        "Microsoft.UI.Xaml.Thickness", "Windows.UI.Xaml.Thickness" -> {
+            if (fields.size != 4) return
+            uniform("uniformLength")
+            addFunction(FunSpec.constructorBuilder().addParameter("horizontal", Double::class)
+                .addParameter("vertical", Double::class)
+                .callThisConstructor("horizontal", "vertical", "horizontal", "vertical").build())
+        }
+        "Microsoft.UI.Xaml.CornerRadius", "Windows.UI.Xaml.CornerRadius" -> if (fields.size == 4) uniform("uniformRadius")
+        "Microsoft.UI.Xaml.GridLength", "Windows.UI.Xaml.GridLength" -> {
+            if (fields.size != 2) return
+            addFunction(FunSpec.constructorBuilder().addParameter("pixels", Double::class)
+                .callThisConstructor("pixels", "GridUnitType.Pixel").build())
+            getter("isAbsolute", Boolean::class, "gridUnitType == GridUnitType.Pixel")
+            getter("isAuto", Boolean::class, "gridUnitType == GridUnitType.Auto")
+            getter("isStar", Boolean::class, "gridUnitType == GridUnitType.Star")
+        }
+        "Windows.UI.Color" -> if (fields.size == 4) addFunction(FunSpec.builder("toString").addModifiers(KModifier.OVERRIDE)
+            .returns(String::class)
+            .addStatement("val format = %T.UpperCase", ClassName("kotlin.text", "HexFormat"))
+            .addStatement("return %S + a.toHexString(format) + r.toHexString(format) + g.toHexString(format) + b.toHexString(format)", "#")
+            .build())
+        "Windows.Foundation.Rect", "Windows.Foundation.Size" -> {
+            if (fields.size != (if (plan.type.name == "Rect") 4 else 2)) return
+            getter("isEmpty", Boolean::class, "width < 0f || height < 0f")
+            if (plan.type.name == "Rect") {
+                getter("left", Float::class, "x")
+                getter("top", Float::class, "y")
+                getter("right", Float::class, "x + width")
+                getter("bottom", Float::class, "y + height")
+                addFunction(FunSpec.builder("contains").addModifiers(KModifier.OPERATOR)
+                    .addParameter("point", projectionClassNameForQualifiedName("Windows.Foundation.Point"))
+                    .returns(Boolean::class)
+                    .addStatement("return !isEmpty && point.x >= left && point.x <= right && point.y >= top && point.y <= bottom")
+                    .build())
+            }
+        }
+    }
+}
+
+private fun TypeSpec.Builder.addStructFactories(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>) {
+    val type = projectionClassNameForQualifiedName(plan.type.qualifiedName)
+    when (plan.type.qualifiedName) {
+        "Microsoft.UI.Xaml.GridLength", "Windows.UI.Xaml.GridLength" -> {
+            if (fields.size != 2) return
+            addProperty(PropertySpec.builder("auto", type)
+                .getter(FunSpec.getterBuilder().addStatement("return %T(1.0, GridUnitType.Auto)", type).build()).build())
+            addFunction(FunSpec.builder("star").returns(type)
+                .addParameter(ParameterSpec.builder("value", Double::class).defaultValue("1.0").build())
+                .addStatement("return %T(value, GridUnitType.Star)", type).build())
+            addFunction(FunSpec.builder("pixel").returns(type).addParameter("value", Double::class)
+                .addStatement("return %T(value)", type).build())
+        }
+        "Windows.UI.Color" -> {
+            if (fields.size != 4) return
+            val channels = listOf("a", "r", "g", "b").map { ParameterSpec.builder(it, UByte::class).build() }
+            addFunction(FunSpec.builder("fromArgb").returns(type).addParameters(channels)
+                .addStatement("return %T(a, r, g, b)", type).build())
+            addFunction(FunSpec.builder("fromRgb").returns(type).addParameters(channels.drop(1))
+                .addStatement("return %T(255u, r, g, b)", type).build())
+            addFunction(FunSpec.builder("fromArgb").returns(type).addParameter("argb", UInt::class)
+                .addStatement("return %T((argb shr 24).toUByte(), (argb shr 16).toUByte(), (argb shr 8).toUByte(), argb.toUByte())", type)
+                .build())
+        }
+    }
 }
 
 internal fun KotlinProjectionRenderer.buildStructMetadataCompanion(plan: KotlinTypeProjectionPlan): TypeSpec? {
@@ -145,6 +247,7 @@ internal fun KotlinProjectionRenderer.buildStructMetadataCompanion(plan: KotlinT
                 )
             }
         }
+        .apply { addStructFactories(plan, fields) }
         .addSuperinterface(NATIVE_STRUCT_ADAPTER_CLASS_NAME.parameterizedBy(structTypeName))
         .addProperty(
             PropertySpec.builder("layout", NATIVE_STRUCT_LAYOUT_CLASS_NAME)
@@ -284,7 +387,10 @@ private fun KotlinProjectionRenderer.nativeStructFieldSlice(index: Int, field: W
     }
 
 internal fun KotlinProjectionRenderer.enumConstantName(name: String): String =
-    if (name == "Metadata") "MetadataValue" else name
+    when (name) {
+        "Metadata", "entries", "enumEntries" -> name + "Value"
+        else -> name
+    }
 
 internal fun KotlinProjectionRenderer.nativeStructReferenceFieldKind(
     typeName: String,

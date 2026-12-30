@@ -205,9 +205,12 @@ class KotlinProjectionSupportRenderer private constructor(
                 renderWinUIXamlComponentResourceInput(resourceNames),
                 renderNamespaceAdditions(inventory, namespaceAdditionsClassName),
             ).forEach(::add)
+            // These files contain ordinary projection declarations. Compile them with
+            // their owners so unused extensions never become business demand roots.
+            val names = projected.mapTo(hashSetOf()) { it.type.qualifiedName }
+            addAll(renderProjectionExtensions(names, nativeInstanceMemberDemand))
             if (!implementation) {
                 renderSourceAdditionCompilerInput(inventory)?.let(::add)
-                val names = projected.mapTo(hashSetOf()) { it.type.qualifiedName }
                 if (output == ProjectionOutput.ReferenceWithRecipe) {
                     // The overlay itself is compiled independently. Its shared typed
                     // entries must still be declared in the module's reference ABI.

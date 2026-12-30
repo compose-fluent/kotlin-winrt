@@ -1763,6 +1763,61 @@ class KotlinProjectionSupportTest {
             .map { (namespace, namespaceTypes) -> WinRTNamespace(namespace, namespaceTypes) }
     }
 
+    @Test
+    fun buffer_extensions_follow_the_projection_owner_and_share_the_native_recipe() {
+        val namespace = "Windows.Storage.Streams"
+        val path = "windows/storage/streams/WinRTBufferExtensions.kt"
+        val renderer = KotlinProjectionSupportRenderer()
+        val names = setOf("$namespace.IBuffer", "$namespace.Buffer")
+        assertTrue(renderer.renderProjectionExtensions(names - "$namespace.IBuffer").isEmpty())
+        val limited = renderer.renderProjectionExtensions(names - "$namespace.Buffer").single()
+        assertEquals(path, limited.relativePath)
+        limited.contents.assertContainsAll(
+            "fun IBuffer.toByteArray()", "fun IBuffer.copyTo(", "fun IBuffer.copyFrom(",
+            "count: Int = length.toInt() - sourceOffset", "count: Int = source.size - sourceOffset",
+            "length = count.toUInt()",
+        )
+        assertFalse("toWinRTBuffer" in limited.contents)
+        val model = modelIn(namespace,
+            WinRTTypeDefinition(namespace, "IBuffer", WinRTTypeKind.Interface,
+                iid = Guid("905A0FE0-BC53-11DF-8C49-001E4FC686DA")),
+            WinRTTypeDefinition(namespace, "Buffer", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = "$namespace.IBuffer"),
+        )
+        val full = KotlinProjectionGenerator(emitSupportFiles = true).generate(model).single { it.relativePath == path }
+        full.contents.assertContainsAll("fun ByteArray.toWinRTBuffer(", "Buffer(count.toUInt())",
+            "buffer.copyFrom(this, offset, count)", "buffer.nativeObject.close()")
+        assertTrue(isProjectionImplementationSourceHeader(full.contents.lines().take(32)))
+        val root = temporary.newFolder().toPath()
+        KotlinProjectionGenerator(emitSupportFiles = true, referenceProjection = true, supportOwnerIdentity = "buffers")
+            .generateReferenceTo(model, root)
+        assertEquals(full.contents, Files.readString(root.resolve(path)))
+        assertFalse(Files.exists(root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY).resolve(path)))
+        val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
+        val output = temporary.newFolder().toPath()
+        val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(
+            names, emptySet(), setOf("$namespace.IBuffer\tcapacity", "$namespace.IBuffer\tlength"),
+            emptySet(), setOf("$namespace.Buffer"),
+        )
+        ProjectionImplementationPlan(listOf(recipe), listOf(usage)).generate(recipe, output)
+        assertEquals(full.contents, Files.readString(output.resolve(path)))
+        ProjectionImplementationPlan(listOf(recipe), emptyList()).generate(recipe, output)
+        assertFalse(Files.exists(output.resolve(path)))
+    }
+
+    @Test
+    fun core_dispatcher_addition_requires_the_dispatcher_handler_and_priority() {
+        val names = setOf("Windows.UI.Core.CoreDispatcher", "Windows.UI.Core.DispatchedHandler", "Windows.UI.Core.CoreDispatcherPriority")
+        val renderer = KotlinProjectionSupportRenderer()
+        for (absent in names) {
+            assertTrue(renderer.renderProjectionExtensions(names - absent).isEmpty())
+        }
+        val file = renderer.renderProjectionExtensions(names).single()
+        assertEquals("windows/ui/core/CoreDispatcherCoroutineDispatcher.kt", file.relativePath)
+        file.contents.assertContainsAll("class CoreDispatcherCoroutineDispatcher(",
+            "fun CoreDispatcher.asCoroutineDispatcher()", "dispatcher.runAsync(CoreDispatcherPriority.Normal,", "DispatchedHandler(")
+    }
+
     private fun dispatcherQueueHandlerOnlyModel(): WinRTMetadataModel =
         modelIn("Microsoft.UI.Dispatching",
             WinRTTypeDefinition("Microsoft.UI.Dispatching", "DispatcherQueueHandler", WinRTTypeKind.Delegate,

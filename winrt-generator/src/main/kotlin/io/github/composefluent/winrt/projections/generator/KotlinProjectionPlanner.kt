@@ -33,8 +33,10 @@ class KotlinProjectionPlanner(
         model: WinRTMetadataModel,
         projectionContext: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
     ): KotlinProjectionDeclarations =
-        validator.validate(model).let { normalized ->
-            val semanticHelpers = normalized.semanticHelpers()
+        validator.validate(model).let { abiModel ->
+            val normalized = abiModel.projectedSurface()
+            val abiHelpers = abiModel.semanticHelpers()
+            val semanticHelpers = if (normalized === abiModel) abiHelpers else normalized.semanticHelpers()
             val typesByQualifiedName = normalized.typesByQualifiedName
             val surface = exclusiveSurface(typesByQualifiedName.values, projectionContext, semanticHelpers)
             val context = surface.context
@@ -54,6 +56,8 @@ class KotlinProjectionPlanner(
                         surface = surface,
                         semanticHelpers = semanticHelpers,
                         abiSlotBindingCache = abiSlotBindingCache,
+                        abiDefinitions = abiModel.typesByQualifiedName,
+                        abiHelpers = abiHelpers,
                     )
                 }
             }
@@ -74,11 +78,17 @@ class KotlinProjectionPlanner(
         @Suppress("UNUSED_PARAMETER") abiMemberCountCache: MutableMap<String, Int> = mutableMapOf(),
     ): List<KotlinTypeProjectionPlan> =
         namespace.normalized().let { normalizedNamespace ->
-            val helpers = semanticHelpers ?: WinRTMetadataModel(listOf(normalizedNamespace)).semanticHelpers()
-            val abiTypes = KotlinProjectionAbiTypes(typesByQualifiedName, useWinUIXamlTypeRedirects, helpers)
+            val input = WinRTMetadataModel(listOf(normalizedNamespace))
+            val projected = input.projectedSurface()
+            val originalHelpers = semanticHelpers ?: input.semanticHelpers()
+            val helpers = if (projected === input) originalHelpers else projected.semanticHelpers()
+            val definitions = if (projected === input) typesByQualifiedName else
+                (typesByQualifiedName - input.typesByQualifiedName.keys) + projected.typesByQualifiedName
+            val abiTypes = KotlinProjectionAbiTypes(definitions, useWinUIXamlTypeRedirects, helpers)
             val surface = exclusiveSurface(typesByQualifiedName.values + normalizedNamespace.types, projectionContext, helpers)
             val context = surface.context
-            normalizedNamespace.types.mapNotNull { type ->
+            val originals = input.typesByQualifiedName
+            projected.namespaces.single().types.mapNotNull { type ->
                 if (type.qualifiedName in surface.omitted) return@mapNotNull null
                 planType(
                     type,
@@ -88,6 +98,8 @@ class KotlinProjectionPlanner(
                     helpers,
                     abiSlotBindingCache,
                     surface = surface,
+                    abiDefinitions = originals,
+                    abiHelpers = originalHelpers,
                 )
             }
         }
@@ -115,6 +127,8 @@ class KotlinProjectionPlanner(
         abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
         skipMappedProjectionOutput: Boolean = true,
         surface: ExclusiveSurface = ExclusiveSurface(projectionContext),
+        abiDefinitions: Map<String, WinRTTypeDefinition> = abiTypes.typesByQualifiedName,
+        abiHelpers: WinRTMetadataSemanticHelpers = semanticHelpers,
     ): KotlinTypeProjectionPlan? {
         val typesByQualifiedName = abiTypes.typesByQualifiedName
         val typeDeclarationDescriptor = semanticHelpers.typeDeclarationDescriptor(type)
@@ -171,7 +185,7 @@ class KotlinProjectionPlanner(
             }
         val members = when (type.kind) {
             WinRTTypeKind.Interface, WinRTTypeKind.RuntimeClass ->
-                KotlinProjectionMemberPlanner(type, abiTypes, semanticHelpers, abiSlotBindingCache)
+                KotlinProjectionMemberPlanner(type, abiTypes, semanticHelpers, abiSlotBindingCache, abiDefinitions, abiHelpers)
             else -> null
         }
         return KotlinTypeProjectionPlan(
@@ -250,8 +264,8 @@ class KotlinProjectionPlanner(
             },
             requiredInterfaceAugmentationDescriptor = members?.augmentation,
             fastAbiClassDescriptor = when (type.kind) {
-                WinRTTypeKind.RuntimeClass -> semanticHelpers.getFastAbiClassForClass(type)
-                WinRTTypeKind.Interface -> semanticHelpers.getFastAbiClassForInterface(type)
+                WinRTTypeKind.RuntimeClass -> abiHelpers.getFastAbiClassForClass(type)
+                WinRTTypeKind.Interface -> abiHelpers.getFastAbiClassForInterface(type)
                 else -> null
             },
             moduleActivationAndAuthoringDescriptor = if (type.kind == WinRTTypeKind.RuntimeClass) {
@@ -262,7 +276,25 @@ class KotlinProjectionPlanner(
             projectedAttributes = semanticHelpers.projectedAttributes(type).normalizeApiContractProjectedAttributes(type),
             companionKinds = planCompanions(type),
             useWinUIXamlTypeRedirects = abiTypes.useWinUIXamlTypeRedirects,
-        )
+        ).also { plan ->
+            val original = abiDefinitions[type.qualifiedName]
+            if (original == null || (original.methods.size == type.methods.size &&
+                    original.properties.size == type.properties.size && original.events.size == type.events.size)) return@also
+            if (type.kind == WinRTTypeKind.RuntimeClass && type.activation.staticInterfaceNames.isNotEmpty()) {
+                plan.removals = original.removedStatics()
+            } else if (type.kind == WinRTTypeKind.Interface) {
+                // A CCW must still answer a call through a removed position with the original ABI shape.
+                val full = KotlinProjectionMemberPlanner(
+                    original, KotlinProjectionAbiTypes(abiDefinitions, abiTypes.useWinUIXamlTypeRedirects, abiHelpers),
+                    abiHelpers, mutableMapOf(), abiDefinitions, abiHelpers,
+                )
+                val retained = plan.abiSlotBindings.mapTo(hashSetOf()) { it.slot }
+                plan.removals = KotlinProjectionRemovals(
+                    slots = full.instanceBindings.filter { it.slot != null && it.slot !in retained }
+                        .associateBy { requireNotNull(it.slot) },
+                )
+            }
+        }
     }
 
     private fun List<WinRTProjectedAttributeDescriptor>.normalizeApiContractProjectedAttributes(

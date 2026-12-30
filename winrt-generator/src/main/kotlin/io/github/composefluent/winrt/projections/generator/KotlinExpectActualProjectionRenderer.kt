@@ -23,6 +23,7 @@ internal class KotlinExpectActualProjectionRenderer(
 ) : KotlinProjectionFileRenderer {
     override fun collectCallSites(plan: KotlinTypeProjectionPlan) {
         baseRenderer.projectionTypesByQualifiedName = plan.typesByQualifiedName
+        baseRenderer.projectionOwner = plan.type
         when {
             canRenderExpectActualInterfaceSlice(plan) -> collectJvmProxyCallSites(plan, baseRenderer.collectInterfaceProxyTypes(plan))
             canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmProxyCallSites(plan, publicRuntimeClassInterfaceProxyTypes(plan))
@@ -70,6 +71,7 @@ internal class KotlinExpectActualProjectionRenderer(
         renderContents: Boolean,
     ): List<KotlinProjectionFile> {
         baseRenderer.projectionTypesByQualifiedName = plan.typesByQualifiedName
+        baseRenderer.projectionOwner = plan.type
         return when {
             canRenderExpectActualInterfaceSlice(plan) -> listOf(
                 baseRenderer.withFileIids(plan.type.name) { renderCommonInterface(plan, renderContents) },
@@ -741,9 +743,9 @@ internal class KotlinExpectActualProjectionRenderer(
         val objectShape = closableMethodShape(slotInterfaceType, method) ?: runtimeObjectMethodShape(method)
         return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
             .addModifiers(KModifier.OVERRIDE)
-            .addMethodGenericParameters(method, objectShape)
-            .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, baseRenderer.resolveValueTypeName(it.typeName)).build() })
-            .returns(objectShape?.returnType ?: baseRenderer.resolveValueTypeName(method.projectedKotlinReturnTypeName()))
+            .addTypeVariables(baseRenderer.methodVariables(method))
+            .addParameters(objectShape?.parameters ?: baseRenderer.methodParameters(method, override = true))
+            .returns(objectShape?.returnType ?: baseRenderer.resolveMethodType(method, method.projectedKotlinReturnTypeName()))
             .addCode("%L\n", invocation)
             .build()
     }
