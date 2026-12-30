@@ -466,6 +466,69 @@ class WinRTMetadataLoaderTest {
     }
 
     @Test
+    fun loads_member_attributes_and_keeps_factory_versions_separate_from_interface_deprecation() {
+        val model = WinRTMetadataLoader.load(managedMetadataSample())
+        val types = model.typesByQualifiedName
+        val widget = types.getValue("Sample.Foundation.Widget")
+        assertTrue(widget.isRemoved)
+        assertTrue(widget.methods.none { it.name == ".ctor" })
+        val ctor = types.getValue("Sample.Foundation.AttributeProbeAttribute").methods.single { it.name == ".ctor" }
+        assertEquals(listOf("name", "targetType", "mode", "values", "codes"), ctor.parameters.map { it.name })
+        assertEquals("System.Type", ctor.parameters[1].typeName)
+
+        val factory = widget.activation.factories.single { it.kind == WinRTAttributedFactoryKind.Activatable }
+        assertEquals(0x00030000L, factory.version)
+        assertNull(factory.contractVersion)
+        assertTrue(factory.interfaceDefinition(model)!!.isDeprecatedNotRemoved)
+        assertEquals("New factory", factory.interfaceDefinition(model)!!.deprecationMessage)
+        val statics = widget.activation.factories.single { it.kind == WinRTAttributedFactoryKind.Static }
+        assertEquals(14, statics.contractVersion?.majorVersion)
+        assertEquals("10.0.22000.0", statics.contractVersion?.platformVersion)
+        val composable = widget.activation.factories.single { it.kind == WinRTAttributedFactoryKind.Composable && it.isVisible }
+        assertEquals("Sample.Foundation.IWidgetFactory", composable.interfaceName)
+        assertEquals(19, composable.contractVersion?.majorVersion)
+        assertEquals("Windows.Foundation.UniversalApiContract", composable.contractVersion?.contractName)
+
+        val iface = types.getValue("Sample.Foundation.IWidget")
+        val update = iface.methods.first { it.name == "Update" }
+        assertTrue(update.isRemoteAsync)
+        assertTrue(update.isDeprecatedNotRemoved)
+        assertEquals("New method", update.deprecationMessage)
+        assertEquals(0x10000L, update.version)
+        assertEquals(listOf(9, 11), update.contractVersions.map { it.majorVersion })
+        assertEquals(listOf(7), update.previousContractVersions.map { it.majorVersion })
+        assertEquals(listOf("Overload", "DefaultOverload"), update.projectedAttributes()
+            .map { it.projectedTypeName.substringAfterLast('.') }.filter { it.endsWith("Overload") })
+        assertTrue(update.parameters[0].variant)
+        assertEquals(-3..42, update.parameters[2].range)
+        assertEquals(1, iface.methods.single { it.name == "UpdateArrays" }.parameters.first().lengthIs)
+        assertTrue(iface.properties.single { it.name == "Value" }.isExperimental)
+        assertTrue(iface.events.single().isRemoved)
+        assertEquals(2L, iface.events.single().featureStage)
+        assertTrue(types.getValue("Sample.Foundation.Point").fields.first().isDualApiPartition)
+        val mode = types.getValue("Sample.Foundation.AttributeMode")
+        val important = mode.enumMembers.single { it.name == "Important" }
+        assertTrue(important.isDeprecatedNotRemoved)
+        assertEquals(important.customAttributes, mode.fields.single { it.name == "Important" }.customAttributes)
+    }
+
+    @Test
+    fun loads_attribute_constructors_and_interface_impl_contracts_from_sdk_winmd() {
+        val contracts = findWindowsSdkFoundationContracts()
+        assumeTrue("Windows SDK contract WinMDs required", contracts != null)
+        val model = WinRTMetadataLoader.load(contracts!!)
+        val deprecated = model.typesByQualifiedName.getValue("Windows.Foundation.Metadata.DeprecatedAttribute")
+        assertTrue(deprecated.isAttributeType)
+        assertTrue(deprecated.methods.any { method ->
+            method.name == ".ctor" && method.parameters.map { it.typeName } ==
+                listOf("String", "Windows.Foundation.Metadata.DeprecationType", "UInt", "String")
+        })
+        val interfaces = model.typesByQualifiedName.values.asSequence().flatMap { it.implementedInterfaces }
+        assertTrue(interfaces.any { impl -> impl.isDefault && impl.customAttributes.any { it.typeName == "Windows.Foundation.Metadata.DefaultAttribute" } })
+        assertTrue(interfaces.any { impl -> impl.contractVersions.any { it.contractName == "Windows.Foundation.UniversalApiContract" } })
+    }
+
+    @Test
     fun discovers_metadata_files_from_directory_inputs() {
         val assembly = managedMetadataSample()
 
@@ -1469,19 +1532,20 @@ class WinRTMetadataLoaderTest {
                 public sealed class ActivatableAttribute : Attribute
                 {
                     public ActivatableAttribute() {}
-                    public ActivatableAttribute(string factoryInterfaceName) {}
+                    public ActivatableAttribute(string factoryInterfaceName, uint version) {}
                 }
 
                 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
                 public sealed class StaticAttribute : Attribute
                 {
-                    public StaticAttribute(string interfaceName) {}
+                    public StaticAttribute(string interfaceName, uint version, string contract) {}
                 }
 
                 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
                 public sealed class ComposableAttribute : Attribute
                 {
                     public ComposableAttribute(string factoryInterfaceName) {}
+                    public ComposableAttribute(Type factory, CompositionType visibility, uint version, string contract) {}
                 }
 
                 [AttributeUsage(AttributeTargets.All, AllowMultiple = false)]
@@ -1505,6 +1569,15 @@ class WinRTMetadataLoaderTest {
                 [AttributeUsage(AttributeTargets.Struct, AllowMultiple = false)]
                 public sealed class ApiContractAttribute : Attribute {}
 
+                public enum CompositionType { Protected = 1, Public = 2 }
+                public enum FeatureStage { AlwaysDisabled, DisabledByDefault, EnabledByDefault, AlwaysEnabled }
+                public sealed class ExperimentalAttribute : Attribute {}
+                public sealed class FeatureAttribute : Attribute { public FeatureAttribute(FeatureStage stage, bool all) {} }
+                public sealed class RemoteAsyncAttribute : Attribute {}
+                public sealed class DualApiPartitionAttribute : Attribute {}
+                public sealed class LengthIsAttribute : Attribute { public LengthIsAttribute(int index) {} }
+                public sealed class RangeAttribute : Attribute { public RangeAttribute(int min, int max) {} }
+                public sealed class VariantAttribute : Attribute {}
                 public enum DeprecationType { Deprecate, Remove }
                 public enum ThreadingModel { STA, MTA, Both }
                 public enum MarshalingType { None, Agile, Standard }
@@ -1585,20 +1658,30 @@ class WinRTMetadataLoaderTest {
                 public interface IWidget : IWidgetBase
                 {
                     string Name { get; }
-                    [Windows.Foundation.Metadata.NoException]
+                    [Windows.Foundation.Metadata.NoException, Windows.Foundation.Metadata.Experimental]
                     int Value { get; set; }
+                    [Windows.Foundation.Metadata.Deprecated("New event", Windows.Foundation.Metadata.DeprecationType.Remove, 1, "Old")]
+                    [Windows.Foundation.Metadata.Feature(Windows.Foundation.Metadata.FeatureStage.EnabledByDefault, true)]
                     event WidgetHandler Changed;
+                    [Windows.Foundation.Metadata.RemoteAsync]
+                    [Windows.Foundation.Metadata.Deprecated("New method", Windows.Foundation.Metadata.DeprecationType.Deprecate, 1, "Old")]
+                    [Windows.Foundation.Metadata.Version(0x10000)]
+                    [Windows.Foundation.Metadata.ContractVersion("Windows.Foundation.UniversalApiContract", 0x90000)]
+                    [Windows.Foundation.Metadata.ContractVersion("Windows.Foundation.UniversalApiContract", 0xb0000)]
+                    [Windows.Foundation.Metadata.PreviousContractVersion("Old", 0x70000)]
                     [Windows.Foundation.Metadata.Overload("UpdateWithState")]
                     [Windows.Foundation.Metadata.DefaultOverload]
-                    void Update(string input, out int written, ref int state);
+                    void Update([Windows.Foundation.Metadata.Variant] string input, out int written,
+                        [Windows.Foundation.Metadata.Range(-3, 42)] ref int state);
                     [Windows.Foundation.Metadata.NoException]
                     void UpdateArrays(
-                        [System.Runtime.InteropServices.In] int[] input,
+                        [System.Runtime.InteropServices.In, Windows.Foundation.Metadata.LengthIs(1)] int[] input,
                         [System.Runtime.InteropServices.Out] int[] filled,
                         out int[] received);
                     int WithDefault(int amount = 7);
                 }
 
+                [Windows.Foundation.Metadata.Deprecated("New factory", Windows.Foundation.Metadata.DeprecationType.Deprecate, 1, "Old")]
                 public interface IWidgetFactory {}
 
                 public interface IWidgetProtectedFactory {}
@@ -1645,7 +1728,11 @@ class WinRTMetadataLoaderTest {
                 [WinRT.Interop.ProjectionInternal]
                 public interface IInternalContract {}
 
-                public enum AttributeMode { Default, Important }
+                public enum AttributeMode {
+                    Default,
+                    [Windows.Foundation.Metadata.Deprecated("Old value", Windows.Foundation.Metadata.DeprecationType.Deprecate, 1, "Old")]
+                    Important
+                }
 
                 [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = false)]
                 public sealed class AttributeProbeAttribute : System.Attribute
@@ -1659,9 +1746,9 @@ class WinRTMetadataLoaderTest {
 
                 [Windows.Foundation.Metadata.Guid("33333333-3333-3333-3333-333333333333")]
                 [Windows.Foundation.Metadata.Activatable]
-                [Windows.Foundation.Metadata.Activatable("Sample.Foundation.IWidgetFactory")]
-                [Windows.Foundation.Metadata.Static("Sample.Foundation.IWidgetStatics")]
-                [Windows.Foundation.Metadata.Composable("Sample.Foundation.IWidgetFactory")]
+                [Windows.Foundation.Metadata.Activatable("Sample.Foundation.IWidgetFactory", 0x30000)]
+                [Windows.Foundation.Metadata.Static("Sample.Foundation.IWidgetStatics", 0xe0000, "Windows.Foundation.UniversalApiContract")]
+                [Windows.Foundation.Metadata.Composable(typeof(IWidgetFactory), Windows.Foundation.Metadata.CompositionType.Public, 0x130000, "Windows.Foundation.UniversalApiContract")]
                 [Windows.Foundation.Metadata.Composable("Sample.Foundation.IWidgetProtectedFactory")]
                 [Windows.Foundation.Metadata.ContractVersion("Windows.Foundation.UniversalApiContract", 0x00030000)]
                 [Windows.Foundation.Metadata.Version(0x00020000)]
@@ -1705,6 +1792,7 @@ class WinRTMetadataLoaderTest {
                 public struct Point
                 {
                     [System.Runtime.InteropServices.FieldOffset(0)]
+                    [Windows.Foundation.Metadata.DualApiPartition]
                     public int X;
                     [System.Runtime.InteropServices.FieldOffset(8)]
                     public short Y;

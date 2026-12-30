@@ -1,5 +1,107 @@
 package io.github.composefluent.winrt.metadata
 
+internal const val WINDOWS_FOUNDATION_METADATA_CONTRACT_VERSION = "Windows.Foundation.Metadata.ContractVersionAttribute"
+internal const val WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION = "Windows.Foundation.Metadata.PreviousContractVersionAttribute"
+internal const val WINDOWS_FOUNDATION_METADATA_VERSION = "Windows.Foundation.Metadata.VersionAttribute"
+internal const val WINDOWS_FOUNDATION_METADATA_DEPRECATED = "Windows.Foundation.Metadata.DeprecatedAttribute"
+
+internal fun WinRTCustomAttributeValue.enumOrIntegralValue(): Long? = when (this) {
+    is WinRTCustomAttributeValue.EnumValue -> value
+    is WinRTCustomAttributeValue.IntegralValue -> value
+    else -> null
+}
+
+internal fun List<WinRTCustomAttributeValue>.enumOrIntegralAt(index: Int): Long? =
+    getOrNull(index)?.enumOrIntegralValue()
+
+internal fun List<WinRTCustomAttributeValue>.integralAt(index: Int): Long? =
+    (getOrNull(index) as? WinRTCustomAttributeValue.IntegralValue)?.value
+
+internal fun contractVersionMetadata(name: String, version: Long): WinRTContractVersionMetadata =
+    WinRTContractVersionMetadata(name, version, platformVersion = getContractPlatform(name, (version ushr 16).toInt()))
+
+internal fun WinRTCustomAttributeDefinition.toContractVersionMetadata(): WinRTContractVersionMetadata? {
+    // API contract declarations use the single UInt32 overload.
+    if (fixedArguments.size == 1 && typeName == WINDOWS_FOUNDATION_METADATA_CONTRACT_VERSION) {
+        return WinRTContractVersionMetadata(null, fixedArguments.integralAt(0) ?: return null)
+    }
+    val name = fixedArguments.firstOrNull()?.stringValue ?: return null
+    return contractVersionMetadata(name, fixedArguments.integralAt(1) ?: return null)
+}
+
+internal fun List<WinRTCustomAttributeDefinition>.contractMetadata(name: String): List<WinRTContractVersionMetadata> {
+    var versions: MutableList<WinRTContractVersionMetadata>? = null
+    for (attribute in this) {
+        if (attribute.typeName != name) continue
+        val version = attribute.toContractVersionMetadata() ?: continue
+        if (versions == null) versions = ArrayList(1)
+        versions.add(version)
+    }
+    return versions.orEmpty()
+}
+
+private fun WinRTAttributedDefinition.attribute(name: String): WinRTCustomAttributeDefinition? =
+    customAttributes.firstOrNull { it.typeName == name }
+
+val WinRTAttributedDefinition.isDeprecated: Boolean
+    get() = attribute(WINDOWS_FOUNDATION_METADATA_DEPRECATED) != null ||
+        (this is WinRTTypeDefinition && availability.deprecations.isNotEmpty())
+
+val WinRTAttributedDefinition.isRemoved: Boolean
+    get() = customAttributes.any {
+        it.typeName == WINDOWS_FOUNDATION_METADATA_DEPRECATED && it.fixedArguments.enumOrIntegralAt(1) == 1L
+    } || (this is WinRTTypeDefinition && availability.deprecations.any { it.kind == 1L })
+
+val WinRTAttributedDefinition.isDeprecatedNotRemoved: Boolean
+    get() = isDeprecated && !isRemoved
+
+val WinRTAttributedDefinition.deprecationMessage: String?
+    get() = attribute(WINDOWS_FOUNDATION_METADATA_DEPRECATED)?.fixedArguments?.firstOrNull()?.stringValue
+        ?: (this as? WinRTTypeDefinition)?.availability?.deprecations?.firstOrNull()?.message
+
+val WinRTAttributedDefinition.isExperimental: Boolean
+    get() = attribute("Windows.Foundation.Metadata.ExperimentalAttribute") != null
+
+val WinRTAttributedDefinition.featureStage: Long?
+    get() = attribute("Windows.Foundation.Metadata.FeatureAttribute")?.fixedArguments?.enumOrIntegralAt(0)
+
+val WinRTAttributedDefinition.isDualApiPartition: Boolean
+    get() = attribute("Windows.Foundation.Metadata.DualApiPartitionAttribute") != null
+
+val WinRTAttributedDefinition.isRemoteAsync: Boolean
+    get() = attribute("Windows.Foundation.Metadata.RemoteAsyncAttribute") != null
+
+val WinRTAttributedDefinition.hasVariant: Boolean
+    get() = attribute("Windows.Foundation.Metadata.HasVariantAttribute") != null
+
+val WinRTAttributedDefinition.variant: Boolean
+    get() = attribute("Windows.Foundation.Metadata.VariantAttribute") != null
+
+val WinRTParameterDefinition.lengthIs: Int?
+    get() = attribute("Windows.Foundation.Metadata.LengthIsAttribute")?.fixedArguments?.integralAt(0)?.toInt()
+
+val WinRTParameterDefinition.range: IntRange?
+    get() {
+        val args = attribute("Windows.Foundation.Metadata.RangeAttribute")?.fixedArguments ?: return null
+        val min = args.integralAt(0)?.toInt() ?: return null
+        val max = args.integralAt(1)?.toInt() ?: return null
+        return min..max
+    }
+
+val WinRTAttributedDefinition.version: Long?
+    get() = (this as? WinRTTypeDefinition)?.availability?.version
+        ?: attribute(WINDOWS_FOUNDATION_METADATA_VERSION)?.fixedArguments?.integralAt(0)
+
+val WinRTAttributedDefinition.contractVersions: List<WinRTContractVersionMetadata>
+    get() = customAttributes.contractMetadata(WINDOWS_FOUNDATION_METADATA_CONTRACT_VERSION).ifEmpty {
+        listOfNotNull((this as? WinRTTypeDefinition)?.availability?.contractVersion)
+    }
+
+val WinRTAttributedDefinition.previousContractVersions: List<WinRTContractVersionMetadata>
+    get() = (this as? WinRTTypeDefinition)?.availability?.previousContractVersions.orEmpty().ifEmpty {
+        customAttributes.contractMetadata(WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION)
+    }
+
 enum class WinRTMetadataParameterCategory {
     In,
     Ref,

@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.metadata
 
 import com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE
 import io.github.composefluent.winrt.runtime.Guid
+import java.io.ByteArrayOutputStream
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption.READ
@@ -12,6 +13,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -116,6 +118,77 @@ class WinRTMetadataModelCodecTest {
         assertEquals(model, decoded)
         assertEquals(WinRTMetadataModelCodec.fingerprint(model), WinRTMetadataModelCodec.fingerprint(decoded))
         org.junit.Assert.assertTrue(Files.size(compact) < Files.size(path))
+    }
+
+    @Test
+    fun member_and_factory_metadata_round_trips_with_order_multiplicity_and_binary_sharing() {
+        val contract = WinRTCustomAttributeDefinition(
+            "Windows.Foundation.Metadata.ContractVersionAttribute",
+            listOf(WinRTCustomAttributeValue.StringValue("Windows.Foundation.UniversalApiContract"),
+                WinRTCustomAttributeValue.IntegralValue(0xe0000)),
+        )
+        val tag = WinRTCustomAttributeDefinition("Sample.TagAttribute",
+            namedArguments = listOf(WinRTCustomAttributeNamedArgument("Label", WinRTCustomAttributeValue.StringValue("tag".repeat(4096)))))
+        val attributes = listOf(tag, contract, tag)
+        val factory = WinRTAttributedFactoryShape("Sample.IFactory", WinRTAttributedFactoryKind.Static,
+            contractVersion = WinRTContractVersionMetadata("Windows.Foundation.UniversalApiContract", 0xe0000,
+                platformVersion = "10.0.22000.0"))
+        val owner = WinRTTypeDefinition("Sample", "Owner",
+            activation = WinRTActivationShape(factories = listOf(factory, factory.copy(contractVersion = null, version = 7))),
+            fields = listOf(WinRTFieldDefinition("Value", "Int", customAttributes = attributes)),
+            enumMembers = listOf(WinRTEnumMemberDefinition("Choice", ULong.MAX_VALUE, attributes)),
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition("Sample.I", customAttributes = attributes)),
+            events = listOf(WinRTEventDefinition("Changed", "Handler", customAttributes = attributes)),
+            properties = listOf(WinRTPropertyDefinition("Value", "Int", customAttributes = attributes)),
+            methods = listOf(WinRTMethodDefinition("Map", "Array<Sample.I<Int>>", customAttributes = attributes,
+                parameters = listOf(WinRTParameterDefinition("value", "Array<Sample.I<Int>>", customAttributes = attributes)),
+                returnParameterAttributes = listOf(contract))),
+        )
+        val iface = WinRTTypeDefinition("Sample", "IFactory", WinRTTypeKind.Interface, customAttributes = attributes)
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(owner, iface)))).normalized()
+        assertEquals(2, model.typesByQualifiedName.getValue("Sample.Owner").activation.factories.size)
+        val codec = WinRTMetadataModelCodec
+        val file = temporary.newFile().toPath()
+        codec.writeAtomic(file, model)
+        assertEquals(model, codec.read(file))
+        codec.writeCompactAtomic(file, model)
+        assertEquals(model, codec.read(file))
+        codec.writeBinaryAtomic(file, model)
+        val decoded = codec.read(file)
+        assertEquals(model, decoded)
+        assertEquals(attributes, factory.interfaceDefinition(decoded)!!.customAttributes)
+        val bytes = Files.readAllBytes(file)
+        val repeated = ByteArrayOutputStream().also { writeBinaryModel(it, decoded) }.toByteArray()
+        assertTrue(bytes.contentEquals(repeated))
+        val fromStream = readBinaryModel(bytes.inputStream())
+        assertEquals(model, fromStream)
+        val method = fromStream.typesByQualifiedName.getValue("Sample.Owner").methods.single()
+        org.junit.Assert.assertSame(method.customAttributes.first(), method.parameters.single().customAttributes.last())
+        val changed = owner.copy(events = listOf(owner.events.single().copy(customAttributes = emptyList())))
+        val withoutEventAttributes = WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(changed, iface))))
+        assertNotEquals(codec.fingerprint(model), codec.fingerprint(withoutEventAttributes))
+        Files.writeString(file, "Kotlin-winrt-normalized-model-bin-v1")
+        assertThrows(IllegalArgumentException::class.java) { codec.read(file) }
+    }
+
+    @Test
+    fun empty_member_lists_and_repeated_attributes_have_bounded_binary_cost() {
+        val marker = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.ExperimentalAttribute")
+        fun encode(attributes: List<WinRTCustomAttributeDefinition>): ByteArray {
+            val parameters = List(512) { WinRTParameterDefinition("p$it", "Int", customAttributes = attributes) }
+            val method = WinRTMethodDefinition("Test", "Unit", parameters)
+            val owner = WinRTTypeDefinition("Sample", "Owner", methods = listOf(method))
+            val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(owner)))).normalized()
+            val bytes = ByteArrayOutputStream().also { writeBinaryModel(it, model) }.toByteArray()
+            assertEquals(model, readBinaryModel(bytes.inputStream()))
+            return bytes
+        }
+        val empty = encode(emptyList())
+        val marked = encode(listOf(marker))
+        // Repeated simple signatures are shared. The attribute count still fits in one byte,
+        // and the marker needs just one reference byte per additional parameter.
+        assertTrue("Empty lists: ${empty.size}", empty.size < 512 * 22)
+        assertTrue("Additional bytes: ${marked.size - empty.size}", marked.size - empty.size <= 512 + 64)
     }
 
     @Test

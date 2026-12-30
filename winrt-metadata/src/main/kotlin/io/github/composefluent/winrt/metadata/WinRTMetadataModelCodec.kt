@@ -74,12 +74,14 @@ object WinRTMetadataModelCodec {
         val normalized = model.normalized()
         // The metadata owner corresponds to cswinrt/main.cpp's input cache. Stream the
         // Kotlin persistent representation without an additional JSON tree or full text copy.
-        val document = ModelCacheDocument(MODEL_CACHE_HEADER, MODEL_CACHE_SCHEMA, normalized)
         path.parent?.let { Files.createDirectories(it) }
         val temporary = path.resolveSibling(".${path.fileName}.tmp-${UUID.randomUUID()}")
         try {
-            Files.newOutputStream(temporary).buffered().use {
-                if (format == null) writeBinaryModel(it, normalized) else format.encodeToStream(document, it)
+            if (format == null) {
+                Files.newOutputStream(temporary).use { writeBinaryModel(it, normalized) }
+            } else {
+                val document = ModelCacheDocument(MODEL_CACHE_HEADER, MODEL_CACHE_SCHEMA, normalized)
+                Files.newOutputStream(temporary).buffered().use { format.encodeToStream(document, it) }
             }
             try {
                 replaceFile(temporary, path)
@@ -103,7 +105,7 @@ object WinRTMetadataModelCodec {
     /** Content identity of the normalized model, independent of its input file locations. */
     fun fingerprint(model: WinRTMetadataModel): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest).buffered().use { output ->
+        java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest).use { output ->
             writeBinaryModel(output, model.normalized())
         }
         return java.util.HexFormat.of().formatHex(digest.digest())
@@ -111,7 +113,7 @@ object WinRTMetadataModelCodec {
 
     fun cacheKey(files: List<Path>): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v1|ordered-content-v1".toByteArray(Charsets.UTF_8))
+        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v2|ordered-content-v1".toByteArray(Charsets.UTF_8))
         val fileDigest = MessageDigest.getInstance("SHA-256")
         // Match loadDiscoveredFiles' merge order and delimit inputs with fixed-width hashes.
         for (file in files) {

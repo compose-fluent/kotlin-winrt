@@ -56,12 +56,37 @@ data class WinRTTypeLayout(
     }
 }
 
+/** Metadata in declaration order, including repeated applications. */
+interface WinRTAttributedDefinition {
+    val customAttributes: List<WinRTCustomAttributeDefinition>
+}
+
+// Both normalization and cross-file merging use the same identity and ordering rules.
+// Reduce entries directly, avoiding a list of duplicates for every distinct member.
+private fun <T : Any, K> List<T>.mergedBy(
+    order: Comparator<T>?,
+    key: (T) -> K,
+    merge: (T, T) -> T,
+): List<T> {
+    if (isEmpty()) return emptyList()
+    if (size == 1) return this
+    val unique = LinkedHashMap<K, T>(size)
+    for (item in this) {
+        val id = key(item)
+        val previous = unique[id]
+        unique[id] = if (previous == null) item else merge(previous, item)
+    }
+    return if (order == null) unique.values.toList() else unique.values.sortedWith(order)
+}
+
 @Serializable
 data class WinRTEnumMemberDefinition(
     val name: String,
     val valueBits: ULong,
-) {
-    fun normalized(): WinRTEnumMemberDefinition = copy(name = name.trim())
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
+    fun normalized(): WinRTEnumMemberDefinition =
+        copy(name = name.trim(), customAttributes = customAttributes.normalizedAttributes())
 
     internal fun merge(other: WinRTEnumMemberDefinition): WinRTEnumMemberDefinition {
         require(name == other.name) {
@@ -70,7 +95,7 @@ data class WinRTEnumMemberDefinition(
         require(valueBits == other.valueBits) {
             "Can only merge enum members with identical values: $name=$valueBits vs ${other.name}=${other.valueBits}"
         }
-        return normalized()
+        return copy(customAttributes = customAttributes.mergeAttributes(other.customAttributes))
     }
 }
 
@@ -91,13 +116,15 @@ data class WinRTFieldDefinition(
     val abiAlignment: Int? = null,
     val isBlittable: Boolean = false,
     val typeSignature: WinRTTypeRef? = null,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val type: WinRTTypeRef
         get() = typeSignature ?: WinRTTypeRef.fromDisplayName(typeName)
 
     fun normalized(): WinRTFieldDefinition {
         val normalizedType = type.normalized()
         return copy(
+            customAttributes = customAttributes.normalizedAttributes(),
             name = name.trim(),
             typeName = normalizedType.typeName,
             typeSignature = normalizedType,
@@ -198,11 +225,30 @@ data class WinRTCustomAttributeDefinition(
     val stringArguments: List<String>
         get() = fixedArguments.mapNotNull(WinRTCustomAttributeValue::stringValue)
 
-    fun normalized(): WinRTCustomAttributeDefinition =
-        copy(
+    fun normalized(): WinRTCustomAttributeDefinition {
+        // WinMD names are already qualified. Avoid parsing the same attribute type for every use.
+        if (typeName.endsWith("Attribute") && !typeName.first().isWhitespace() && namedArguments.isEmpty()) return this
+        return copy(
             typeName = WinRTTypeRef.fromDisplayName(typeName).normalized().typeName,
             namedArguments = namedArguments.map(WinRTCustomAttributeNamedArgument::normalized),
         )
+    }
+}
+
+private fun List<WinRTCustomAttributeDefinition>.normalizedAttributes(): List<WinRTCustomAttributeDefinition> {
+    if (isEmpty()) return emptyList()
+    return when (size) {
+        1 -> listOf(first().normalized())
+        else -> map(WinRTCustomAttributeDefinition::normalized)
+    }
+}
+
+private fun List<WinRTCustomAttributeDefinition>.mergeAttributes(
+    other: List<WinRTCustomAttributeDefinition>,
+): List<WinRTCustomAttributeDefinition> = when {
+    isEmpty() -> other
+    other.isEmpty() -> this
+    else -> this + other
 }
 
 @Serializable
@@ -211,13 +257,17 @@ data class WinRTInterfaceImplementationDefinition(
     val isDefault: Boolean = false,
     val isOverridable: Boolean = false,
     val isProtected: Boolean = false,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val interfaceType: WinRTTypeRef
         get() = WinRTTypeRef.fromDisplayName(interfaceName)
 
     fun normalized(): WinRTInterfaceImplementationDefinition {
         val normalizedInterfaceType = interfaceType.normalized()
-        return copy(interfaceName = normalizedInterfaceType.typeName)
+        return copy(
+            interfaceName = normalizedInterfaceType.typeName,
+            customAttributes = customAttributes.normalizedAttributes(),
+        )
     }
 
     internal fun merge(other: WinRTInterfaceImplementationDefinition): WinRTInterfaceImplementationDefinition {
@@ -229,6 +279,7 @@ data class WinRTInterfaceImplementationDefinition(
             isDefault = isDefault || other.isDefault,
             isOverridable = isOverridable || other.isOverridable,
             isProtected = isProtected || other.isProtected,
+            customAttributes = customAttributes.mergeAttributes(other.customAttributes),
         )
     }
 }
@@ -289,7 +340,7 @@ data class WinRTActivationShape(
         val normalizedStaticInterfaces = staticInterfaces
             .map(WinRTTypeRef::normalized)
             .distinctBy(WinRTTypeRef::typeName)
-            .sortedBy(WinRTTypeRef::typeName)
+            .sortedWith { a, b -> a.typeName.compareTo(b.typeName) }
         return copy(
             activatableFactoryInterfaceName = activatableFactoryInterface?.normalized()?.typeName,
             staticInterfaceNames = normalizedStaticInterfaces.map(WinRTTypeRef::typeName),
@@ -323,21 +374,30 @@ data class WinRTAttributedFactoryShape(
     val interfaceName: String,
     val kind: WinRTAttributedFactoryKind,
     val isVisible: Boolean = false,
+    val contractVersion: WinRTContractVersionMetadata? = null,
+    val version: Long? = null,
 ) {
     val interfaceType: WinRTTypeRef
         get() = WinRTTypeRef.fromDisplayName(interfaceName)
 
     fun normalized(): WinRTAttributedFactoryShape =
-        copy(interfaceName = interfaceType.normalized().typeName)
+        copy(interfaceName = interfaceType.normalized().typeName, contractVersion = contractVersion?.normalized())
+
+    /** The interface owns its attributes, even when declared in a different WinMD. */
+    fun interfaceDefinition(model: WinRTMetadataModel): WinRTTypeDefinition? =
+        model.typesByQualifiedName[interfaceName]
 }
 
 private fun List<WinRTAttributedFactoryShape>.normalizedAttributedFactories(): List<WinRTAttributedFactoryShape> {
-    val merged = linkedMapOf<Pair<String, WinRTAttributedFactoryKind>, WinRTAttributedFactoryShape>()
-    map(WinRTAttributedFactoryShape::normalized).forEach { factory ->
-        val key = factory.interfaceName to factory.kind
-        merged[key] = merged[key]?.copy(isVisible = merged[key]?.isVisible == true || factory.isVisible) ?: factory
+    if (isEmpty()) return emptyList()
+    // Keep distinct contract/version applications on the same interface.
+    val merged = linkedMapOf<WinRTAttributedFactoryShape, WinRTAttributedFactoryShape>()
+    for (value in this) {
+        val factory = value.normalized()
+        val key = if (factory.isVisible) factory.copy(isVisible = false) else factory
+        if (factory.isVisible) merged[key] = factory else merged.putIfAbsent(key, factory)
     }
-    return merged.values.sortedWith(compareBy(WinRTAttributedFactoryShape::interfaceName, { it.kind.ordinal }))
+    return merged.values.sortedWith(compareBy({ it.interfaceName }, { it.kind.ordinal }))
 }
 
 @Serializable
@@ -418,13 +478,15 @@ data class WinRTParameterDefinition(
     val defaultValueBits: ULong? = null,
     val defaultValueElementType: Int? = null,
     val typeSignature: WinRTTypeRef? = null,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val type: WinRTTypeRef
         get() = (typeSignature ?: WinRTTypeRef.fromDisplayName(typeName)).withByRef(typeIsByRef)
 
     fun normalized(): WinRTParameterDefinition {
         val normalizedType = type.normalized()
         return copy(
+            customAttributes = customAttributes.normalizedAttributes(),
             name = name.trim(),
             typeName = normalizedType.typeName,
             typeSignature = normalizedType,
@@ -469,25 +531,23 @@ data class WinRTMethodDefinition(
     val returnTypeIsByRef: Boolean = false,
     val methodRowId: Int? = null,
     val returnTypeSignature: WinRTTypeRef? = null,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val returnType: WinRTTypeRef
         get() = (returnTypeSignature ?: WinRTTypeRef.fromDisplayName(returnTypeName)).withByRef(returnTypeIsByRef)
 
     fun normalized(): WinRTMethodDefinition {
         val normalizedReturnType = returnType.normalized()
         return copy(
+            customAttributes = customAttributes.normalizedAttributes(),
             name = name.trim(),
             returnTypeName = normalizedReturnType.typeName,
             returnTypeSignature = normalizedReturnType,
             overloadName = overloadName?.trim()?.takeIf(String::isNotEmpty),
             genericParameterCount = maxOf(genericParameterCount, genericParameters.size),
             genericParameters = genericParameters
-                .map(WinRTGenericParameterDefinition::normalized)
-                .groupBy(WinRTGenericParameterDefinition::index)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTGenericParameterDefinition::merge) }
-                .sortedBy(WinRTGenericParameterDefinition::index),
-            returnParameterAttributes = returnParameterAttributes.map(WinRTCustomAttributeDefinition::normalized),
+                .map(WinRTGenericParameterDefinition::normalized).mergedParameters(),
+            returnParameterAttributes = returnParameterAttributes.normalizedAttributes(),
             returnTypeIsByRef = normalizedReturnType.isByRef,
             parameters = parameters.map(WinRTParameterDefinition::normalized),
             methodRowId = methodRowId?.takeIf { it > 0 },
@@ -513,16 +573,16 @@ data class WinRTMethodDefinition(
         val left = normalized()
         val right = other.normalized()
         return WinRTMethodDefinition(
+            customAttributes = left.customAttributes.mergeAttributes(right.customAttributes),
             name = left.name,
             returnTypeName = left.returnTypeName,
             returnTypeSignature = left.returnTypeSignature,
-            parameters = left.parameters,
+            parameters = left.parameters.mapIndexed { index, parameter ->
+                val attributes = parameter.customAttributes.mergeAttributes(right.parameters[index].customAttributes)
+                if (attributes === parameter.customAttributes) parameter else parameter.copy(customAttributes = attributes)
+            },
             genericParameterCount = maxOf(left.genericParameterCount, right.genericParameterCount),
-            genericParameters = (left.genericParameters + right.genericParameters)
-                .groupBy(WinRTGenericParameterDefinition::index)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTGenericParameterDefinition::merge) }
-                .sortedBy(WinRTGenericParameterDefinition::index),
+            genericParameters = (left.genericParameters + right.genericParameters).mergedParameters(),
             isStatic = left.isStatic,
             visibility = left.visibility,
             isSpecialName = left.isSpecialName || right.isSpecialName,
@@ -534,7 +594,7 @@ data class WinRTMethodDefinition(
             isObjectEquals = left.isObjectEquals || right.isObjectEquals,
             isClassEquals = left.isClassEquals || right.isClassEquals,
             isObjectGetHashCode = left.isObjectGetHashCode || right.isObjectGetHashCode,
-            returnParameterAttributes = left.returnParameterAttributes + right.returnParameterAttributes,
+            returnParameterAttributes = left.returnParameterAttributes.mergeAttributes(right.returnParameterAttributes),
             returnTypeIsByRef = left.returnTypeIsByRef || right.returnTypeIsByRef,
             methodRowId = listOfNotNull(left.methodRowId, right.methodRowId).minOrNull(),
         )
@@ -553,7 +613,8 @@ data class WinRTPropertyDefinition(
     val isNoException: Boolean = false,
     val hasValidAccessors: Boolean = true,
     val typeSignature: WinRTTypeRef? = null,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val isReadOnly: Boolean
         get() = setterMethodName == null && setterMethodRowId == null
 
@@ -563,6 +624,7 @@ data class WinRTPropertyDefinition(
     fun normalized(): WinRTPropertyDefinition {
         val normalizedType = type.normalized()
         return copy(
+            customAttributes = customAttributes.normalizedAttributes(),
             name = name.trim(),
             typeName = normalizedType.typeName,
             typeSignature = normalizedType,
@@ -591,6 +653,7 @@ data class WinRTPropertyDefinition(
         val left = normalized()
         val right = other.normalized()
         return WinRTPropertyDefinition(
+            customAttributes = left.customAttributes.mergeAttributes(right.customAttributes),
             name = left.name,
             typeName = left.typeName,
             typeSignature = left.typeSignature,
@@ -616,13 +679,15 @@ data class WinRTEventDefinition(
     val removeMethodRowId: Int? = null,
     val hasValidAccessors: Boolean = true,
     val delegateTypeSignature: WinRTTypeRef? = null,
-) {
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+) : WinRTAttributedDefinition {
     val delegateType: WinRTTypeRef
         get() = delegateTypeSignature ?: WinRTTypeRef.fromDisplayName(delegateTypeName)
 
     fun normalized(): WinRTEventDefinition {
         val normalizedDelegateType = delegateType.normalized()
         return copy(
+            customAttributes = customAttributes.normalizedAttributes(),
             name = name.trim(),
             delegateTypeName = normalizedDelegateType.typeName,
             delegateTypeSignature = normalizedDelegateType,
@@ -651,6 +716,7 @@ data class WinRTEventDefinition(
         val left = normalized()
         val right = other.normalized()
         return WinRTEventDefinition(
+            customAttributes = left.customAttributes.mergeAttributes(right.customAttributes),
             name = left.name,
             delegateTypeName = left.delegateTypeName,
             delegateTypeSignature = left.delegateTypeSignature,
@@ -663,6 +729,40 @@ data class WinRTEventDefinition(
         )
     }
 }
+
+internal val genericParameterOrder = Comparator<WinRTGenericParameterDefinition> { a, b -> a.index.compareTo(b.index) }
+internal val interfaceImplementationOrder = Comparator<WinRTInterfaceImplementationDefinition> { a, b ->
+    a.interfaceName.compareTo(b.interfaceName)
+}
+private val fieldOrder = compareBy<WinRTFieldDefinition>({ it.rowId ?: Int.MAX_VALUE }, { it.name })
+private val implementationOrder = compareBy<WinRTMethodImplementationDefinition>(
+    { it.declaration.ownerTypeName.orEmpty() }, { it.declaration.name.orEmpty() }, { it.body.name.orEmpty() },
+)
+private val methodOrder = compareBy<WinRTMethodDefinition>({ it.methodRowId ?: Int.MAX_VALUE }, { it.signatureKey() })
+private val propertyOrder = compareBy<WinRTPropertyDefinition>(
+    { it.getterMethodRowId ?: it.setterMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() },
+)
+private val eventOrder = compareBy<WinRTEventDefinition>(
+    { it.addMethodRowId ?: it.removeMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() },
+)
+
+private fun List<WinRTGenericParameterDefinition>.mergedParameters() =
+    mergedBy(genericParameterOrder, { it.index }) { a, b -> a.merge(b) }
+
+private fun List<WinRTInterfaceImplementationDefinition>.mergedInterfaces() =
+    mergedBy(interfaceImplementationOrder, { it.interfaceName }) { a, b -> a.merge(b) }
+
+private fun List<WinRTEnumMemberDefinition>.mergedEnumMembers() =
+    mergedBy(null, { it.name }) { a, b -> a.merge(b) }
+
+private fun List<WinRTMethodDefinition>.mergedMethods() =
+    mergedBy(methodOrder, { it.signatureKey() }) { a, b -> a.merge(b) }
+
+private fun List<WinRTPropertyDefinition>.mergedProperties() =
+    mergedBy(propertyOrder, { it.signatureKey() }) { a, b -> a.merge(b) }
+
+private fun List<WinRTEventDefinition>.mergedEvents() =
+    mergedBy(eventOrder, { it.signatureKey() }) { a, b -> a.merge(b) }
 
 @Serializable
 data class WinRTTypeDefinition(
@@ -692,13 +792,13 @@ data class WinRTTypeDefinition(
     val methodImplementations: List<WinRTMethodImplementationDefinition> = emptyList(),
     val genericParameterCount: Int = 0,
     val genericParameters: List<WinRTGenericParameterDefinition> = emptyList(),
-    val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+    override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
     val activation: WinRTActivationShape = WinRTActivationShape(),
     val availability: WinRTAvailabilityMetadata = WinRTAvailabilityMetadata(),
     val methods: List<WinRTMethodDefinition> = emptyList(),
     val properties: List<WinRTPropertyDefinition> = emptyList(),
     val events: List<WinRTEventDefinition> = emptyList(),
-) {
+) : WinRTAttributedDefinition {
     val qualifiedName: String
         get() = if (namespace.isBlank()) name else "$namespace.$name"
 
@@ -709,71 +809,34 @@ data class WinRTTypeDefinition(
         get() = defaultInterfaceName?.let(WinRTTypeRef::fromDisplayName)
 
     fun normalized(): WinRTTypeDefinition {
-        val normalizedMethods = methods
-            .map(WinRTMethodDefinition::normalized)
-            .groupBy(WinRTMethodDefinition::signatureKey)
-            .values
-            .map { duplicates -> duplicates.reduce(WinRTMethodDefinition::merge) }
-            .sortedWith(compareBy<WinRTMethodDefinition>({ it.methodRowId ?: Int.MAX_VALUE }, { it.signatureKey() }))
-
-        val normalizedProperties = properties
-            .map(WinRTPropertyDefinition::normalized)
-            .groupBy(WinRTPropertyDefinition::signatureKey)
-            .values
-            .map { duplicates -> duplicates.reduce(WinRTPropertyDefinition::merge) }
-            .sortedWith(compareBy<WinRTPropertyDefinition>({ it.getterMethodRowId ?: it.setterMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() }))
-        val normalizedEvents = events
-            .map(WinRTEventDefinition::normalized)
-            .groupBy(WinRTEventDefinition::signatureKey)
-            .values
-            .map { duplicates -> duplicates.reduce(WinRTEventDefinition::merge) }
-            .sortedWith(compareBy<WinRTEventDefinition>({ it.addMethodRowId ?: it.removeMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() }))
-
         return copy(
             namespace = namespace.trim(),
             name = name.trim(),
             baseTypeName = baseType?.normalized()?.typeName,
             enumUnderlyingType = enumUnderlyingType,
-            enumMembers = enumMembers
-                .map(WinRTEnumMemberDefinition::normalized)
-                .fold(linkedMapOf<String, WinRTEnumMemberDefinition>()) { unique, member ->
-                    unique.putIfAbsent(member.name, member)
-                    unique
-                }
-                .values
-                .toList(),
-            fields = fields
-                .map(WinRTFieldDefinition::normalized)
-                .sortedWith(compareBy<WinRTFieldDefinition>({ it.rowId ?: Int.MAX_VALUE }, { it.name })),
+            enumMembers = enumMembers.map(WinRTEnumMemberDefinition::normalized).mergedEnumMembers(),
+            fields = fields.map(WinRTFieldDefinition::normalized).sortedWith(fieldOrder),
             layout = layout.normalized(),
             abiSize = abiSize?.takeIf { it > 0 },
             abiAlignment = abiAlignment?.takeIf { it > 0 },
             defaultInterfaceName = defaultInterface?.normalized()?.typeName,
             implementedInterfaces = implementedInterfaces
-                .map(WinRTInterfaceImplementationDefinition::normalized)
-                .groupBy(WinRTInterfaceImplementationDefinition::interfaceName)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTInterfaceImplementationDefinition::merge) }
-                .sortedBy(WinRTInterfaceImplementationDefinition::interfaceName),
+                .map(WinRTInterfaceImplementationDefinition::normalized).mergedInterfaces(),
             methodImplementations = methodImplementations
                 .map(WinRTMethodImplementationDefinition::normalized)
-                .sortedWith(compareBy({ it.declaration.ownerTypeName.orEmpty() }, { it.declaration.name.orEmpty() }, { it.body.name.orEmpty() })),
+                .sortedWith(implementationOrder),
             genericParameters = genericParameters
-                .map(WinRTGenericParameterDefinition::normalized)
-                .groupBy(WinRTGenericParameterDefinition::index)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTGenericParameterDefinition::merge) }
-                .sortedBy(WinRTGenericParameterDefinition::index),
+                .map(WinRTGenericParameterDefinition::normalized).mergedParameters(),
             genericParameterCount = maxOf(
                 genericParameterCount.coerceAtLeast(0),
                 genericParameters.maxOfOrNull { it.index + 1 } ?: 0,
             ),
-            customAttributes = customAttributes.map(WinRTCustomAttributeDefinition::normalized),
+            customAttributes = customAttributes.normalizedAttributes(),
             activation = activation.normalized(),
             availability = availability.normalized(),
-            methods = normalizedMethods,
-            properties = normalizedProperties,
-            events = normalizedEvents,
+            methods = methods.map(WinRTMethodDefinition::normalized).mergedMethods(),
+            properties = properties.map(WinRTPropertyDefinition::normalized).mergedProperties(),
+            events = events.map(WinRTEventDefinition::normalized).mergedEvents(),
         )
     }
 
@@ -796,10 +859,6 @@ data class WinRTTypeDefinition(
             left.enumUnderlyingType == right.enumUnderlyingType -> left.enumUnderlyingType
             else -> error("Can only merge identical enum underlying types: ${left.enumUnderlyingType} vs ${right.enumUnderlyingType}")
         }
-        val mergedEnumMembers = linkedMapOf<String, WinRTEnumMemberDefinition>()
-        (left.enumMembers + right.enumMembers).forEach { member ->
-            mergedEnumMembers.merge(member.name, member, WinRTEnumMemberDefinition::merge)
-        }
         return WinRTTypeDefinition(
             namespace = left.namespace,
             name = left.name,
@@ -807,12 +866,10 @@ data class WinRTTypeDefinition(
             iid = mergedIid,
             baseTypeName = left.baseTypeName ?: right.baseTypeName,
             enumUnderlyingType = mergedEnumUnderlyingType,
-            enumMembers = mergedEnumMembers.values.toList(),
-            fields = (left.fields + right.fields)
-                .groupBy { it.name }
-                .values
-                .map { duplicates -> duplicates.first().normalized() }
-                .sortedWith(compareBy<WinRTFieldDefinition>({ it.rowId ?: Int.MAX_VALUE }, { it.name })),
+            enumMembers = (left.enumMembers + right.enumMembers).mergedEnumMembers(),
+            fields = (left.fields + right.fields).mergedBy(fieldOrder, { it.name }) { field, other ->
+                field.copy(customAttributes = field.customAttributes.mergeAttributes(other.customAttributes))
+            },
             layout = left.layout.merge(right.layout),
             isBlittable = left.isBlittable || right.isBlittable,
             abiSize = left.abiSize ?: right.abiSize,
@@ -826,42 +883,26 @@ data class WinRTTypeDefinition(
             isFastAbi = left.isFastAbi || right.isFastAbi,
             gcPressureAmount = maxOf(left.gcPressureAmount, right.gcPressureAmount),
             defaultInterfaceName = left.defaultInterfaceName ?: right.defaultInterfaceName,
-            implementedInterfaces = (left.implementedInterfaces + right.implementedInterfaces)
-                .groupBy(WinRTInterfaceImplementationDefinition::interfaceName)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTInterfaceImplementationDefinition::merge) }
-                .sortedBy(WinRTInterfaceImplementationDefinition::interfaceName),
+            implementedInterfaces = (left.implementedInterfaces + right.implementedInterfaces).mergedInterfaces(),
             methodImplementations = (left.methodImplementations + right.methodImplementations)
-                .map(WinRTMethodImplementationDefinition::normalized)
                 .distinct()
-                .sortedWith(compareBy({ it.declaration.ownerTypeName.orEmpty() }, { it.declaration.name.orEmpty() }, { it.body.name.orEmpty() })),
+                .sortedWith(implementationOrder),
             genericParameterCount = maxOf(left.genericParameterCount, right.genericParameterCount),
-            genericParameters = (left.genericParameters + right.genericParameters)
-                .groupBy(WinRTGenericParameterDefinition::index)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTGenericParameterDefinition::merge) }
-                .sortedBy(WinRTGenericParameterDefinition::index),
-            customAttributes = left.customAttributes + right.customAttributes,
+            genericParameters = (left.genericParameters + right.genericParameters).mergedParameters(),
+            customAttributes = left.customAttributes.mergeAttributes(right.customAttributes),
             activation = left.activation.merge(right.activation),
             availability = left.availability.merge(right.availability),
-            methods = (left.methods + right.methods)
-                .groupBy(WinRTMethodDefinition::signatureKey)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTMethodDefinition::merge) }
-                .sortedWith(compareBy<WinRTMethodDefinition>({ it.methodRowId ?: Int.MAX_VALUE }, { it.signatureKey() })),
-            properties = (left.properties + right.properties)
-                .groupBy(WinRTPropertyDefinition::signatureKey)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTPropertyDefinition::merge) }
-                .sortedWith(compareBy<WinRTPropertyDefinition>({ it.getterMethodRowId ?: it.setterMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() })),
-            events = (left.events + right.events)
-                .groupBy(WinRTEventDefinition::signatureKey)
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTEventDefinition::merge) }
-                .sortedWith(compareBy<WinRTEventDefinition>({ it.addMethodRowId ?: it.removeMethodRowId ?: Int.MAX_VALUE }, { it.signatureKey() })),
+            methods = (left.methods + right.methods).mergedMethods(),
+            properties = (left.properties + right.properties).mergedProperties(),
+            events = (left.events + right.events).mergedEvents(),
         )
     }
 }
+
+private val typeOrder = Comparator<WinRTTypeDefinition> { a, b -> a.name.compareTo(b.name) }
+
+private fun List<WinRTTypeDefinition>.mergedTypes() =
+    mergedBy(typeOrder, { it.name }) { a, b -> a.merge(b) }
 
 @Serializable
 data class WinRTNamespace(
@@ -871,12 +912,7 @@ data class WinRTNamespace(
     fun normalized(): WinRTNamespace =
         copy(
             name = name.trim(),
-            types = types
-                .map(WinRTTypeDefinition::normalized)
-                .groupBy { it.name }
-                .values
-                .map { duplicates -> duplicates.reduce(WinRTTypeDefinition::merge) }
-                .sortedWith(compareBy(WinRTTypeDefinition::name, { it.kind.ordinal }, { it.iid?.toString().orEmpty() })),
+            types = types.map(WinRTTypeDefinition::normalized).mergedTypes(),
         )
 }
 
@@ -920,17 +956,12 @@ data class WinRTMetadataModel(
                 .groupBy { it.name }
                 .values
                 .map { duplicates ->
-                    WinRTNamespace(
+                    if (duplicates.size == 1) duplicates.first() else WinRTNamespace(
                         name = duplicates.first().name,
-                        types = duplicates
-                            .flatMap(WinRTNamespace::types)
-                            .groupBy { it.name }
-                            .values
-                            .map { typeDuplicates -> typeDuplicates.reduce(WinRTTypeDefinition::merge) }
-                            .sortedWith(compareBy(WinRTTypeDefinition::name, { it.kind.ordinal }, { it.iid?.toString().orEmpty() })),
+                        types = duplicates.flatMap(WinRTNamespace::types).mergedTypes(),
                     )
                 }
-                .sortedBy(WinRTNamespace::name),
+                .sortedWith { a, b -> a.name.compareTo(b.name) },
             windowsSdkSelections = windowsSdkSelections.normalizedSelections(),
         ).resolveNormalizedLayouts()
 
@@ -965,7 +996,7 @@ private fun mergeKind(left: WinRTTypeKind, right: WinRTTypeKind): WinRTTypeKind 
     left == right -> left
     left == WinRTTypeKind.Unknown -> right
     right == WinRTTypeKind.Unknown -> left
-    else -> minOf(left, right, compareBy(WinRTTypeKind::ordinal))
+    else -> minOf(left, right)
 }
 
 private fun WinRTTypeRef.renderSignatureKey(): String {

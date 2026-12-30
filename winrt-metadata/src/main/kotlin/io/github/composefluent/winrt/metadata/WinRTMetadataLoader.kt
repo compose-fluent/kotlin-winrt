@@ -294,11 +294,14 @@ private class MetadataTables private constructor(
                 val rowId = index + 1
                 val typeAttributes = customAttributes[TABLE_TYPE_DEF, rowId]
                 val implementedInterfaces = interfaceImplsByOwner.getOrNull(rowId)?.values
-                    ?.sortedBy(WinRTInterfaceImplementationDefinition::interfaceName).orEmpty()
+                    ?.sortedWith(interfaceImplementationOrder).orEmpty()
                 val defaultInterfaceName = implementedInterfaces.firstOrNull { it.isDefault }?.interfaceName
                 val genericParameters = genericParametersByOwner.typeParametersByType[rowId].orEmpty()
                 val kind = raw.classify(typeDefNames, typeRefNames, typeSpecTypes)
+                val baseTypeName = decodeTypeDefOrRefQualifiedName(raw.extendsToken, typeDefNames, typeRefNames, typeSpecTypes)
+                val isAttributeType = baseTypeName == SYSTEM_ATTRIBUTE
                 val fields = readFieldDefinitions(
+                    customAttributes = customAttributes,
                     typeIndex = index,
                     typeDefs = typeDefs,
                     rawFields = rawFields,
@@ -315,22 +318,16 @@ private class MetadataTables private constructor(
                     name = raw.name,
                     kind = kind,
                     iid = extractGuid(typeAttributes),
-                    baseTypeName = decodeTypeDefOrRefQualifiedName(raw.extendsToken, typeDefNames, typeRefNames, typeSpecTypes),
-                    enumUnderlyingType = readEnumUnderlyingType(
-                        typeIndex = index,
-                        typeDefs = typeDefs,
-                        rawFields = rawFields,
-                        typeDefNames = typeDefNames,
-                        typeRefNames = typeRefNames,
-                        typeSpecTypes = typeSpecTypes,
-                    ),
-                    enumMembers = readEnumMembers(
-                        kind = kind,
-                        typeIndex = index,
-                        typeDefs = typeDefs,
-                        rawFields = rawFields,
-                        fieldConstants = fieldConstants,
-                    ),
+                    baseTypeName = baseTypeName,
+                    enumUnderlyingType = fields.firstOrNull { it.name == "value__" }?.let {
+                        winRTFundamentalTypeForName(it.typeName)?.toIntegralType()
+                    },
+                    enumMembers = if (kind == WinRTTypeKind.Enum) {
+                        fields.mapNotNull { field ->
+                            if (!field.isStatic || field.name == "value__") return@mapNotNull null
+                            field.constantValueBits?.let { WinRTEnumMemberDefinition(field.name, it, field.customAttributes) }
+                        }
+                    } else emptyList(),
                     fields = fields,
                     layout = layout,
                     isBlittable = abiLayout.isBlittable,
@@ -339,7 +336,7 @@ private class MetadataTables private constructor(
                     isProjectionInternal = typeAttributes.any { it.typeName == WINRT_INTEROP_PROJECTION_INTERNAL },
                     isExclusiveTo = typeAttributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_EXCLUSIVE_TO },
                     isApiContract = typeAttributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_API_CONTRACT },
-                    isAttributeType = decodeTypeDefOrRefQualifiedName(raw.extendsToken, typeDefNames, typeRefNames, typeSpecTypes) == SYSTEM_ATTRIBUTE,
+                    isAttributeType = isAttributeType,
                     isStaticType = kind == WinRTTypeKind.RuntimeClass &&
                         (raw.flags and TYPE_ATTRIBUTE_ABSTRACT) != 0,
                     isSealedType = (raw.flags and TYPE_ATTRIBUTE_SEALED) != 0,
@@ -354,6 +351,7 @@ private class MetadataTables private constructor(
                     activation = extractActivationShape(typeAttributes),
                     availability = extractAvailability(typeAttributes),
                     methods = readMethodDefinitions(
+                        isAttributeType = isAttributeType,
                         typeKind = kind,
                         typeIndex = index,
                         typeDefs = typeDefs,
@@ -381,6 +379,7 @@ private class MetadataTables private constructor(
                     },
                     events = (eventRowIdsByOwner.getOrNull(rowId) ?: IntRange.EMPTY).mapNotNull { eventRowId ->
                         buildEventDefinition(
+                            customAttributes = customAttributes,
                             eventRowId = eventRowId,
                             rawEvents = rawEvents,
                             eventAccessors = methodSemantics.eventAccessorsByEventRowId,
@@ -641,6 +640,7 @@ private class MetadataTables private constructor(
     }
 
     private fun readMethodDefinitions(
+        isAttributeType: Boolean,
         typeKind: WinRTTypeKind,
         typeIndex: Int,
         typeDefs: List<RawTypeDef>,
@@ -672,7 +672,7 @@ private class MetadataTables private constructor(
                 if (semanticMethodRowIds.getOrNull(methodRowId) == true &&
                     !(typeKind == WinRTTypeKind.Delegate && rawMethod.name == "Invoke")
                 ) return@mapNotNull null
-                if (rawMethod.name == ".ctor" || rawMethod.name == ".cctor") {
+                if (rawMethod.name == ".cctor" || (!isAttributeType && rawMethod.name == ".ctor")) {
                     return@mapNotNull null
                 }
                 val signature = readMethodSignature(rawMethod.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
@@ -696,6 +696,7 @@ private class MetadataTables private constructor(
                 val returnParameterRow = parametersBySequence[0]
                 val genericParameters = genericParametersByMethod[methodRowId].orEmpty()
                 WinRTMethodDefinition(
+                    customAttributes = methodAttributes,
                     name = rawMethod.name,
                     returnTypeName = signature.returnType.typeName,
                     returnTypeIsByRef = signature.returnType.isByRef,
@@ -716,6 +717,7 @@ private class MetadataTables private constructor(
                             defaultValueBits = parameterConstant?.valueBits,
                             defaultValueElementType = parameterConstant?.type,
                             typeSignature = parameterType.type,
+                            customAttributes = parameterRow?.let { customAttributes[TABLE_PARAM, it.rowId] }.orEmpty(),
                         )
                     },
                     isStatic = rawMethod.flags and METHOD_ATTRIBUTE_STATIC != 0,
@@ -754,7 +756,9 @@ private class MetadataTables private constructor(
         val getter = accessors.getterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val setter = accessors.setterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
         val signature = readPropertySignature(rawProperty.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
+        val attributes = customAttributes[TABLE_PROPERTY, propertyRowId]
         return WinRTPropertyDefinition(
+            customAttributes = attributes,
             name = rawProperty.name,
             typeName = signature.type.typeName,
             isStatic = listOfNotNull(getter, setter).any { it.flags and METHOD_ATTRIBUTE_STATIC != 0 },
@@ -762,14 +766,14 @@ private class MetadataTables private constructor(
             setterMethodName = setter?.name,
             getterMethodRowId = accessors.getterMethodRowId,
             setterMethodRowId = accessors.setterMethodRowId,
-            isNoException = customAttributes[TABLE_PROPERTY, propertyRowId]
-                .any { it.typeName == WINDOWS_FOUNDATION_METADATA_NO_EXCEPTION },
+            isNoException = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_NO_EXCEPTION },
             hasValidAccessors = accessors.hasOnlyGetterSetter && (getter != null || setter != null),
             typeSignature = signature.type.type,
         )
     }
 
     private fun buildEventDefinition(
+        customAttributes: CustomAttributeIndex,
         eventRowId: Int,
         rawEvents: List<RawEvent>,
         eventAccessors: Array<EventAccessorRows?>,
@@ -791,6 +795,7 @@ private class MetadataTables private constructor(
             }
             ?: WinRTTypeRef.fromDisplayName(rawEvent.delegateTypeName)
         return WinRTEventDefinition(
+            customAttributes = customAttributes[TABLE_EVENT, eventRowId],
             name = rawEvent.name,
             delegateTypeName = delegateType.typeName,
             isStatic = listOfNotNull(addMethod, removeMethod).any { it.flags and METHOD_ATTRIBUTE_STATIC != 0 },
@@ -804,6 +809,7 @@ private class MetadataTables private constructor(
     }
 
     private fun readFieldDefinitions(
+        customAttributes: CustomAttributeIndex,
         typeIndex: Int,
         typeDefs: List<RawTypeDef>,
         rawFields: List<RawField>,
@@ -812,12 +818,19 @@ private class MetadataTables private constructor(
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
         typeSpecTypes: Array<WinRTTypeRef>,
-    ): List<WinRTFieldDefinition> =
-        enumFields(typeIndex, typeDefs, rawFields).map { (rowId, field) ->
+    ): List<WinRTFieldDefinition> {
+        val start = typeDefs[typeIndex].fieldListStart.coerceAtLeast(1)
+        val end = (typeDefs.getOrNull(typeIndex + 1)?.fieldListStart ?: (rawFields.size + 1))
+            .coerceAtMost(rawFields.size + 1)
+        if (start >= end) return emptyList()
+        return List(end - start) { index ->
+            val rowId = start + index
+            val field = rawFields[rowId - 1]
             val signature = readFieldSignature(field.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
             val constant = fieldConstants.getOrNull(rowId)
             val abiLayout = computeFieldAbiLayout(signature.type)
             WinRTFieldDefinition(
+                customAttributes = customAttributes[TABLE_FIELD, rowId],
                 name = field.name,
                 typeName = signature.type.typeName,
                 flags = field.flags,
@@ -834,64 +847,6 @@ private class MetadataTables private constructor(
                 isBlittable = abiLayout.isBlittable,
                 typeSignature = signature.type,
             )
-        }
-
-    private fun readEnumUnderlyingType(
-        typeIndex: Int,
-        typeDefs: List<RawTypeDef>,
-        rawFields: List<RawField>,
-        typeDefNames: Array<String>,
-        typeRefNames: Array<String>,
-        typeSpecTypes: Array<WinRTTypeRef>,
-    ): WinRTIntegralType? {
-        val valueField = enumFields(typeIndex, typeDefs, rawFields)
-            .firstOrNull { it.second.name == "value__" }
-            ?: return null
-        val signature = readFieldSignature(valueField.second.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
-        return winRTFundamentalTypeForName(signature.typeName)?.toIntegralType()
-    }
-
-    private fun readEnumMembers(
-        kind: WinRTTypeKind,
-        typeIndex: Int,
-        typeDefs: List<RawTypeDef>,
-        rawFields: List<RawField>,
-        fieldConstants: Array<DecodedFieldConstant?>,
-    ): List<WinRTEnumMemberDefinition> {
-        if (kind != WinRTTypeKind.Enum) {
-            return emptyList()
-        }
-        return enumFields(typeIndex, typeDefs, rawFields)
-            .asSequence()
-            .filterNot { (_, field) -> field.name == "value__" }
-            .filter { (_, field) -> field.flags and FIELD_ATTRIBUTE_STATIC != 0 }
-            .mapNotNull { (rowId, field) ->
-                fieldConstants.getOrNull(rowId)?.let { constant ->
-                    WinRTEnumMemberDefinition(
-                        name = field.name,
-                        valueBits = constant.valueBits,
-                    )
-                }
-            }
-            .toList()
-    }
-
-    private fun enumFields(
-        typeIndex: Int,
-        typeDefs: List<RawTypeDef>,
-        rawFields: List<RawField>,
-    ): List<Pair<Int, RawField>> {
-        if (rawFields.isEmpty()) {
-            return emptyList()
-        }
-        val typeDef = typeDefs[typeIndex]
-        val start = typeDef.fieldListStart.coerceAtLeast(1)
-        val endExclusive = (typeDefs.getOrNull(typeIndex + 1)?.fieldListStart ?: (rawFields.size + 1)).coerceAtMost(rawFields.size + 1)
-        if (start >= endExclusive) {
-            return emptyList()
-        }
-        return (start until endExclusive).mapNotNull { fieldRowId ->
-            rawFields.getOrNull(fieldRowId - 1)?.let { fieldRowId to it }
         }
     }
 
@@ -1044,7 +999,7 @@ private class MetadataTables private constructor(
                     .groupBy(WinRTGenericParameterDefinition::index)
                     .values
                     .map { duplicates -> duplicates.reduce(WinRTGenericParameterDefinition::merge) }
-                    .sortedBy(WinRTGenericParameterDefinition::index)
+                    .sortedWith(genericParameterOrder)
             }
 
     private fun readGenericParameterConstraints(
@@ -1104,6 +1059,7 @@ private class MetadataTables private constructor(
                 isDefault = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_DEFAULT },
                 isOverridable = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_OVERRIDABLE },
                 isProtected = attributes.any { it.typeName == WINDOWS_FOUNDATION_METADATA_PROTECTED },
+                customAttributes = attributes,
             )
             val interfaces = owners[classRowId] ?: HashMap<String, WinRTInterfaceImplementationDefinition>()
                 .also { owners[classRowId] = it }
@@ -1190,6 +1146,9 @@ private class MetadataTables private constructor(
         typeSpecTypes: Array<WinRTTypeRef>,
     ): CustomAttributeIndex {
         val attributes = CustomAttributeIndex(rowCounts)
+        // Many rows use the same constructor and blob (e.g. contract and marker attributes).
+        // Blob offsets alone are ambiguous because the signature determines their interpretation.
+        val constructors = HashMap<Int, DecodedCustomAttributeConstructor>()
         val ownerSize = codedIndexSize(CODED_HAS_CUSTOM_ATTRIBUTE)
         val constructorSize = codedIndexSize(CODED_CUSTOM_ATTRIBUTE_TYPE)
         var cursor = tableOffsets[TABLE_CUSTOM_ATTRIBUTE]
@@ -1205,7 +1164,7 @@ private class MetadataTables private constructor(
             val table = CODED_HAS_CUSTOM_ATTRIBUTE.tables.getOrNull(tag) ?: return@repeat
             val row = parentToken ushr CODED_HAS_CUSTOM_ATTRIBUTE_TAG_BITS
             if (table < 0 || row == 0) return@repeat
-            val constructor = decodeCustomAttributeConstructor(
+            val constructor = constructors[typeToken] ?: decodeCustomAttributeConstructor(
                 token = typeToken,
                 rawMethods = rawMethods,
                 methodOwnerTypeNames = methodOwnerTypeNames,
@@ -1213,8 +1172,9 @@ private class MetadataTables private constructor(
                 typeDefNames = typeDefNames,
                 typeRefNames = typeRefNames,
                 typeSpecTypes = typeSpecTypes,
-            ) ?: return@repeat
-            attributes.add(table, row, readCustomAttribute(valueIndex, constructor))
+            )?.also { constructors[typeToken] = it } ?: return@repeat
+            val attribute = constructor.values.getOrPut(valueIndex) { readCustomAttribute(valueIndex, constructor) }
+            attributes.add(table, row, attribute)
         }
         return attributes
     }
@@ -1505,43 +1465,41 @@ private class MetadataTables private constructor(
     }
 
     private fun extractActivationShape(attributes: List<DecodedCustomAttribute>): WinRTActivationShape {
-        val activatableAttributes = attributes.filter { it.typeName == WINDOWS_FOUNDATION_METADATA_ACTIVATABLE }
-        val staticAttributes = attributes.filter { it.typeName == WINDOWS_FOUNDATION_METADATA_STATIC }
+        var isActivatable = false
         val factories = attributes.mapNotNull { attribute ->
             val kind = when (attribute.typeName) {
-                WINDOWS_FOUNDATION_METADATA_ACTIVATABLE -> WinRTAttributedFactoryKind.Activatable
+                WINDOWS_FOUNDATION_METADATA_ACTIVATABLE -> {
+                    isActivatable = true
+                    WinRTAttributedFactoryKind.Activatable
+                }
                 WINDOWS_FOUNDATION_METADATA_STATIC -> WinRTAttributedFactoryKind.Static
                 WINDOWS_FOUNDATION_METADATA_COMPOSABLE -> WinRTAttributedFactoryKind.Composable
                 else -> return@mapNotNull null
             }
-            val interfaceName = attribute.factoryInterfaceTypeName() ?: return@mapNotNull null
+            val interfaceName = attribute.fixedArguments.firstOrNull()?.stringValue?.takeIf(String::isNotBlank)
+                ?: return@mapNotNull null
+            val composable = kind == WinRTAttributedFactoryKind.Composable
+            val versionIndex = if (composable) 2 else 1
+            val version = attribute.fixedArguments.integralAt(versionIndex)
+            val contract = attribute.fixedArguments.getOrNull(versionIndex + 1)?.stringValue
             WinRTAttributedFactoryShape(
                 interfaceName = interfaceName,
                 kind = kind,
-                isVisible = kind == WinRTAttributedFactoryKind.Composable &&
-                    attribute.fixedArguments.any { value ->
-                        (value as? WinRTCustomAttributeValue.EnumValue)?.value == 2L ||
-                            (value as? WinRTCustomAttributeValue.IntegralValue)?.value == 2L
-                    },
+                isVisible = composable && attribute.fixedArguments.enumOrIntegralAt(1) == 2L,
+                contractVersion = if (version != null && contract != null) contractVersionMetadata(contract, version) else null,
+                version = if (contract == null) version else null,
             )
         }
         return WinRTActivationShape(
-            isActivatable = activatableAttributes.isNotEmpty(),
-            activatableFactoryInterfaceName = activatableAttributes.firstNotNullOfOrNull { it.factoryInterfaceTypeName() },
-            staticInterfaceNames = staticAttributes.mapNotNull { it.factoryInterfaceTypeName() },
+            isActivatable = isActivatable,
+            activatableFactoryInterfaceName = factories.firstOrNull { it.kind == WinRTAttributedFactoryKind.Activatable }?.interfaceName,
+            staticInterfaceNames = factories.mapNotNull { if (it.kind == WinRTAttributedFactoryKind.Static) it.interfaceName else null },
             composableFactoryInterfaceName = factories
                 .firstOrNull { it.kind == WinRTAttributedFactoryKind.Composable }
                 ?.interfaceName,
             factories = factories,
         )
     }
-
-    private fun DecodedCustomAttribute.factoryInterfaceTypeName(): String? =
-        when (val value = fixedArguments.firstOrNull()) {
-            is WinRTCustomAttributeValue.TypeValue -> value.typeName
-            is WinRTCustomAttributeValue.StringValue -> value.value
-            else -> null
-        }?.takeIf(String::isNotBlank)
 
     private fun extractAvailability(attributes: List<DecodedCustomAttribute>): WinRTAvailabilityMetadata =
         WinRTAvailabilityMetadata(
@@ -1550,19 +1508,16 @@ private class MetadataTables private constructor(
             version = attributes.firstOrNull { it.typeName == WINDOWS_FOUNDATION_METADATA_VERSION }
                 ?.fixedArguments
                 ?.integralAt(0),
-            previousContractVersions = attributes
-                .filter { it.typeName == WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION }
-                .mapNotNull { it.toContractVersionMetadata() },
-            deprecations = attributes
-                .filter { it.typeName == WINDOWS_FOUNDATION_METADATA_DEPRECATED }
-                .map { attribute ->
-                    WinRTDeprecationMetadata(
-                        message = attribute.fixedArguments.stringAt(0),
-                        kind = attribute.fixedArguments.enumOrIntegralAt(1),
-                        version = attribute.fixedArguments.integralAt(2),
-                        contractName = attribute.fixedArguments.contractNameAt(3),
-                    )
-                },
+            previousContractVersions = attributes.contractMetadata(WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION),
+            deprecations = attributes.mapNotNull { attribute ->
+                if (attribute.typeName != WINDOWS_FOUNDATION_METADATA_DEPRECATED) return@mapNotNull null
+                WinRTDeprecationMetadata(
+                    message = attribute.fixedArguments.stringAt(0),
+                    kind = attribute.fixedArguments.enumOrIntegralAt(1),
+                    version = attribute.fixedArguments.integralAt(2),
+                    contractName = attribute.fixedArguments.getOrNull(3)?.stringValue,
+                )
+            },
             threadingModel = attributes.firstOrNull { it.typeName == WINDOWS_FOUNDATION_METADATA_THREADING }
                 ?.fixedArguments
                 ?.enumOrIntegralAt(0),
@@ -1591,47 +1546,8 @@ private class MetadataTables private constructor(
         }
     }
 
-    private fun DecodedCustomAttribute.toContractVersionMetadata(): WinRTContractVersionMetadata? {
-        val contractName = fixedArguments.contractNameAt(0) ?: return null
-        val version = fixedArguments.integralAt(1) ?: return null
-        val majorVersion = (version ushr 16).toInt()
-        return WinRTContractVersionMetadata(
-            contractName = contractName,
-            version = version,
-            majorVersion = majorVersion,
-            platformVersion = getContractPlatform(contractName, majorVersion),
-        )
-    }
-
-    private fun List<WinRTCustomAttributeValue>.contractNameAt(index: Int): String? =
-        when (val value = getOrNull(index)) {
-            is WinRTCustomAttributeValue.TypeValue -> value.typeName
-            is WinRTCustomAttributeValue.StringValue -> value.value
-            else -> null
-        }
-
     private fun List<WinRTCustomAttributeValue>.stringAt(index: Int): String? =
         (getOrNull(index) as? WinRTCustomAttributeValue.StringValue)?.value
-
-    private fun List<WinRTCustomAttributeValue>.integralAt(index: Int): Long? =
-        (getOrNull(index) as? WinRTCustomAttributeValue.IntegralValue)?.value
-
-    private fun List<WinRTCustomAttributeValue>.enumOrIntegralAt(index: Int): Long? =
-        when (val value = getOrNull(index)) {
-            is WinRTCustomAttributeValue.EnumValue -> value.value
-            is WinRTCustomAttributeValue.IntegralValue -> value.value
-            else -> null
-        }
-
-    private fun WinRTCustomAttributeValue.enumOrIntegralValue(): Long? =
-        when (this) {
-            is WinRTCustomAttributeValue.EnumValue -> value
-            is WinRTCustomAttributeValue.IntegralValue -> value
-            else -> null
-        }
-
-    private fun getContractPlatform(contractName: String, contractVersion: Int): String? =
-        CONTRACT_PLATFORM_VERSIONS[contractName]?.get(contractVersion)
 
     private fun readMethodSignature(
         blobIndex: Int,
@@ -1898,10 +1814,6 @@ private class MetadataTables private constructor(
         private const val WINDOWS_FOUNDATION_METADATA_ACTIVATABLE = "Windows.Foundation.Metadata.ActivatableAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_STATIC = "Windows.Foundation.Metadata.StaticAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_COMPOSABLE = "Windows.Foundation.Metadata.ComposableAttribute"
-        private const val WINDOWS_FOUNDATION_METADATA_CONTRACT_VERSION = "Windows.Foundation.Metadata.ContractVersionAttribute"
-        private const val WINDOWS_FOUNDATION_METADATA_VERSION = "Windows.Foundation.Metadata.VersionAttribute"
-        private const val WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION = "Windows.Foundation.Metadata.PreviousContractVersionAttribute"
-        private const val WINDOWS_FOUNDATION_METADATA_DEPRECATED = "Windows.Foundation.Metadata.DeprecatedAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_THREADING = "Windows.Foundation.Metadata.ThreadingAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_MARSHALING_BEHAVIOR = "Windows.Foundation.Metadata.MarshalingBehaviorAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_MUSE = "Windows.Foundation.Metadata.MuseAttribute"
@@ -1914,137 +1826,6 @@ private class MetadataTables private constructor(
         private const val SYSTEM_ATTRIBUTE = "System.Attribute"
         private const val TYPE_ATTRIBUTE_ABSTRACT = 0x00000080
         private const val TYPE_ATTRIBUTE_SEALED = 0x00000100
-
-        private val CONTRACT_PLATFORM_VERSIONS: Map<String, Map<Int, String>> = mapOf(
-            "Windows.AI.MachineLearning.MachineLearningContract" to mapOf(
-                1 to "10.0.17763.0",
-                2 to "10.0.18362.0",
-                3 to "10.0.19041.0",
-            ),
-            "Windows.AI.MachineLearning.Preview.MachineLearningPreviewContract" to mapOf(
-                1 to "10.0.17134.0",
-                2 to "10.0.17763.0",
-            ),
-            "Windows.ApplicationModel.Calls.Background.CallsBackgroundContract" to mapOf(
-                1 to "10.0.17763.0",
-                2 to "10.0.18362.0",
-            ),
-            "Windows.ApplicationModel.Calls.CallsPhoneContract" to mapOf(
-                4 to "10.0.17763.0",
-                5 to "10.0.18362.0",
-            ),
-            "Windows.ApplicationModel.Calls.CallsVoipContract" to mapOf(
-                1 to "10.0.10586.0",
-                2 to "10.0.16299.0",
-                3 to "10.0.17134.0",
-                4 to "10.0.17763.0",
-            ),
-            "Windows.ApplicationModel.CommunicationBlocking.CommunicationBlockingContract" to mapOf(
-                2 to "10.0.17763.0",
-            ),
-            "Windows.ApplicationModel.SocialInfo.SocialInfoContract" to mapOf(
-                1 to "10.0.14393.0",
-                2 to "10.0.15063.0",
-            ),
-            "Windows.ApplicationModel.StartupTaskContract" to mapOf(
-                2 to "10.0.16299.0",
-                3 to "10.0.17134.0",
-            ),
-            "Windows.Devices.Custom.CustomDeviceContract" to mapOf(
-                1 to "10.0.16299.0",
-            ),
-            "Windows.Devices.DevicesLowLevelContract" to mapOf(
-                2 to "10.0.14393.0",
-                3 to "10.0.15063.0",
-            ),
-            "Windows.Devices.Printers.PrintersContract" to mapOf(
-                1 to "10.0.10586.0",
-            ),
-            "Windows.Devices.SmartCards.SmartCardBackgroundTriggerContract" to mapOf(
-                3 to "10.0.16299.0",
-            ),
-            "Windows.Devices.SmartCards.SmartCardEmulatorContract" to mapOf(
-                5 to "10.0.16299.0",
-                6 to "10.0.17763.0",
-            ),
-            "Windows.Foundation.FoundationContract" to mapOf(
-                1 to "10.0.10240.0",
-                2 to "10.0.10586.0",
-                3 to "10.0.15063.0",
-                4 to "10.0.19041.0",
-            ),
-            "Windows.Foundation.UniversalApiContract" to mapOf(
-                1 to "10.0.10240.0",
-                2 to "10.0.10586.0",
-                3 to "10.0.14393.0",
-                4 to "10.0.15063.0",
-                5 to "10.0.16299.0",
-                6 to "10.0.17134.0",
-                7 to "10.0.17763.0",
-                8 to "10.0.18362.0",
-                10 to "10.0.19041.0",
-            ),
-            "Windows.Foundation.VelocityIntegration.VelocityIntegrationContract" to mapOf(
-                1 to "10.0.17134.0",
-            ),
-            "Windows.Gaming.XboxLive.StorageApiContract" to mapOf(
-                1 to "10.0.16299.0",
-            ),
-            "Windows.Graphics.Printing3D.Printing3DContract" to mapOf(
-                2 to "10.0.10586.0",
-                3 to "10.0.14393.0",
-                4 to "10.0.16299.0",
-            ),
-            "Windows.Networking.Connectivity.WwanContract" to mapOf(
-                1 to "10.0.10240.0",
-                2 to "10.0.17134.0",
-            ),
-            "Windows.Networking.Sockets.ControlChannelTriggerContract" to mapOf(
-                3 to "10.0.17763.0",
-            ),
-            "Windows.Security.Isolation.IsolatedWindowsEnvironmentContract" to mapOf(
-                1 to "10.0.19041.0",
-            ),
-            "Windows.Services.Maps.GuidanceContract" to mapOf(
-                3 to "10.0.17763.0",
-            ),
-            "Windows.Services.Maps.LocalSearchContract" to mapOf(
-                4 to "10.0.17763.0",
-            ),
-            "Windows.Services.Store.StoreContract" to mapOf(
-                1 to "10.0.14393.0",
-                2 to "10.0.15063.0",
-                3 to "10.0.17134.0",
-                4 to "10.0.17763.0",
-            ),
-            "Windows.Services.TargetedContent.TargetedContentContract" to mapOf(
-                1 to "10.0.15063.0",
-            ),
-            "Windows.Storage.Provider.CloudFilesContract" to mapOf(
-                4 to "10.0.19041.0",
-            ),
-            "Windows.System.Profile.ProfileHardwareTokenContract" to mapOf(
-                1 to "10.0.14393.0",
-            ),
-            "Windows.System.Profile.ProfileSharedModeContract" to mapOf(
-                1 to "10.0.14393.0",
-                2 to "10.0.15063.0",
-            ),
-            "Windows.System.Profile.SystemManufacturers.SystemManufacturersContract" to mapOf(
-                3 to "10.0.17763.0",
-            ),
-            "Windows.System.SystemManagementContract" to mapOf(
-                6 to "10.0.17763.0",
-                7 to "10.0.19041.0",
-            ),
-            "Windows.UI.ViewManagement.ViewManagementViewScalingContract" to mapOf(
-                1 to "10.0.14393.0",
-            ),
-            "Windows.UI.Xaml.Core.Direct.XamlDirectContract" to mapOf(
-                1 to "10.0.17763.0",
-                2 to "10.0.18362.0",
-            ),
-        )
 
         private const val CODED_TYPE_DEF_OR_REF_TYPE_DEF = 0
         private const val CODED_TYPE_DEF_OR_REF_TYPE_REF = 1
@@ -2344,10 +2125,12 @@ private class CustomAttributeIndex(private val rowCounts: IntArray) {
 
 private typealias DecodedCustomAttribute = WinRTCustomAttributeDefinition
 
-private data class DecodedCustomAttributeConstructor(
+private class DecodedCustomAttributeConstructor(
     val typeName: String,
     val fixedArgumentTypes: List<WinRTTypeRef> = emptyList(),
-)
+) {
+    val values = HashMap<Int, DecodedCustomAttribute>()
+}
 
 private data class DecodedFieldConstant(
     val type: Int,
@@ -2559,6 +2342,7 @@ private class CustomAttributeBlobReader(
             return emptyList()
         }
         val count = readUInt16()
+        if (count == 0) return emptyList()
         return buildList(count) {
             repeat(count) {
                 val kind = readByte()
@@ -2877,3 +2661,154 @@ private fun readIndex(offset: Int, size: Int, buffer: ByteBuffer): Int =
     }
 
 private fun alignToFour(size: Int): Int = (size + 3) and 3.inv()
+
+// Contract versions are upper bounds, in ascending order (CsWinRT ContractPlatforms).
+internal fun getContractPlatform(contractName: String, contractVersion: Int): String? =
+    CONTRACT_PLATFORM_VERSIONS[contractName]?.firstOrNull { it.first >= contractVersion }?.second
+
+private val CONTRACT_PLATFORM_VERSIONS = mapOf(
+    "Windows.AI.Actions.ActionsContract" to arrayOf(8 to "10.0.26100.0"),
+    "Windows.AI.Agents.AgentsContract" to arrayOf(2 to "10.0.26100.0"),
+    "Windows.AI.MachineLearning.MachineLearningContract" to arrayOf(
+        1 to "10.0.17763.0", 2 to "10.0.18362.0", 3 to "10.0.19041.0", 4 to "10.0.20348.0",
+        5 to "10.0.22000.0",
+    ),
+    "Windows.AI.MachineLearning.Preview.MachineLearningPreviewContract" to arrayOf(1 to "10.0.17134.0", 2 to "10.0.17763.0"),
+    "Windows.ApplicationModel.Activation.ActivatedEventsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Activation.ActivationCameraSettingsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Activation.ContactActivatedEventsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Activation.WebUISearchActivatedEventsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Background.BackgroundAlarmApplicationContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Calls.Background.CallsBackgroundContract" to arrayOf(
+        1 to "10.0.10586.0", 2 to "10.0.18362.0", 3 to "10.0.20348.0", 4 to "10.0.22621.0",
+    ),
+    "Windows.ApplicationModel.Calls.CallsPhoneContract" to arrayOf(
+        4 to "10.0.17763.0", 5 to "10.0.18362.0", 6 to "10.0.20348.0", 7 to "10.0.22621.0",
+    ),
+    "Windows.ApplicationModel.Calls.CallsVoipContract" to arrayOf(
+        1 to "10.0.10586.0", 2 to "10.0.16299.0", 3 to "10.0.17134.0", 4 to "10.0.17763.0",
+        5 to "10.0.26100.0",
+    ),
+    "Windows.ApplicationModel.Calls.LockScreenCallContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.CommunicationBlocking.CommunicationBlockingContract" to arrayOf(2 to "10.0.17763.0"),
+    "Windows.ApplicationModel.FullTrustAppContract" to arrayOf(1 to "10.0.15063.0", 2 to "10.0.22000.0"),
+    "Windows.ApplicationModel.Preview.InkWorkspace.PreviewInkWorkspaceContract" to arrayOf(1 to "10.0.15063.0"),
+    "Windows.ApplicationModel.Preview.Notes.PreviewNotesContract" to arrayOf(2 to "10.0.15063.0"),
+    "Windows.ApplicationModel.Preview.StartupAppsPreviewContract" to arrayOf(1 to "10.0.26100.0"),
+    "Windows.ApplicationModel.Resources.Management.ResourceIndexerContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.17763.0"),
+    "Windows.ApplicationModel.Search.Core.SearchCoreContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.Search.SearchContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.ApplicationModel.SocialInfo.SocialInfoContract" to arrayOf(1 to "10.0.14393.0", 2 to "10.0.15063.0"),
+    "Windows.ApplicationModel.StartupTaskContract" to arrayOf(
+        1 to "10.0.15063.0", 2 to "10.0.16299.0", 3 to "10.0.17134.0",
+    ),
+    "Windows.ApplicationModel.Wallet.WalletContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.22621.0"),
+    "Windows.Devices.Custom.CustomDeviceContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Devices.DevicesLowLevelContract" to arrayOf(2 to "10.0.14393.0", 3 to "10.0.15063.0"),
+    "Windows.Devices.Portable.PortableDeviceContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Devices.Power.PowerGridApiContract" to arrayOf(1 to "10.0.26100.0"),
+    "Windows.Devices.Printers.Extensions.ExtensionsContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.10586.0"),
+    "Windows.Devices.Printers.PrintersContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Devices.Scanners.ScannerDeviceContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Devices.SmartCards.SmartCardBackgroundTriggerContract" to arrayOf(3 to "10.0.16299.0"),
+    "Windows.Devices.SmartCards.SmartCardEmulatorContract" to arrayOf(5 to "10.0.16299.0", 6 to "10.0.17763.0"),
+    "Windows.Devices.Sms.LegacySmsApiContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Foundation.FoundationContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.15063.0", 4 to "10.0.19041.0",
+    ),
+    "Windows.Foundation.UniversalApiContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.14393.0", 4 to "10.0.15063.0",
+        5 to "10.0.16299.0", 6 to "10.0.17134.0", 7 to "10.0.17763.0", 8 to "10.0.18362.0",
+        10 to "10.0.19041.0", 12 to "10.0.20348.0", 14 to "10.0.22000.0", 15 to "10.0.22621.0",
+        19 to "10.0.26100.0",
+    ),
+    "Windows.Foundation.VelocityIntegration.VelocityIntegrationContract" to arrayOf(1 to "10.0.17134.0"),
+    "Windows.Gaming.Input.GamingInputPreviewContract" to arrayOf(1 to "10.0.15063.0", 2 to "10.0.22621.0"),
+    "Windows.Gaming.Preview.GamesEnumerationContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.16299.0"),
+    "Windows.Gaming.UI.GameChatOverlayContract" to arrayOf(1 to "10.0.15063.0"),
+    "Windows.Gaming.UI.GamingUIProviderContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Gaming.XboxLive.StorageApiContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Globalization.GlobalizationJapanesePhoneticAnalyzerContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Graphics.Printing3D.Printing3DContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.14393.0", 4 to "10.0.16299.0",
+    ),
+    "Windows.Management.Deployment.Preview.DeploymentPreviewContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Management.Deployment.SharedPackageContainerContract" to arrayOf(1 to "10.0.22000.0"),
+    "Windows.Management.Orchestration.OrchestrationContract" to arrayOf(1 to "10.0.10586.0"),
+    "Windows.Management.Update.Cluster.ClusterNativeUpdatingContract" to arrayOf(1 to "10.0.28000.0"),
+    "Windows.Management.Update.WindowsUpdateContract" to arrayOf(1 to "10.0.22621.0", 2 to "10.0.26100.0"),
+    "Windows.Management.Workplace.WorkplaceSettingsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Media.AppBroadcasting.AppBroadcastingContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Media.AppRecording.AppRecordingContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Media.Capture.AppBroadcastContract" to arrayOf(1 to "10.0.15063.0", 2 to "10.0.16299.0"),
+    "Windows.Media.Capture.AppCaptureContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.14393.0", 4 to "10.0.15063.0",
+    ),
+    "Windows.Media.Capture.AppCaptureMetadataContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Media.Capture.CameraCaptureUIContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Media.Capture.GameBarContract" to arrayOf(1 to "10.0.15063.0"),
+    "Windows.Media.Devices.CallControlContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Media.MediaControlContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Media.Playlists.PlaylistsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Media.Protection.ProtectionRenewalContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Networking.Connectivity.WwanContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.17134.0", 3 to "10.0.26100.0",
+    ),
+    "Windows.Networking.NetworkOperators.LegacyNetworkOperatorsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Networking.Sockets.ControlChannelTriggerContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.15063.0", 3 to "10.0.17134.0",
+    ),
+    "Windows.Networking.XboxLive.XboxLiveSecureSocketsContract" to arrayOf(1 to "10.0.16299.0"),
+    "Windows.Perception.Automation.Core.PerceptionAutomationCoreContract" to arrayOf(1 to "10.0.15063.0"),
+    "Windows.Security.EnterpriseData.EnterpriseDataContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.14393.0", 4 to "10.0.15063.0",
+        5 to "10.0.16299.0",
+    ),
+    "Windows.Security.ExchangeActiveSyncProvisioning.EasContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.Security.Isolation.IsolatedWindowsEnvironmentContract" to arrayOf(
+        1 to "10.0.19041.0", 3 to "10.0.20348.0", 4 to "10.0.22621.0", 5 to "10.0.26100.0",
+    ),
+    "Windows.Services.Maps.GuidanceContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.16299.0",
+    ),
+    "Windows.Services.Maps.LocalSearchContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.10586.0", 3 to "10.0.15063.0", 4 to "10.0.16299.0",
+    ),
+    "Windows.Services.Store.StoreContract" to arrayOf(
+        1 to "10.0.14393.0", 2 to "10.0.15063.0", 3 to "10.0.17134.0", 4 to "10.0.17763.0",
+    ),
+    "Windows.Services.TargetedContent.TargetedContentContract" to arrayOf(1 to "10.0.15063.0"),
+    "Windows.Storage.Provider.CloudFilesContract" to arrayOf(
+        1 to "10.0.16299.0", 2 to "10.0.17134.0", 3 to "10.0.17763.0", 4 to "10.0.19041.0",
+        6 to "10.0.20348.0", 7 to "10.0.22621.0",
+    ),
+    "Windows.System.Power.Thermal.PowerThermalApiContract" to arrayOf(1 to "10.0.26100.0"),
+    "Windows.System.Profile.PlatformAutomaticAppSignInContract" to arrayOf(1 to "10.0.19041.0"),
+    "Windows.System.Profile.ProfileHardwareTokenContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.System.Profile.ProfileRetailInfoContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.System.Profile.ProfileSharedModeContract" to arrayOf(1 to "10.0.14393.0", 2 to "10.0.15063.0"),
+    "Windows.System.Profile.SystemManufacturers.SystemManufacturersContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.16299.0", 3 to "10.0.17763.0",
+    ),
+    "Windows.System.SystemManagementContract" to arrayOf(6 to "10.0.17763.0", 7 to "10.0.19041.0"),
+    "Windows.System.UserProfile.UserProfileContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.16299.0"),
+    "Windows.System.UserProfile.UserProfileLockScreenContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.UI.ApplicationSettings.ApplicationsSettingsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.UI.Core.AnimationMetrics.AnimationMetricsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.UI.Core.CoreWindowDialogsContract" to arrayOf(1 to "10.0.10240.0"),
+    "Windows.UI.Input.Preview.Text.PreviewTextContract" to arrayOf(1 to "10.0.26100.0"),
+    "Windows.UI.Shell.CompanionWindows.CompanionWindowsContract" to arrayOf(1 to "10.0.26100.0"),
+    "Windows.UI.Shell.SecurityAppManagerContract" to arrayOf(1 to "10.0.17763.0"),
+    "Windows.UI.Shell.Tasks.AppTaskContract" to arrayOf(2 to "10.0.26100.0"),
+    "Windows.UI.Shell.WindowTabManagerContract" to arrayOf(1 to "10.0.22621.0"),
+    "Windows.UI.UIAutomation.UIAutomationContract" to arrayOf(1 to "10.0.20348.0", 2 to "10.0.22000.0"),
+    "Windows.UI.ViewManagement.ViewManagementViewScalingContract" to arrayOf(1 to "10.0.14393.0"),
+    "Windows.UI.Xaml.Core.Direct.XamlDirectContract" to arrayOf(
+        1 to "10.0.17763.0", 2 to "10.0.18362.0", 3 to "10.0.20348.0", 5 to "10.0.22000.0",
+    ),
+    "Windows.UI.Xaml.Hosting.HostingContract" to arrayOf(
+        1 to "10.0.10240.0", 2 to "10.0.16299.0", 3 to "10.0.17763.0", 4 to "10.0.18362.0",
+        5 to "10.0.22000.0",
+    ),
+    "Windows.Web.Http.Diagnostics.HttpDiagnosticsContract" to arrayOf(1 to "10.0.10240.0", 2 to "10.0.15063.0"),
+)

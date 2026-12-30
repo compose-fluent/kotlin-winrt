@@ -14,81 +14,82 @@ data class WinRTProjectedAttributeDescriptor(
 
 class WinRTMetadataProjectionAttributeResolver {
     fun resolve(
+        definition: WinRTAttributedDefinition,
+        enablePlatformAttributes: Boolean = true,
+    ): List<WinRTProjectedAttributeDescriptor> = resolve(
+        definition.customAttributes,
+        enablePlatformAttributes,
+        (definition as? WinRTTypeDefinition)?.availability?.contractVersion?.platformVersion,
+    )
+
+    fun resolve(
         attributes: List<WinRTCustomAttributeDefinition>,
         enablePlatformAttributes: Boolean = true,
         contractPlatformVersion: String? = null,
     ): List<WinRTProjectedAttributeDescriptor> {
+        if (attributes.isEmpty()) return emptyList()
         var allowMultiple = false
-        val projected = linkedMapOf<String, WinRTProjectedAttributeDescriptor>()
-        attributes.forEach { attribute ->
+        var usage: WinRTProjectedAttributeDescriptor? = null
+        var hasPlatform = false
+        val projected = ArrayList<WinRTProjectedAttributeDescriptor>(attributes.size)
+        for (attribute in attributes) {
             val shortName = attribute.shortAttributeName()
-            if (shortName in SKIPPED_ATTRIBUTE_NAMES) {
-                return@forEach
-            }
+            if (shortName in SKIPPED_ATTRIBUTE_NAMES) continue
             if (attribute.typeName.startsWith("Windows.Foundation.Metadata.")) {
-                if (shortName == "AllowMultiple") {
-                    allowMultiple = true
-                    return@forEach
-                }
-                if (shortName !in PROJECTED_METADATA_ATTRIBUTE_NAMES) {
-                    return@forEach
-                }
+                if (shortName == "AllowMultiple") allowMultiple = true
+                if (!projectsMetadataAttribute(shortName)) continue
             }
-            if (enablePlatformAttributes && shortName == "ContractVersion" && attribute.fixedArguments.size >= 2) {
-                platformAttribute(attribute, contractPlatformVersion)?.let { platform ->
-                    projected[platform.projectedTypeName] = platform
+            if (enablePlatformAttributes && !hasPlatform && shortName == "ContractVersion") {
+                platformAttribute(attribute, contractPlatformVersion)?.let {
+                    projected.add(it)
+                    hasPlatform = true
                 }
             }
-            val projectedName = if (shortName == "AttributeUsage") {
-                "System.AttributeUsage"
-            } else {
-                attribute.typeName.removeSuffix("Attribute")
+            val isUsage = shortName == "AttributeUsage"
+            val projectedName = if (isUsage) "System.AttributeUsage" else attribute.typeName.removeSuffix("Attribute")
+            if (projectedName == SUPPORTED_OS_PLATFORM) {
+                if (hasPlatform) continue
+                hasPlatform = true
             }
-            projected[projectedName] = WinRTProjectedAttributeDescriptor(
+            val descriptor = WinRTProjectedAttributeDescriptor(
                 metadataTypeName = attribute.typeName,
                 projectedTypeName = projectedName,
                 arguments = attribute.fixedArguments,
                 namedArguments = attribute.namedArguments,
+                isPlatformAttribute = projectedName == SUPPORTED_OS_PLATFORM,
             )
+            if (isUsage) usage = descriptor else projected.add(descriptor)
         }
-        if (allowMultiple) {
-            val usage = projected["System.AttributeUsage"]
-            if (usage != null && usage.namedArguments.none { it.name == "AllowMultiple" }) {
-                projected["System.AttributeUsage"] = usage.copy(
-                    namedArguments = usage.namedArguments + WinRTCustomAttributeNamedArgument(
-                        name = "AllowMultiple",
-                        value = WinRTCustomAttributeValue.BooleanValue(true),
-                    ),
-                )
+        // Keep the single usage declaration first and all repeatable applications in metadata order.
+        if (usage != null || allowMultiple) {
+            val named = usage?.namedArguments.orEmpty()
+            val multiple = allowMultiple || named.any {
+                it.name == "AllowMultiple" && (it.value as? WinRTCustomAttributeValue.BooleanValue)?.value == true
             }
+            projected.add(0, WinRTProjectedAttributeDescriptor(
+                metadataTypeName = usage?.metadataTypeName ?: "System.AttributeUsageAttribute",
+                projectedTypeName = "System.AttributeUsage",
+                arguments = usage?.arguments ?: listOf(WinRTCustomAttributeValue.EnumValue("System.AttributeTargets", 0x7fff)),
+                namedArguments = named.filterNot { it.name == "AllowMultiple" } +
+                    WinRTCustomAttributeNamedArgument("AllowMultiple", WinRTCustomAttributeValue.BooleanValue(multiple)),
+            ))
         }
-        val usage = projected["System.AttributeUsage"]
-        if (usage != null && usage.namedArguments.none { it.name == "AllowMultiple" }) {
-            projected["System.AttributeUsage"] = usage.copy(
-                namedArguments = usage.namedArguments + WinRTCustomAttributeNamedArgument(
-                    name = "AllowMultiple",
-                    value = WinRTCustomAttributeValue.BooleanValue(false),
-                ),
-            )
-        }
-        return projected.values.sortedBy(WinRTProjectedAttributeDescriptor::projectedTypeName)
+        return projected
     }
 
     private fun platformAttribute(
         attribute: WinRTCustomAttributeDefinition,
         contractPlatformVersion: String?,
     ): WinRTProjectedAttributeDescriptor? {
-        val contractName = attribute.fixedArguments.getOrNull(0)?.stringValue ?: return null
-        val version = (attribute.fixedArguments.getOrNull(1) as? WinRTCustomAttributeValue.IntegralValue)?.value ?: return null
-        val majorVersion = version ushr 16
-        val platform = contractName.substringAfter("Windows.Foundation.", missingDelimiterValue = "")
-            .substringBefore("ApiContract")
-            .ifBlank { "Windows" }
-        val platformName = contractPlatformVersion?.let { "Windows$it" } ?: "$platform$majorVersion"
+        if (attribute.fixedArguments.size != 2) return null
+        val name = attribute.fixedArguments[0].stringValue ?: return null
+        val version = attribute.fixedArguments.integralAt(1) ?: return null
+        val platform = contractPlatformVersion?.takeIf(String::isNotBlank)
+            ?: getContractPlatform(name, (version ushr 16).toInt()) ?: return null
         return WinRTProjectedAttributeDescriptor(
             metadataTypeName = attribute.typeName,
-            projectedTypeName = "System.Runtime.Versioning.SupportedOSPlatform",
-            arguments = listOf(WinRTCustomAttributeValue.StringValue(platformName)),
+            projectedTypeName = SUPPORTED_OS_PLATFORM,
+            arguments = listOf(WinRTCustomAttributeValue.StringValue("Windows$platform")),
             namedArguments = emptyList(),
             isPlatformAttribute = true,
         )
@@ -97,9 +98,14 @@ class WinRTMetadataProjectionAttributeResolver {
     private fun WinRTCustomAttributeDefinition.shortAttributeName(): String =
         typeName.substringAfterLast('.').removeSuffix("Attribute")
 
-    private companion object {
+    internal companion object {
+        fun projectsMetadataAttribute(shortName: String): Boolean = shortName in PROJECTED_METADATA_ATTRIBUTE_NAMES
+
+        private const val SUPPORTED_OS_PLATFORM = "System.Runtime.Versioning.SupportedOSPlatform"
         private val SKIPPED_ATTRIBUTE_NAMES = setOf("GCPressure", "Guid", "Flags", "ProjectionInternal")
         private val PROJECTED_METADATA_ATTRIBUTE_NAMES = setOf(
+            "CreateFromString",
+            "ApiContract",
             "DefaultOverload",
             "Overload",
             "AttributeUsage",
@@ -122,6 +128,7 @@ private fun renderAttributeValue(value: WinRTCustomAttributeValue): String =
     }
 
 private fun renderEnumAttributeValue(value: WinRTCustomAttributeValue.EnumValue): String {
+    if (value.enumTypeName == "System.AttributeTargets" && value.value == 0x7fffL) return "System.AttributeTargets.All"
     if (value.enumTypeName == "Windows.Foundation.Metadata.AttributeTargets") {
         val flags = listOf(
             0x1L to "Delegate",
@@ -150,8 +157,9 @@ private fun String.escapeAttributeString(): String =
 fun WinRTTypeDefinition.projectedAttributes(
     enablePlatformAttributes: Boolean = true,
 ): List<WinRTProjectedAttributeDescriptor> =
-    WinRTMetadataProjectionAttributeResolver().resolve(
-        customAttributes,
-        enablePlatformAttributes,
-        availability.contractVersion?.platformVersion,
-    )
+    WinRTMetadataProjectionAttributeResolver().resolve(this, enablePlatformAttributes)
+
+fun WinRTAttributedDefinition.projectedAttributes(
+    enablePlatformAttributes: Boolean = true,
+): List<WinRTProjectedAttributeDescriptor> =
+    WinRTMetadataProjectionAttributeResolver().resolve(this, enablePlatformAttributes)
