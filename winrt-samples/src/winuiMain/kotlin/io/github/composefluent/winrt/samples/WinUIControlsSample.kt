@@ -119,7 +119,7 @@ class WinUIControlsApp : Application(), AutoCloseable {
         println("winui-controls: install resources dictionary")
         val resources = checkNotNull(application.resources)
         println("winui-controls: install resources merged dictionaries")
-        val mergedDictionaries = checkNotNull(resources.mergedDictionaries)
+        val mergedDictionaries = resources.mergedDictionaries
         println("winui-controls: install resources create controls resources")
         val controlsResources = loadXamlControlsResources()
         println("winui-controls: install resources add")
@@ -144,13 +144,13 @@ class WinUIControlsApp : Application(), AutoCloseable {
         println("winui-controls: create StackPanel")
         val root = StackPanel()
         println("winui-controls: set StackPanel padding")
-        root.padding = Thickness(32.0, 32.0, 32.0, 32.0)
+        root.padding = Thickness(32.0)
         println("winui-controls: set StackPanel spacing")
         root.spacing = 16.0
         if (winRTSampleOption("kotlin.winrt.samples.minimalWinUISurface")) {
             return root
         }
-        val rootChildren = checkNotNull(root.children) { "Expected StackPanel children collection." }
+        val rootChildren = root.children
 
         println("winui-controls: add label")
         rootChildren.add(label("WinUI 3 controls"))
@@ -179,7 +179,7 @@ class WinUIControlsApp : Application(), AutoCloseable {
         rootChildren.add(ComboBox().apply {
             width = 320.0
             if (!skipObjectContent) {
-                val comboBoxItems = checkNotNull(items) { "Expected ComboBox items collection." }
+                val comboBoxItems = items
                 comboBoxItems.add("Compact")
                 comboBoxItems.add("Comfortable")
                 comboBoxItems.add("Expanded")
@@ -190,7 +190,7 @@ class WinUIControlsApp : Application(), AutoCloseable {
             width = 320.0
             height = 140.0
             if (!skipObjectContent) {
-                val listViewItems = checkNotNull(items) { "Expected ListView items collection." }
+                val listViewItems = items
                 listViewItems.add("TextBox")
                 listViewItems.add("ToggleSwitch")
                 listViewItems.add("Slider")
@@ -245,7 +245,7 @@ class WinUIControlsApp : Application(), AutoCloseable {
             button.content = "Open menu flyout"
         }
         val menuFlyout = MenuFlyout()
-        val menuItems = checkNotNull(menuFlyout.items) { "Expected MenuFlyout items collection." }
+        val menuItems = menuFlyout.items
         menuItems.add(MenuFlyoutItem().apply {
             text = "MenuFlyout.ShowAt"
         })

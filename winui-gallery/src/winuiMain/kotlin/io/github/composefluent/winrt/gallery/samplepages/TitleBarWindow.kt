@@ -17,7 +17,7 @@ internal class TitleBarWindow : Window() {
     override fun initializeComponent() {
         super.initializeComponent(); GalleryWindows.track(this); ready = true; extendsContentIntoTitleBar = true
         appWindow?.titleBar?.preferredHeightOption = TitleBarHeightOption.Tall; setTitleBar(titleBar); appWindow?.setIcon("Assets/Tiles/GalleryIcon.ico")
-        navView.selectedItem = navView.menuItems!!.firstOrNull()
+        navView.selectedItem = navView.menuItems.firstOrNull()
     }
     private fun TitleBar_PaneToggleRequested(sender: TitleBar?, args: Any?) { navView.isPaneOpen = !navView.isPaneOpen }
     private fun TitleBar_BackRequested(sender: TitleBar?, args: Any?) { if (navFrame.canGoBack) navFrame.goBack() }

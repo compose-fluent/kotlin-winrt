@@ -36,8 +36,8 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
                     cameraSourceComboBox.selectedIndex = 0
                 }
                 if (!snapshotsExpanded) {
-                    snapshotsExpanded = true; val viewer = captureContainer.children!!.removeAt(0)
-                    captureContainer.children!!.add(ExpandToFillContainer().apply { children!!.add(viewer) })
+                    snapshotsExpanded = true; val viewer = captureContainer.children.removeAt(0)
+                    captureContainer.children.add(ExpandToFillContainer().apply { children.add(viewer) })
                 }
                 kotlinx.coroutines.awaitCancellation()
             } finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cameraLock.withLock { generation++; captureElement.source = null; releaseCapture() } } }
@@ -61,8 +61,8 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
                     streamingCaptureMode = windows.media.capture.StreamingCaptureMode.Video; memoryPreference = windows.media.capture.MediaCaptureMemoryPreference.Cpu
                 })!!.await()
                 if (request != generation) return@withLock
-                val info = sourceGroup.sourceInfos!!.firstOrNull { it!!.sourceKind == windows.media.capture.frames.MediaFrameSourceKind.Color } ?: sourceGroup.sourceInfos!!.first()
-                previewSource = windows.media.core.MediaSource.createFromMediaFrameSource(checkNotNull(checkNotNull(candidate.frameSources)[info!!.id]))
+                val info = sourceGroup.sourceInfos.firstOrNull { it!!.sourceKind == windows.media.capture.frames.MediaFrameSourceKind.Color } ?: sourceGroup.sourceInfos.first()
+                previewSource = windows.media.core.MediaSource.createFromMediaFrameSource(checkNotNull(candidate.frameSources[info!!.id]))
                 captureElement.source = previewSource; mediaCapture = candidate; attached = true; captureButton.isEnabled = true
             } finally { if (!attached) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Default) { candidate.close() } }
         }
@@ -87,7 +87,7 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
         windows.storage.streams.InMemoryRandomAccessStream().use { stream ->
             capture.capturePhotoToStreamAsync(windows.media.mediaproperties.ImageEncodingProperties.createJpeg(), stream)!!.await(); stream.seek(0uL)
             val bitmap = microsoft.ui.xaml.media.imaging.BitmapImage(); bitmap.setSourceAsync(stream)!!.await()
-            snapshots.children!!.add(0, Image().apply { source = bitmap }); capturedText.visibility = Visibility.Visible
+            snapshots.children.add(0, Image().apply { source = bitmap }); capturedText.visibility = Visibility.Visible
             announce(captureButton, "Photo successfully captured.", "CameraPreviewSampleCaptureNotificationId")
         }
     } } }

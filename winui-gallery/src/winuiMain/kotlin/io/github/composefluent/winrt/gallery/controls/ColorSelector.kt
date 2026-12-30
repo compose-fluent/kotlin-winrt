@@ -20,7 +20,7 @@ internal class ColorSelector : UserControl() {
     private fun ColorPicker_ColorChanged(sender: ColorPicker?, args: ColorChangedEventArgs?) { requireNotNull(args);  if (ready && Color != args.newColor) Color = args.newColor }
     private fun UpdateVisual(color: Color) { if (!ready) return; CurrentColor.background = SolidColorBrush(color); if (ColorPicker.color != color) ColorPicker.color = color }
     companion object {
-        val ColorProperty: DependencyProperty = DependencyProperty.register("Color",Color::class,ColorSelector::class,PropertyMetadata(Color(0u,0u,0u,0u),PropertyChangedCallback { value,args ->
+        val ColorProperty: DependencyProperty = DependencyProperty.register("Color",Color::class,ColorSelector::class,PropertyMetadata(Color.fromArgb(0u),PropertyChangedCallback { value,args ->
             val selector = checkNotNull(value).asWinRT<ColorSelector>(); val color = args!!.newValue as Color
             selector.UpdateVisual(color); selector.handlers.toList().forEach { it(selector,color) }
         }))!!

@@ -18,7 +18,7 @@ internal class ProgressRingPage : Page() {
     private fun applyBackground(box: ComboBox) {
         val first = box == BackgroundComboBox1
         val gray = box.selectedItem == "LightGray"
-        (if (first) ProgressRing1 else ProgressRing2).background = SolidColorBrush(if (gray) rgb(0xD3D3D3u) else windows.ui.Color(0u, 0u, 0u, 0u))
+        (if (first) ProgressRing1 else ProgressRing2).background = SolidColorBrush(if (gray) rgb(0xD3D3D3u) else windows.ui.Color.fromArgb(0u))
         (if (first) RevealBackgroundProperty1 else RevealBackgroundProperty2).IsEnabled = gray
     }
     private fun Background_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { if (ready) applyBackground(checkNotNull(sender).asWinRT<ComboBox>()) }

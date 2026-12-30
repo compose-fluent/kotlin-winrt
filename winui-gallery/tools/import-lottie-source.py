@@ -33,7 +33,7 @@ body = re.sub(r'^        ', '    ', body, flags=re.M)
 body = body.replace('TimeSpan.FromTicks(c_durationTicks)', '5_967_000_000L.nanoseconds')
 body = re.sub(r'new (Vector2|Vector3|Matrix3x2)\(([^()]*)\)', lambda m: m[1] + '(' + ', '.join((v.strip().removesuffix('F') + 'f') for v in m[2].split(',')) + ')', body)
 body = re.sub(r'new (\w+)\(', r'\1(', body)
-body = re.sub(r'Microsoft.UI.ColorHelper.FromArgb\(([^)]+)\)', lambda m: 'Color(' + ', '.join(v.strip() + 'u' for v in m[1].split(',')) + ')', body)
+body = re.sub(r'Microsoft.UI.ColorHelper.FromArgb\(([^)]+)\)', lambda m: 'Color.fromArgb(0x' + ''.join(f'{int(v, 0):02X}' for v in m[1].split(',')) + 'u)', body)
 # Lift C# assignment expressions into Kotlin's also to preserve cache writes.
 body = re.sub(r'var result = (_\w+) = (.*);', r'val result = \2.also { \1 = it }', body)
 body = re.sub(r'return (_\w+) = (.*);', r'return \2.also { \1 = it }', body)
@@ -55,10 +55,9 @@ for match in re.finditer(r'(?:_c|CanvasGeometry)\.create\w*\(', body):
     factory_ends.append(index)
 for index in reversed(factory_ends):
     body = body[:index] + '!!' + body[index:]
-# These collections/property sets are created with their owning composition
-# object. The projection keeps reference properties nullable at the ABI boundary.
-body = re.sub(r'\.(shapes|children|properties)\.', r'.\1!!.', body)
-body = re.sub(r'(val \w+ = )(\w+\.(?:shapes|children|properties))(?=;|\s*$)', r'\1checkNotNull(\2)', body, flags=re.M)
+# VisualCollection is iterable only and CompositionPropertySet is not an IMap.
+body = re.sub(r'\.(children|properties)\.', r'.\1!!.', body)
+body = re.sub(r'(val \w+ = )(\w+\.(?:children|properties))(?=;|\s*$)', r'\1checkNotNull(\2)', body, flags=re.M)
 body = re.sub(r'(tryGetAnimationController\([^\n]*?\))', r'\1!!', body)
 body = re.sub(r'(?<=\d)F\b', 'f', body)
 # Composition scalar properties and keyframes use floats; StepCount uses UInt.

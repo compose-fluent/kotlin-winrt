@@ -24,7 +24,7 @@ internal class NavigationViewPage : Page() {
         Category("Category 4", "This is category 4", Symbol.Mail)))
     override fun initializeComponent() {
         super.initializeComponent(); ready = true
-        listOf(nvSample2, nvSample5, nvSample6, nvSample7, nvSample8, nvSample9).forEach { it.selectedItem = it.menuItems!!.firstOrNull() }
+        listOf(nvSample2, nvSample5, nvSample6, nvSample7, nvSample8, nvSample9).forEach { it.selectedItem = it.menuItems.firstOrNull() }
         nvSample4.selectedItem = Categories.first()
         setASBSubstitutionString()
         nvSample2.updateLayout()

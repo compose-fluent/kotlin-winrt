@@ -22,7 +22,8 @@ lines = [
     '',
     'internal fun githubIcon() = PathIcon().apply {',
     '    data = PathGeometry().apply {',
-    '        figures.add(PathFigure().apply {',
+    '        checkNotNull(figures).add(PathFigure().apply {',
+    '            val segments = checkNotNull(this.segments)',
 ]
 def number(value):
     return f'{value:.6f}'.rstrip('0').rstrip('.') + 'f'

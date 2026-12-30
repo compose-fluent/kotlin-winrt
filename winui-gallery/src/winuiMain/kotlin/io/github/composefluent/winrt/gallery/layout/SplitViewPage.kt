@@ -24,7 +24,7 @@ internal class SplitViewPage : Page() {
     private fun togglePaneButton_CheckedChanged(sender: Any?, args: RoutedEventArgs?) { UpdateNavLinkItemLayout() }
     private fun displayModeCombobox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
         if (!ready) return
-        splitView.displayMode = when (args.addedItems!!.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "CompactInline" -> SplitViewDisplayMode.CompactInline; "Overlay" -> SplitViewDisplayMode.Overlay; "CompactOverlay" -> SplitViewDisplayMode.CompactOverlay; else -> SplitViewDisplayMode.Inline }
+        splitView.displayMode = when (args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "CompactInline" -> SplitViewDisplayMode.CompactInline; "Overlay" -> SplitViewDisplayMode.Overlay; "CompactOverlay" -> SplitViewDisplayMode.CompactOverlay; else -> SplitViewDisplayMode.Inline }
     }
-    private fun paneBackgroundCombobox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) args.addedItems!!.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()?.let { VisualStateManager.goToState(this, it, false) } }
+    private fun paneBackgroundCombobox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()?.let { VisualStateManager.goToState(this, it, false) } }
 }

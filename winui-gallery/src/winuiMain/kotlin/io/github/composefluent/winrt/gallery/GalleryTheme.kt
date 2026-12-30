@@ -162,9 +162,9 @@ internal object GalleryTheme {
 
     private fun lookupThemeResource(dictionary: ResourceDictionary, key: String, theme: String): Any? {
         val variants = dictionary.themeDictionaries
-        val selected = if (variants!!.containsKey(theme)) variants[theme] else variants["Default"]
+        val selected = if (variants.containsKey(theme)) variants[theme] else variants["Default"]
         selected?.asWinRT<ResourceDictionary>()?.let { lookup(it, key) }?.let { return it }
-        for (merged in dictionary.mergedDictionaries!!.reversed()) {
+        for (merged in dictionary.mergedDictionaries.reversed()) {
             lookupThemeResource(merged!!.asWinRT<ResourceDictionary>(), key, theme)?.let { return it }
         }
         return null

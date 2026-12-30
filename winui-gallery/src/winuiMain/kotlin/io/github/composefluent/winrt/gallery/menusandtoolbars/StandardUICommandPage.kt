@@ -36,7 +36,7 @@ internal class StandardUICommandPage : Page() {
     private fun ListViewRight_ContainerContentChanging(sender: ListViewBase?, args: ContainerContentChangingEventArgs?) { requireNotNull(args);
         val data = args.item as? ListItemData ?: return
         val flyout = MenuFlyout().apply {
-            items!!.add(MenuFlyoutItem().apply { command = data.Command })
+            checkNotNull(items).add(MenuFlyoutItem().apply { command = data.Command })
             opened.add { _, _ -> target?.asWinRT<ListViewItem>()?.isSelected = true }
         }
         args.itemContainer?.contextFlyout = flyout

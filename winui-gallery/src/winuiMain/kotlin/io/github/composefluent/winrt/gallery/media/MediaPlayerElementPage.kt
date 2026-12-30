@@ -33,7 +33,7 @@ internal class MediaPlayerElementPage : Page() {
 // #if WINUI3
             val picker = FileOpenPicker(checkNotNull(checkNotNull(Player1.xamlRoot).contentIslandEnvironment).appWindowId)
 // #else
-            val picker = FileOpenPicker().apply { fileTypeFilter!!.add("*") }
+            val picker = FileOpenPicker().apply { fileTypeFilter.add("*") }
 // #endif
             val file = picker.pickSingleFileAsync()!!.await() ?: return@launch
             Player1.mediaPlayer?.pause()

@@ -28,15 +28,15 @@ internal class UWPActivationPage : Page() {
         registerScheduledTask("KotlinGallery.SystemTrigger", SystemTrigger(SystemTriggerType.TimeZoneChange, true))
     } }
     private fun Clear_Click(sender: Any?, args: RoutedEventArgs?) {
-        BackgroundTaskRegistration.allTasks?.values?.filter { it?.name?.startsWith("KotlinGallery.") == true }
-            ?.forEach { it?.unregister(true) }
+        BackgroundTaskRegistration.allTasks.values.filter { it?.name?.startsWith("KotlinGallery.") == true }
+            .forEach { it?.unregister(true) }
         Status.text = "Gallery background tasks removed."
     }
     private suspend fun registerScheduledTask(name: String, trigger: IBackgroundTrigger, entryPoint: String? = null) {
         val access = checkNotNull(BackgroundExecutionManager.requestAccessAsync()).await()
         val receiptKey = if (entryPoint == null) "LastBackgroundActivation" else "LastOutOfProcessBackgroundActivation"
         GalleryPreferences.put(receiptKey, "")
-        BackgroundTaskRegistration.allTasks?.values?.filter { it?.name == name }?.forEach { it?.unregister(true) }
+        BackgroundTaskRegistration.allTasks.values.filter { it?.name == name }.forEach { it?.unregister(true) }
         val registration = checkNotNull(BackgroundTaskBuilder().apply {
             this.name = name
             if (entryPoint != null) taskEntryPoint = entryPoint
@@ -74,7 +74,7 @@ internal class UWPActivationPage : Page() {
             Status.text = "Background access: $access"
             return@launch
         }
-        BackgroundTaskRegistration.allTasks?.values?.filter { it?.name == taskName }?.forEach { it?.unregister(true) }
+        BackgroundTaskRegistration.allTasks.values.filter { it?.name == taskName }.forEach { it?.unregister(true) }
         val trigger = ApplicationTrigger()
         val registration = checkNotNull(BackgroundTaskBuilder().apply {
             name = taskName

@@ -15,7 +15,7 @@ internal fun proceduralHelmet(compositor: Compositor): ContainerVisual {
         val shape = compositor.createRoundedRectangleGeometry()!!.apply { size = Vector2(width, height); cornerRadius = Vector2(radius, radius) }
         checkNotNull(helmet.children).insertAtTop(compositor.createShapeVisual()!!.apply {
             size = Vector2(width, height); offset = Vector3(x, y, z)
-            checkNotNull(shapes).add(compositor.createSpriteShape(shape)!!.apply { fillBrush = compositor.createColorBrush(rgb(color))!! })
+            shapes.add(compositor.createSpriteShape(shape)!!.apply { fillBrush = compositor.createColorBrush(rgb(color))!! })
         })
     }
     // Layered shell gives the original procedural model depth under rotation.

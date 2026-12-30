@@ -23,9 +23,9 @@ internal class CreateMultipleWindowsPage : Page() {
             this.content = StackPanel().apply {
                 margin = inset(24.0)
                 spacing = 16.0
-                children!!.add(TextBlock().apply { text = "UWP secondary window"; fontSize = 24.0 })
-                children!!.add(TextBox().apply { header = "Independent window content"; placeholderText = "Type here" })
-                children!!.add(Button().apply {
+                children.add(TextBlock().apply { text = "UWP secondary window"; fontSize = 24.0 })
+                children.add(TextBox().apply { header = "Independent window content"; placeholderText = "Type here" })
+                children.add(Button().apply {
                     this.content = "Close this window"
                     click.add { _, _ -> window.closeAsync() }
                 })

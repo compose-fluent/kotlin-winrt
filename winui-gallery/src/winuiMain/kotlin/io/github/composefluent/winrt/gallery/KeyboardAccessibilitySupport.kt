@@ -12,7 +12,7 @@ import windows.system.VirtualKey
 import windows.ui.text.FontWeight
 
 internal fun accessibleHeading(text: String, level: Int = 2) = label(text, if (level == 2) 20.0 else 14.0).apply {
-    margin = Thickness(0.0, 20.0, 0.0, 0.0); fontWeight = FontWeight(600u)
+    margin = Thickness(0.0, 20.0, 0.0, 0.0); fontWeight = FontWeight.semiBold
     AutomationProperties.setHeadingLevel(this, if (level == 2) AutomationHeadingLevel.Level2 else AutomationHeadingLevel.Level3)
 }
 

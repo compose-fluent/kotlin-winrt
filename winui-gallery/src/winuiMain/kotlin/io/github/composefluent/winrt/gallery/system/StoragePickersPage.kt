@@ -31,7 +31,7 @@ internal class StoragePickersPage : Page() {
 // #else
     private fun AddFilters(picker: windows.storage.pickers.FileOpenPicker, combo: ComboBox) {
 // #endif
-        when (combo.selectedItem?.asWinRT<ComboBoxItem>()?.tag?.toString()) { ".txt" -> picker.fileTypeFilter!!.add(".txt"); "images" -> { picker.fileTypeFilter!!.add(".jpg"); picker.fileTypeFilter!!.add(".png") }; else -> picker.fileTypeFilter!!.add("*") }
+        when (combo.selectedItem?.asWinRT<ComboBoxItem>()?.tag?.toString()) { ".txt" -> picker.fileTypeFilter.add(".txt"); "images" -> { picker.fileTypeFilter.add(".jpg"); picker.fileTypeFilter.add(".png") }; else -> picker.fileTypeFilter.add("*") }
     }
     private fun ComboBoxItemToFileFilter(value: Any?): String = when (value?.asWinRT<ComboBoxItem>()?.tag?.toString()) {
         ".txt" -> "\n        picker.fileTypeFilter.add(\".txt\")"
@@ -98,9 +98,9 @@ internal class StoragePickersPage : Page() {
 // #else
             val picker = windows.storage.pickers.FileSavePicker().apply {
 // #endif
-                if (TxtCheckBox.isChecked == true) fileTypeChoices!!["Text Files"] = mutableListOf(".txt")
-                if (JsonCheckBox.isChecked == true) fileTypeChoices!!["JSON Files"] = mutableListOf(".json")
-                if (XmlCheckBox.isChecked == true) fileTypeChoices!!["XML Files"] = mutableListOf(".xml")
+                if (TxtCheckBox.isChecked == true) fileTypeChoices["Text Files"] = mutableListOf(".txt")
+                if (JsonCheckBox.isChecked == true) fileTypeChoices["JSON Files"] = mutableListOf(".json")
+                if (XmlCheckBox.isChecked == true) fileTypeChoices["XML Files"] = mutableListOf(".xml")
                 defaultFileExtension = DefaultExtensionComboBox.selectedItem.toString(); suggestedFileName = SuggestedFileNameTextBox.text
 // #if WINUI3
                 commitButtonText = CommitButtonTextTextBox3.text; suggestedFolder = SuggestedFolderTextBox.text
@@ -133,7 +133,7 @@ internal class StoragePickersPage : Page() {
 // #if WINUI3
             val picker = microsoft.windows.storage.pickers.FolderPicker(WindowId()).apply {
 // #else
-            val picker = windows.storage.pickers.FolderPicker().apply { fileTypeFilter!!.add("*") }.apply {
+            val picker = windows.storage.pickers.FolderPicker().apply { fileTypeFilter.add("*") }.apply {
 // #endif
                 commitButtonText = CommitButtonTextTextBox4.text
 // #if WINUI3
@@ -158,7 +158,7 @@ internal class StoragePickersPage : Page() {
 // #if WINUI3
             val folder = microsoft.windows.storage.pickers.FolderPicker(WindowId()).apply { commitButtonText = "Select folder" }.pickSingleFolderAsync()!!.await()
 // #else
-            val folder = windows.storage.pickers.FolderPicker().apply { fileTypeFilter!!.add("*") }.apply { commitButtonText = "Select folder" }.pickSingleFolderAsync()!!.await()
+            val folder = windows.storage.pickers.FolderPicker().apply { fileTypeFilter.add("*") }.apply { commitButtonText = "Select folder" }.pickSingleFolderAsync()!!.await()
 // #endif
             if (folder != null) SuggestedFolderTextBox.text = folder.path
             announce(button, folder?.let { "Folder selected: ${it.path}" } ?: "No folder selected", "SuggestedFolderNotificationId")
@@ -169,9 +169,9 @@ internal class StoragePickersPage : Page() {
         val button = checkNotNull(sender).asWinRT<Button>(); button.isEnabled = false
         tasks.launch { try {
 // #if WINUI3
-            val selected = microsoft.windows.storage.pickers.FileOpenPicker(WindowId()).apply { fileTypeFilter!!.add("*") }.pickSingleFileAsync()!!.await()
+            val selected = microsoft.windows.storage.pickers.FileOpenPicker(WindowId()).apply { fileTypeFilter.add("*") }.pickSingleFileAsync()!!.await()
 // #else
-            val selected = windows.storage.pickers.FileOpenPicker().apply { fileTypeFilter!!.add("*") }.pickSingleFileAsync()!!.await()
+            val selected = windows.storage.pickers.FileOpenPicker().apply { fileTypeFilter.add("*") }.pickSingleFileAsync()!!.await()
 // #endif
             if (selected == null) { ThumbnailImage.source = null; ThumbnailDetailsTextBlock.text = "No file selected."; return@launch }
 // #if WINUI3

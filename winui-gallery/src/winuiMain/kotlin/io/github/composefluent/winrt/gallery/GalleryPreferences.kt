@@ -28,7 +28,7 @@ internal object GalleryPreferences {
         ApplicationData.current
 // #endif
     }
-    private val values get() = checkNotNull(checkNotNull(data!!.localSettings).values)
+    private val values get() = checkNotNull(data!!.localSettings).values
     fun text(key: String, fallback: String = ""): String =
         if (GalleryXamlValidation.frames == null && values.containsKey(key)) values[key] as? String ?: fallback else fallback
     fun put(key: String, value: String) {

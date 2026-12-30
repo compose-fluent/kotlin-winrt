@@ -120,7 +120,7 @@ internal class ClipboardPage : Page() {
 // #else
             val picker = FileOpenPicker()
 // #endif
-                .apply { fileTypeFilter!!.add("*") }
+                .apply { fileTypeFilter.add("*") }
             val files = picker.pickMultipleFilesAsync()!!.await()
             if (files!!.isEmpty()) return@launch
             val items = mutableListOf<IStorageItem>()
@@ -186,7 +186,7 @@ internal class ClipboardPage : Page() {
 
     private fun ShowFormats_Click(sender: Any?, args: RoutedEventArgs?) {
         val formats = Clipboard.getContent()!!.availableFormats
-        OtherOperationsStatusText.text = if (formats!!.isEmpty()) "The clipboard is empty."
+        OtherOperationsStatusText.text = if (formats.isEmpty()) "The clipboard is empty."
         else "Available formats on the clipboard:\n" + formats.joinToString("\n") { "  • $it" }
     }
 
@@ -213,7 +213,7 @@ internal class ClipboardPage : Page() {
             galleryDispatcher?.tryEnqueue {
                 if (isLoaded && ContentChangedToggle.isOn) {
                     val formats = Clipboard.getContent()!!.availableFormats
-                    OtherOperationsStatusText.text = if (formats!!.isEmpty()) "Clipboard is now empty."
+                    OtherOperationsStatusText.text = if (formats.isEmpty()) "Clipboard is now empty."
                     else "Clipboard content changed!\nNew formats:\n" + formats.joinToString("\n") { "  • $it" }
                 }
             }

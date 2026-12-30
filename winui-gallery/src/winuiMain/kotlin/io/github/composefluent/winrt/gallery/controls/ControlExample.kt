@@ -19,12 +19,8 @@ internal class ControlExample : UserControl() {
     val Substitutions: MutableList<ControlExampleSubstitution> = mutableListOf()
     var WebViewHeight: Int = 400
     var WebViewWidth: Int = 800
-    var HeaderText: String
-        get() = getValue(HeaderTextProperty) as? String ?: ""
-        set(value) { setValue(HeaderTextProperty,value) }
-    var Example: UIElement?
-        get() = getValue(ExampleProperty) as UIElement?
-        set(value) { setValue(ExampleProperty,value) }
+    var HeaderText: String by dependencyProperty(HeaderTextProperty, "")
+    var Example: UIElement? by nullableDependencyProperty(ExampleProperty)
     var Output: UIElement?
         get() = getValue(OutputProperty) as UIElement?
         set(value) { setValue(OutputProperty,value) }
@@ -86,19 +82,21 @@ internal class ControlExample : UserControl() {
             kotlin?.let { KotlinPresenter.SetDocument(it) }
         }
 // #if WINUI3
+        val languages = SelectorBarControl.items
         fun showLanguage(item: SelectorBarItem, present: Boolean) {
 // #else
+        val languages = checkNotNull(SelectorBarControl.items)
         fun showLanguage(item: uwppackage.SegmentedItem, present: Boolean) {
 // #endif
-            if (!present) SelectorBarControl.items!!.remove(item)
-            else if (!SelectorBarControl.items!!.contains(item)) {
-                if (item == SelectorBarXamlItem) SelectorBarControl.items!!.add(0,item) else SelectorBarControl.items!!.add(item)
+            if (!present) languages.remove(item)
+            else if (!languages.contains(item)) {
+                if (item == SelectorBarXamlItem) languages.add(0,item) else languages.add(item)
             }
         }
         showLanguage(SelectorBarXamlItem,!xaml?.source.isNullOrBlank())
         showLanguage(SelectorBarKotlinItem,!kotlin?.source.isNullOrBlank())
-        if (!SelectorBarControl.items!!.contains(SelectorBarControl.selectedItem))
-            SelectorBarControl.selectedItem = SelectorBarControl.items!!.firstOrNull()
+        if (!languages.contains(SelectorBarControl.selectedItem))
+            SelectorBarControl.selectedItem = languages.firstOrNull()
         UpdateLanguage()
     }
     private fun UpdateLanguage() {
@@ -122,7 +120,7 @@ internal class ControlExample : UserControl() {
         val KotlinSourceProperty: DependencyProperty = DependencyProperty.register("KotlinSource",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().apply { if (sourceReady) RefreshSource() } }))!!
         val SampleDefinitionProperty: DependencyProperty = DependencyProperty.register("SampleDefinition",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().RefreshSampleDefinition() }))!!
         val SourceCodeVisibilityProperty: DependencyProperty = DependencyProperty.register("SourceCodeVisibility",Visibility::class,ControlExample::class,PropertyMetadata(Visibility.Visible))!!
-        val ExampleHeightProperty: DependencyProperty = DependencyProperty.register("ExampleHeight",GridLength::class,ControlExample::class,PropertyMetadata(GridLength(1.0,GridUnitType.Star)))!!
+        val ExampleHeightProperty: DependencyProperty = DependencyProperty.register("ExampleHeight",GridLength::class,ControlExample::class,PropertyMetadata(GridLength.star()))!!
         val IsExperimentalProperty: DependencyProperty = DependencyProperty.register("IsExperimental",Boolean::class,ControlExample::class,PropertyMetadata(false))!!
     }
 }

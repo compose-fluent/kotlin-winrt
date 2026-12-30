@@ -2,12 +2,11 @@ package io.github.composefluent.winrt.samples
 
 import microsoft.ui.xaml.FrameworkElement
 import microsoft.ui.xaml.GridLength
-import microsoft.ui.xaml.GridUnitType
 import microsoft.ui.xaml.HorizontalAlignment
 import microsoft.ui.xaml.Thickness
 import microsoft.ui.xaml.VerticalAlignment
 import microsoft.ui.xaml.Visibility
-import microsoft.ui.xaml.automation.AutomationProperties
+import microsoft.ui.xaml.automationName
 import microsoft.ui.xaml.controls.Border
 import microsoft.ui.xaml.controls.Button
 import microsoft.ui.xaml.controls.ColumnDefinition
@@ -23,9 +22,12 @@ import microsoft.ui.xaml.controls.TabViewItem
 import microsoft.ui.xaml.controls.TabViewWidthMode
 import microsoft.ui.xaml.controls.TextBlock
 import microsoft.ui.xaml.controls.TextBox
-import microsoft.ui.xaml.controls.ToolTipService
+import microsoft.ui.xaml.controls.UIElementCollection
 import microsoft.ui.xaml.controls.Viewbox
 import microsoft.ui.xaml.controls.WebView2
+import microsoft.ui.xaml.controls.gridColumn
+import microsoft.ui.xaml.controls.gridRow
+import microsoft.ui.xaml.controls.toolTip
 import windows.ui.Color
 
 internal const val WEBVIEW2_HOME_MIN_WIDTH = 720.0
@@ -75,7 +77,7 @@ internal fun createWebView2BrowserShell(
             horizontalAlignment = HorizontalAlignment.Stretch
             verticalAlignment = VerticalAlignment.Stretch
             tabStripFooter = titleBarDragRegion
-            checkNotNull(tabItems).add(
+            tabItems.add(
                 TabViewItem().apply {
                     checkNotNull(resources)["TabViewItemHeaderBackgroundSelected"] = selectedSurfaceBrush
                     header = "Kotlin WinRT"
@@ -97,35 +99,36 @@ internal fun createWebView2BrowserShell(
             horizontalAlignment = HorizontalAlignment.Stretch
             verticalAlignment = VerticalAlignment.Center
             verticalContentAlignment = VerticalAlignment.Center
-            margin = Thickness(4.0, 0.0, 4.0, 0.0)
+            margin = Thickness(4.0, 0.0)
             padding = Thickness(10.0, 5.0, 6.0, 5.0)
             setValue(Control.backgroundProperty, selectedSurfaceBrush)
             setValue(Control.borderBrushProperty, cardStrokeBrush)
-            borderThickness = Thickness(1.0, 1.0, 1.0, 1.0)
-            checkNotNull(resources)["TextControlBackground"] = selectedSurfaceBrush
-            checkNotNull(resources)["TextControlBackgroundPointerOver"] = selectedSurfaceBrush
-            checkNotNull(resources)["TextControlBackgroundFocused"] = selectedSurfaceBrush
-            checkNotNull(resources)["TextControlBorderBrush"] = cardStrokeBrush
-            checkNotNull(resources)["TextControlBorderBrushPointerOver"] = cardStrokeBrush
+            borderThickness = Thickness(1.0)
+            val brushes = checkNotNull(resources)
+            brushes["TextControlBackground"] = selectedSurfaceBrush
+            brushes["TextControlBackgroundPointerOver"] = selectedSurfaceBrush
+            brushes["TextControlBackgroundFocused"] = selectedSurfaceBrush
+            brushes["TextControlBorderBrush"] = cardStrokeBrush
+            brushes["TextControlBorderBrushPointerOver"] = cardStrokeBrush
         }
 
     val toolbar =
         Grid().apply {
-            padding = Thickness(8.0, 4.0, 8.0, 4.0)
+            padding = Thickness(8.0, 4.0)
             columnSpacing = 4.0
-            checkNotNull(columnDefinitions).add(autoColumn())
-            checkNotNull(columnDefinitions).add(autoColumn())
-            checkNotNull(columnDefinitions).add(autoColumn())
-            checkNotNull(columnDefinitions).add(autoColumn())
-            checkNotNull(columnDefinitions).add(starColumn())
-            checkNotNull(columnDefinitions).add(autoColumn())
+            val columns = columnDefinitions
+            repeat(4) { columns.add(autoColumn()) }
+            columns.add(starColumn())
+            columns.add(autoColumn())
 
-            addToolbarControl(back, 0)
-            addToolbarControl(forward, 1)
-            addToolbarControl(reload, 2)
-            addToolbarControl(home, 3)
-            addToolbarControl(address, 4)
-            addToolbarControl(go, 5)
+            children.apply {
+                addToolbarControl(back, 0)
+                addToolbarControl(forward, 1)
+                addToolbarControl(reload, 2)
+                addToolbarControl(home, 3)
+                addToolbarControl(address, 4)
+                addToolbarControl(go, 5)
+            }
         }
 
     val loading =
@@ -143,8 +146,10 @@ internal fun createWebView2BrowserShell(
         }
     val statusHost =
         Grid().apply {
-            checkNotNull(children).add(loading)
-            checkNotNull(children).add(status)
+            children.apply {
+                add(loading)
+                add(status)
+            }
         }
     val transparentBackground = webView2TransparentColor()
     val webView =
@@ -162,23 +167,31 @@ internal fun createWebView2BrowserShell(
 
     val contentSurface =
         Grid().apply {
-            checkNotNull(rowDefinitions).add(row(1.0, GridUnitType.Auto))
-            checkNotNull(rowDefinitions).add(row(1.0, GridUnitType.Auto))
-            checkNotNull(rowDefinitions).add(row(1.0, GridUnitType.Star))
+            rowDefinitions.apply {
+                add(row(GridLength.auto))
+                add(row(GridLength.auto))
+                add(row(GridLength.star()))
+            }
             setValue(Panel.backgroundProperty, selectedSurfaceBrush)
 
-            addRootControl(toolbar, 0)
-            addRootControl(statusHost, 1)
-            addRootControl(webViewHost, 2)
+            children.apply {
+                addRootControl(toolbar, 0)
+                addRootControl(statusHost, 1)
+                addRootControl(webViewHost, 2)
+            }
         }
 
     val root =
         Grid().apply {
-            checkNotNull(rowDefinitions).add(row(40.0, GridUnitType.Pixel))
-            checkNotNull(rowDefinitions).add(row(1.0, GridUnitType.Star))
+            rowDefinitions.apply {
+                add(row(GridLength(40.0)))
+                add(row(GridLength.star()))
+            }
 
-            addRootControl(titleBar, 0)
-            addRootControl(contentSurface, 1)
+            children.apply {
+                addRootControl(titleBar, 0)
+                addRootControl(contentSurface, 1)
+            }
         }
 
     return WebView2BrowserShell(
@@ -208,44 +221,39 @@ private fun navigationButton(symbol: Symbol, label: String, subtleButtonStyle: A
         setValue(FrameworkElement.styleProperty, subtleButtonStyle)
         width = 34.0
         height = 34.0
-        padding = Thickness(0.0, 0.0, 0.0, 0.0)
+        padding = Thickness(0.0)
         horizontalContentAlignment = HorizontalAlignment.Center
         verticalContentAlignment = VerticalAlignment.Center
         verticalAlignment = VerticalAlignment.Center
         shadow = null
-        ToolTipService.setToolTip(this, label)
-        AutomationProperties.setName(this, label)
+        toolTip = label
+        automationName = label
     }
 
 internal fun webView2TransparentColor(): Color =
-    Color(
-        a = 0u.toUByte(),
-        r = 0u.toUByte(),
-        g = 0u.toUByte(),
-        b = 0u.toUByte(),
-    )
+    Color.fromArgb(0u)
 
 private fun autoColumn(): ColumnDefinition =
     ColumnDefinition().apply {
-        width = GridLength(1.0, GridUnitType.Auto)
+        width = GridLength.auto
     }
 
 private fun starColumn(): ColumnDefinition =
     ColumnDefinition().apply {
-        width = GridLength(1.0, GridUnitType.Star)
+        width = GridLength.star()
     }
 
-private fun row(value: Double, unit: GridUnitType): RowDefinition =
+private fun row(length: GridLength): RowDefinition =
     RowDefinition().apply {
-        height = GridLength(value, unit)
+        height = length
     }
 
-private fun Grid.addToolbarControl(control: microsoft.ui.xaml.FrameworkElement, column: Int) {
-    Grid.setColumn(control, column)
-    checkNotNull(children).add(control)
+private fun UIElementCollection.addToolbarControl(control: FrameworkElement, column: Int) {
+    control.gridColumn = column
+    add(control)
 }
 
-private fun Grid.addRootControl(control: microsoft.ui.xaml.FrameworkElement, row: Int) {
-    Grid.setRow(control, row)
-    checkNotNull(children).add(control)
+private fun UIElementCollection.addRootControl(control: FrameworkElement, row: Int) {
+    control.gridRow = row
+    add(control)
 }

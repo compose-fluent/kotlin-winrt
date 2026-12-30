@@ -24,11 +24,11 @@ internal suspend fun updateGalleryJumpList() {
     // together. Keep the whole load/save transaction exclusive across windows.
     jumpListUpdates.withLock {
         val list = checkNotNull(checkNotNull(JumpList.loadCurrentAsync()).await())
-        list.items!!.clear(); list.systemGroupKind = JumpListSystemGroupKind.None
+        list.items.clear(); list.systemGroupKind = JumpListSystemGroupKind.None
         for (group in listOf("Recent", "Favorites")) {
             GalleryPreferences.routes(group).forEach { id ->
                 val page = GalleryCatalog.pages.firstOrNull { it.id == id } ?: return@forEach
-                list.items!!.add(JumpListItem.createWithArguments(id, page.title)!!.apply {
+                list.items.add(JumpListItem.createWithArguments(id, page.title)!!.apply {
                     groupName = group; description = "Go to ${page.title}"
                     logo = Uri(page.image.ifBlank { "ms-appx:///Assets/AppList.png" })
                 })
@@ -49,7 +49,7 @@ internal class GalleryNotifications(private val window: Window, private val shel
     private val loadedToken = shell.root.loaded.add { _, _ -> showPending() }
     fun handle(args: AppNotificationActivatedEventArgs) {
         val arguments = args.argument
-        val input = args.userInput!!.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+        val input = args.userInput.entries.joinToString("\n") { "${it.key}: ${it.value}" }
         shell.root.galleryDispatcher?.tryEnqueue {
             window.activate()
             GalleryNavigationHost.navigate("AppNotification")

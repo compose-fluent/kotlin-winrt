@@ -206,20 +206,21 @@ internal class WebView2SampleApp(
         val application = checkNotNull(Application.current) {
             "Expected current WinUI application while installing standard control resources."
         }
-        checkNotNull(checkNotNull(application.resources).mergedDictionaries).add(XamlControlsResources())
-        val subtleButtonStyle = checkNotNull(checkNotNull(application.resources)["SubtleButtonStyle"]) {
+        val resources = checkNotNull(application.resources)
+        resources.mergedDictionaries.add(XamlControlsResources())
+        val subtleButtonStyle = checkNotNull(resources["SubtleButtonStyle"]) {
             "Expected SubtleButtonStyle after installing standard control resources."
         }
         val selectedSurfaceBrush =
-            checkNotNull(checkNotNull(application.resources)["LayerOnMicaBaseAltFillColorDefaultBrush"]) {
+            checkNotNull(resources["LayerOnMicaBaseAltFillColorDefaultBrush"]) {
                 "Expected the layer-on-Mica surface brush after installing standard control resources."
             }
         val cardStrokeBrush =
-            checkNotNull(checkNotNull(application.resources)["CardStrokeColorDefaultBrush"]) {
+            checkNotNull(resources["CardStrokeColorDefaultBrush"]) {
                 "Expected the default card stroke brush after installing standard control resources."
             }
         val transparentBrush =
-            checkNotNull(checkNotNull(application.resources)["SubtleFillColorTransparentBrush"]) {
+            checkNotNull(resources["SubtleFillColorTransparentBrush"]) {
                 "Expected the transparent subtle-fill brush after installing standard control resources."
             }
         println("webview2: standard control resources installed")

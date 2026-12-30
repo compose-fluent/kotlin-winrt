@@ -22,11 +22,11 @@ internal class TabViewPage : Page() {
     private fun page(index: Int): KClass<out Page> = when (index % 3) { 0 -> SamplePage1::class; 1 -> SamplePage2::class; else -> SamplePage3::class }
     private fun TabView_Loaded(sender: Any?, args: RoutedEventArgs?) {
         val tabs = checkNotNull(sender).asWinRT<TabView>()
-        if (initializedTabViews.add(tabs)) repeat(3) { tabs.tabItems!!.add(CreateNewTab(it)) }
+        if (initializedTabViews.add(tabs)) repeat(3) { tabs.tabItems.add(CreateNewTab(it)) }
     }
     private fun TabView_BringIntoViewRequested(sender: UIElement?, args: BringIntoViewRequestedEventArgs?) { requireNotNull(args);  args.handled = true }
-    private fun TabView_AddButtonClick(sender: TabView?, args: Any?) { requireNotNull(sender);  sender.tabItems!!.add(CreateNewTab(sender.tabItems!!.size)) }
-    private fun TabView_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs?) { requireNotNull(sender); requireNotNull(args);  sender.tabItems!!.remove(args.tab) }
+    private fun TabView_AddButtonClick(sender: TabView?, args: Any?) { requireNotNull(sender);  sender.tabItems.add(CreateNewTab(sender.tabItems.size)) }
+    private fun TabView_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs?) { requireNotNull(sender); requireNotNull(args);  sender.tabItems.remove(args.tab) }
     private fun CreateNewTab(index: Int): TabViewItem = TabViewItem().apply {
         header = "Document $index"; iconSource = SymbolIconSource().apply { symbol = Symbol.Document }; contextFlyout = TabViewContextMenu
         content = Frame().apply { navigate(page(index)) }
@@ -35,22 +35,22 @@ internal class TabViewPage : Page() {
     private fun TabViewItemsSourceSample_AddTabButtonClick(sender: TabView?, args: Any?) { myDatas.add(CreateNewMyData(myDatas.size)) }
     private fun TabViewItemsSourceSample_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs?) { requireNotNull(args);  (args.item as? MyData)?.let(myDatas::remove) }
     private fun NewTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(args);
-        args.element?.asWinRT<TabView>()?.let { it.tabItems!!.add(CreateNewTab(it.tabItems!!.size)) }; args.handled = true
+        args.element?.asWinRT<TabView>()?.let { it.tabItems.add(CreateNewTab(it.tabItems.size)) }; args.handled = true
     }
     private fun CloseSelectedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(args);
-        args.element?.asWinRT<TabView>()?.let { tabs -> tabs.selectedItem?.asWinRT<TabViewItem>()?.takeIf { it.isClosable }?.let { tabs.tabItems!!.remove(it) } }; args.handled = true
+        args.element?.asWinRT<TabView>()?.let { tabs -> tabs.selectedItem?.asWinRT<TabViewItem>()?.takeIf { it.isClosable }?.let { tabs.tabItems.remove(it) } }; args.handled = true
     }
     private fun NavigateToNumberedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(sender); requireNotNull(args);
         val tabs = args.element?.asWinRT<TabView>() ?: return
-        val index = if (sender.key == VirtualKey.Number9) tabs.tabItems!!.lastIndex else (sender.key.abiValue - VirtualKey.Number1.abiValue).toInt()
-        if (index in tabs.tabItems!!.indices) tabs.selectedIndex = index
+        val index = if (sender.key == VirtualKey.Number9) tabs.tabItems.lastIndex else (sender.key.abiValue - VirtualKey.Number1.abiValue).toInt()
+        if (index in tabs.tabItems.indices) tabs.selectedIndex = index
         args.handled = true
     }
     private fun TabWidthBehaviorComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
-        if (ready) TabView3.tabWidthMode = when (args.addedItems!!.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "SizeToContent" -> TabViewWidthMode.SizeToContent; "Compact" -> TabViewWidthMode.Compact; else -> TabViewWidthMode.Equal }
+        if (ready) TabView3.tabWidthMode = when (args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "SizeToContent" -> TabViewWidthMode.SizeToContent; "Compact" -> TabViewWidthMode.Compact; else -> TabViewWidthMode.Equal }
     }
     private fun TabCloseButtonOverlayModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
-        if (ready) TabView4.closeButtonOverlayMode = when (args.addedItems!!.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "Always" -> TabViewCloseButtonOverlayMode.Always; "OnHover" -> TabViewCloseButtonOverlayMode.OnPointerOver; else -> TabViewCloseButtonOverlayMode.Auto }
+        if (ready) TabView4.closeButtonOverlayMode = when (args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "Always" -> TabViewCloseButtonOverlayMode.Always; "OnHover" -> TabViewCloseButtonOverlayMode.OnPointerOver; else -> TabViewCloseButtonOverlayMode.Auto }
     }
 // #if WINUI3
     private fun TabViewWindowingButton_Click(sender: Any?, args: RoutedEventArgs?) {
@@ -63,7 +63,9 @@ internal class TabViewPage : Page() {
 
 // #endif
     private fun TabViewContextMenu_Opening(sender: Any?, args: Any?) {
-        val flyout = checkNotNull(sender).asWinRT<MenuFlyout>(); flyout.items!!.clear()
+        val flyout = checkNotNull(sender).asWinRT<MenuFlyout>()
+        val commands = checkNotNull(flyout.items)
+        commands.clear()
         val tab = flyout.target?.asWinRT<TabViewItem>() ?: return
         var current: DependencyObject? = VisualTreeHelper.getParent(tab)
         var list: ListView? = null; var tabs: TabView? = null
@@ -72,16 +74,16 @@ internal class TabViewPage : Page() {
             if (current is TabView) { tabs = current; break }
             current = VisualTreeHelper.getParent(current)
         }
-        val target = tabs ?: return; val index = list?.indexFromContainer(tab) ?: target.tabItems!!.indexOf(tab)
+        val target = tabs ?: return; val index = list?.indexFromContainer(tab) ?: target.tabItems.indexOf(tab)
         val items = (target.tabItemsSource as? MutableList<Any?>) ?: target.tabItems
         fun addMove(text: String, destination: Int) {
-            flyout.items!!.add(MenuFlyoutItem().apply { this.text = text; click.add { _, _ ->
-                val item = items!!.removeAt(index); items.add(destination,item)
+            commands.add(MenuFlyoutItem().apply { this.text = text; click.add { _, _ ->
+                val item = items.removeAt(index); items.add(destination,item)
             } })
         }
         if (index > 0) addMove("Move tab left",index-1)
-        if (index >= 0 && index < items!!.lastIndex) addMove("Move tab right",index+1)
-        if (flyout.items!!.isEmpty()) flyout.hide()
+        if (index >= 0 && index < items.lastIndex) addMove("Move tab right",index+1)
+        if (commands.isEmpty()) flyout.hide()
     }
 
 }

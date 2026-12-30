@@ -21,9 +21,9 @@ internal class RichTextBlockPage : Page() {
         }
         val highlighter = TextHighlighter().apply {
             background = SolidColorBrush(color)
-            ranges!!.add(TextRange(28, 11))
+            ranges.add(TextRange(28, 11))
         }
-        TextHighlightingRichTextBlock.textHighlighters!!.clear()
-        TextHighlightingRichTextBlock.textHighlighters!!.add(highlighter)
+        TextHighlightingRichTextBlock.textHighlighters.clear()
+        TextHighlightingRichTextBlock.textHighlighters.add(highlighter)
     }
 }

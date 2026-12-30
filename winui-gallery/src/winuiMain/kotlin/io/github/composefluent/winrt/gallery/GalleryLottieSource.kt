@@ -79,17 +79,17 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     // Rectangle Path 1
     private fun ColorBrush_AlmostDarkTurquoise_FF00D1C1(): CompositionColorBrush
     {
-        return _c.createColorBrush(Color(0xFFu, 0x00u, 0xD1u, 0xC1u))!!
+        return _c.createColorBrush(Color.fromArgb(0xFF00D1C1u))!!
     }
 
     private fun ColorBrush_AlmostTeal_FF007A87(): CompositionColorBrush
     {
-        return _c.createColorBrush(Color(0xFFu, 0x00u, 0x7Au, 0x87u))!!.also { _colorBrush_AlmostTeal_FF007A87 = it }
+        return _c.createColorBrush(Color.fromArgb(0xFF007A87u))!!.also { _colorBrush_AlmostTeal_FF007A87 = it }
     }
 
     private fun ColorBrush_White(): CompositionColorBrush
     {
-        return _c.createColorBrush(Color(0xFFu, 0xFFu, 0xFFu, 0xFFu))!!.also { _colorBrush_White = it }
+        return _c.createColorBrush(Color.fromArgb(0xFFFFFFFFu))!!.also { _colorBrush_White = it }
     }
 
     private fun CompositionPath_00(): CompositionPath
@@ -151,7 +151,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_01())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_00())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -169,7 +169,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_02())
         return result
     }
@@ -180,7 +180,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(164.781998f, 57.4729996f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_03())
         result.startAnimation("Position", Vector2Animation_01())
         var controller = result.tryGetAnimationController("Position")!!
@@ -199,7 +199,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(43.2630005f, 59.75f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_01())
         result.startAnimation("Position", Vector2Animation_00())
         var controller = result.tryGetAnimationController("Position")!!
@@ -217,7 +217,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_05())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_00())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -235,7 +235,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_06())
         return result
     }
@@ -246,7 +246,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(119.167f, 57.4790001f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_02())
         result.startAnimation("Position", Vector2Animation_02())
         var controller = result.tryGetAnimationController("Position")!!
@@ -264,7 +264,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_08())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_01())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -282,7 +282,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_09())
         return result
     }
@@ -293,7 +293,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(119.167f, 57.4790001f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_03())
         result.startAnimation("Position", _vector2Animation_02)
         var controller = result.tryGetAnimationController("Position")!!
@@ -311,7 +311,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_11())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_01())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -329,7 +329,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_12())
         return result
     }
@@ -340,7 +340,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(93.5940018f, 62.8610001f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_04())
         result.startAnimation("Position", Vector2Animation_03())
         var controller = result.tryGetAnimationController("Position")!!
@@ -358,7 +358,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_14())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_02())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -376,7 +376,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_15())
         return result
     }
@@ -387,7 +387,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(93.5940018f, 62.8610001f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_05())
         result.startAnimation("Position", _vector2Animation_03)
         var controller = result.tryGetAnimationController("Position")!!
@@ -405,7 +405,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_17())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_02())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -423,7 +423,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_18())
         return result
     }
@@ -434,7 +434,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(109.092003f, 33.6100006f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_06())
         result.startAnimation("Position", Vector2Animation_04())
         var controller = result.tryGetAnimationController("Position")!!
@@ -452,7 +452,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_20())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_03())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -470,7 +470,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_21())
         return result
     }
@@ -481,7 +481,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(109.092003f, 33.6100006f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_07())
         result.startAnimation("Position", _vector2Animation_04)
         var controller = result.tryGetAnimationController("Position")!!
@@ -499,7 +499,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_23())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_03())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -517,7 +517,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_24())
         return result
     }
@@ -528,7 +528,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(113.714996f, 9.14599991f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_08())
         result.startAnimation("Position", Vector2Animation_05())
         var controller = result.tryGetAnimationController("Position")!!
@@ -546,7 +546,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_26())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_04())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -564,7 +564,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_27())
         return result
     }
@@ -575,7 +575,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(113.714996f, 9.14599991f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_09())
         result.startAnimation("Position", _vector2Animation_05)
         var controller = result.tryGetAnimationController("Position")!!
@@ -593,7 +593,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_29())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_04())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -611,7 +611,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_30())
         return result
     }
@@ -622,7 +622,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(39.0429993f, 48.6780014f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_10())
         result.startAnimation("Position", Vector2Animation_06())
         var controller = result.tryGetAnimationController("Position")!!
@@ -640,7 +640,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_11())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_05())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -658,7 +658,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_12())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_06())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -676,7 +676,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_13())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_05())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -694,7 +694,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_14())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_07())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -712,7 +712,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_15())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_to_1_02)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -730,7 +730,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_37())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_06())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -748,7 +748,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_38())
         return result
     }
@@ -759,7 +759,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(-62.7919998f, 73.0569992f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_16())
         result.startAnimation("Position", Vector2Animation_08())
         var controller = result.tryGetAnimationController("Position")!!
@@ -777,7 +777,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_40())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_to_1_06)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -795,7 +795,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_41())
         return result
     }
@@ -806,7 +806,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(-62.7919998f, 73.0569992f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_17())
         result.startAnimation("Position", Vector2Animation_09())
         var controller = result.tryGetAnimationController("Position")!!
@@ -824,7 +824,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_43())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_07())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -842,7 +842,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_44())
         return result
     }
@@ -853,7 +853,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(39.0429993f, 48.6780014f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_18())
         result.startAnimation("Position", _vector2Animation_06)
         var controller = result.tryGetAnimationController("Position")!!
@@ -871,7 +871,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_19())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_08())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -889,7 +889,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_47())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_09())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -907,7 +907,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_48())
         return result
     }
@@ -918,7 +918,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(39.0429993f, 48.6780014f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_20())
         result.startAnimation("Position", _vector2Animation_06)
         var controller = result.tryGetAnimationController("Position")!!
@@ -936,7 +936,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_50())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_08())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -954,7 +954,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_51())
         return result
     }
@@ -965,7 +965,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(-33.6669998f, 8.18200016f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_52())
         result.startAnimation("Position", Vector2Animation_11())
         var controller = result.tryGetAnimationController("Position")!!
@@ -984,7 +984,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(39.875f, 60f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_21())
         result.startAnimation("Position", Vector2Animation_10())
         var controller = result.tryGetAnimationController("Position")!!
@@ -1002,7 +1002,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_22())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_10())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1020,7 +1020,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_23())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_1_11())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1037,7 +1037,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     private fun ContainerShape_55(): CompositionContainerShape
     {
         val result = _c.createContainerShape()!!
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_56())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_to_0())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1055,7 +1055,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(1f, 0f, 0f, 1f, 154.457001f, 287.821991f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(ContainerShape_57())
         return result
     }
@@ -1066,7 +1066,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
         val result = _c.createContainerShape()!!
         val propertySet = checkNotNull(result.properties)
         propertySet.insertVector2("Position", Vector2(295.770996f, 108.994003f))
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_24())
         result.startAnimation("Position", Vector2Animation_12())
         var controller = result.tryGetAnimationController("Position")!!
@@ -1087,7 +1087,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_25())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_10())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1105,7 +1105,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_26())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_10)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1123,7 +1123,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_27())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_13())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1141,7 +1141,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_28())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_13)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1159,7 +1159,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_29())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_15())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1177,7 +1177,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_30())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_15)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1195,7 +1195,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_31())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_15)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1213,7 +1213,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_32())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_15)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1231,7 +1231,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_33())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_19())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1249,7 +1249,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_34())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_19)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1267,7 +1267,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_35())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_19)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1285,7 +1285,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_36())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_22())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1303,7 +1303,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_37())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_24())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1321,7 +1321,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_38())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_26())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1339,7 +1339,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_39())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_28())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1357,7 +1357,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_40())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_28)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1375,7 +1375,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_41())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_28)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1393,7 +1393,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_42())
         result.startAnimation("TransformMatrix._11", ScalarAnimation_1_to_0_31())
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1411,7 +1411,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_43())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_31)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -1429,7 +1429,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createContainerShape()!!
         result.transformMatrix = Matrix3x2(0f, 0f, 0f, 0f, 0f, 0f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         shapes.add(SpriteShape_44())
         result.startAnimation("TransformMatrix._11", _scalarAnimation_1_to_0_31)
         var controller = result.tryGetAnimationController("TransformMatrix._11")!!
@@ -4030,7 +4030,7 @@ internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual
     {
         val result = _c.createShapeVisual()!!
         result.size = Vector2(375f, 667f)
-        val shapes = checkNotNull(result.shapes)
+        val shapes = result.shapes
         // Rectangle Path 1
         shapes.add(SpriteShape_00())
         // Layer (Shape): Dot-Y

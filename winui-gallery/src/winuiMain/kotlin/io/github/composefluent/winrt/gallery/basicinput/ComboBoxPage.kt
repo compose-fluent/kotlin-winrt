@@ -12,7 +12,7 @@ internal class ComboBoxPage : Page() {
     val FontSizes: List<Double> = listOf(8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0)
     private val tasks = GalleryPageTasks(this)
     private fun ColorComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
-        val color = when (args.addedItems!!.firstOrNull()?.toString()) {
+        val color = when (args.addedItems.firstOrNull()?.toString()) {
             "Yellow" -> rgb(0xFFFF00u); "Green" -> rgb(0x008000u)
             "Blue" -> rgb(0x0000FFu); "Red" -> rgb(0xFF0000u); else -> return
         }

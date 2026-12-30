@@ -65,7 +65,7 @@ internal class ItemsViewPage : ItemsPageBase() {
         if (applyLineHeight) { applyLineHeight = false; ApplyLinedFlowLayoutLineHeight() }
     }
     private fun SwappableSelectionModesItemsView_ItemInvoked(sender: ItemsView?, args: ItemsViewItemInvokedEventArgs?) { requireNotNull(args);  (args.invokedItem as? CustomDataObject)?.let { tblInvocationOutput.text = "You invoked ${it.Title}." } }
-    private fun SwappableSelectionModesItemsView_SelectionChanged(sender: ItemsView?, args: ItemsViewSelectionChangedEventArgs?) { requireNotNull(sender);  if (ready) tblSelectionOutput.text = "You have selected ${sender.selectedItems!!.size} item(s)." }
+    private fun SwappableSelectionModesItemsView_SelectionChanged(sender: ItemsView?, args: ItemsViewSelectionChangedEventArgs?) { requireNotNull(sender);  if (ready) tblSelectionOutput.text = "You have selected ${sender.selectedItems.size} item(s)." }
     private fun CmbSelectionMode_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { if (ready) SwappableSelectionModesItemsView.selectionMode = ItemsViewSelectionMode.fromAbi(checkNotNull(sender).asWinRT<ComboBox>().selectedIndex) }
     private fun ChkIsItemInvokedEnabled_IsCheckedChanged(sender: Any?, args: RoutedEventArgs?) { if (ready) { tblInvocationOutput.text = ""; SwappableSelectionModesItemsView.isItemInvokedEnabled = chkIsItemInvokedEnabled.isChecked == true } }
 }

@@ -21,8 +21,8 @@ internal fun galleryHero() = Grid().apply {
         margin = Thickness(0.0, -100.0, 0.0, 0.0)
         source = BitmapImage(Uri("ms-appx:///Assets/GalleryHeaderImage.png")); stretch = Stretch.UniformToFill
     }
-    val source = Grid().apply { children!!.add(image) }
-    children!!.add(source)
+    val source = Grid().apply { children.add(image) }
+    children.add(source)
     val accessibility = AccessibilitySettings()
     var surface: CompositionVisualSurface? = null
     var surfaceBrush: CompositionSurfaceBrush? = null
@@ -42,7 +42,7 @@ internal fun galleryHero() = Grid().apply {
         image.opacity = if (dark || accessibility.highContrast) 0.8 else 0.9
         opacityMask?.let { gradient ->
             val compositor = checkNotNull(gradient.compositor)
-            val stops = checkNotNull(gradient.colorStops)
+            val stops = gradient.colorStops
             stops.clear()
             listOf(0f to 255u, (if (accessibility.highContrast) 0.55f else 0.75f) to 255u,
                 (if (accessibility.highContrast) 0.95f else 0.85f) to 0u, 1f to 0u).forEach { (offset, alpha) ->

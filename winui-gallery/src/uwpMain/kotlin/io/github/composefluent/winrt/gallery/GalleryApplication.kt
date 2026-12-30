@@ -22,7 +22,7 @@ class GalleryApplication : Application() {
             }
             ActivationKind.ToastNotification -> {
                 val toast = args.asWinRT<ToastNotificationActivatedEventArgs>()
-                galleryLog("Activation: toast; arguments=${toast.argument}; inputs=${toast.userInput?.size}")
+                galleryLog("Activation: toast; arguments=${toast.argument}; inputs=${toast.userInput.size}")
                 showShell("AppNotification")
             }
             else -> super.onActivated(args)

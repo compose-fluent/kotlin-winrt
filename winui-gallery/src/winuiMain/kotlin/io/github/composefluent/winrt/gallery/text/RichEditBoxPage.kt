@@ -23,7 +23,7 @@ internal class RichEditBoxPage : Page() {
     }
     private fun Menu_Opening(sender: microsoft.ui.xaml.controls.primitives.FlyoutBase?, args: Any?) { requireNotNull(sender);
         val flyout = sender.asWinRT<CommandBarFlyout>()
-        if (flyout.target == REBCustom) flyout.primaryCommands!!.add(AppBarButton().apply { command = microsoft.ui.xaml.input.StandardUICommand(microsoft.ui.xaml.input.StandardUICommandKind.Share).asWinRT<microsoft.ui.xaml.input.ICommand>() })
+        if (flyout.target == REBCustom) flyout.primaryCommands.add(AppBarButton().apply { command = microsoft.ui.xaml.input.StandardUICommand(microsoft.ui.xaml.input.StandardUICommandKind.Share).asWinRT<microsoft.ui.xaml.input.ICommand>() })
     }
     private fun REBCustom_Loaded(sender: Any?, args: RoutedEventArgs?) { listOfNotNull(REBCustom.selectionFlyout, REBCustom.contextFlyout).forEach { it.opening.add(menuOpeningHandler) } }
     private fun REBCustom_Unloaded(sender: Any?, args: RoutedEventArgs?) { listOfNotNull(REBCustom.selectionFlyout, REBCustom.contextFlyout).forEach { it.opening.remove(menuOpeningHandler) } }
@@ -34,9 +34,9 @@ internal class RichEditBoxPage : Page() {
         val picker = windows.storage.pickers.FileOpenPicker().apply {
 // #endif
 // #if WINUI3
-            suggestedStartLocation = microsoft.windows.storage.pickers.PickerLocationId.DocumentsLibrary; fileTypeFilter!!.add(".rtf")
+            suggestedStartLocation = microsoft.windows.storage.pickers.PickerLocationId.DocumentsLibrary; fileTypeFilter.add(".rtf")
 // #else
-            suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; fileTypeFilter!!.add(".rtf")
+            suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; fileTypeFilter.add(".rtf")
 // #endif
         }
         val result = picker.pickSingleFileAsync()!!.await() ?: return@launch
@@ -54,9 +54,9 @@ internal class RichEditBoxPage : Page() {
         val picker = windows.storage.pickers.FileSavePicker().apply {
 // #endif
 // #if WINUI3
-            suggestedStartLocation = microsoft.windows.storage.pickers.PickerLocationId.DocumentsLibrary; suggestedFileName = "New Document"; fileTypeChoices!!["Rich Text"] = mutableListOf(".rtf")
+            suggestedStartLocation = microsoft.windows.storage.pickers.PickerLocationId.DocumentsLibrary; suggestedFileName = "New Document"; fileTypeChoices["Rich Text"] = mutableListOf(".rtf")
 // #else
-            suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; suggestedFileName = "New Document"; fileTypeChoices!!["Rich Text"] = mutableListOf(".rtf")
+            suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; suggestedFileName = "New Document"; fileTypeChoices["Rich Text"] = mutableListOf(".rtf")
 // #endif
         }
         val result = picker.pickSaveFileAsync()!!.await() ?: return@launch
