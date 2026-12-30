@@ -1,0 +1,11 @@
+tasks:
+  projectWinMD:
+    action: !io.github.composefluent.winrt.toolchain.projectWinMD
+      metadata: ${pluginSettings.metadata}
+      types: ${pluginSettings.types}
+      sources: ${taskOutputDir}
+
+generated:
+  sources:
+    - language: kotlin
+      directory: ${tasks.projectWinMD.action.sources}

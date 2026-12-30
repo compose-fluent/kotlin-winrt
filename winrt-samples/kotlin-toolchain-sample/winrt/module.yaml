@@ -1,0 +1,15 @@
+product: jvm/amper-plugin
+
+pluginInfo:
+  settingsClass: io.github.composefluent.winrt.toolchain.ProjectionSettings
+
+repositories:
+  - mavenLocal
+
+dependencies:
+  - io.github.compose-fluent:winrt-generator:0.1.0-b16
+
+settings:
+  jvm:
+    jdk:
+      version: 25

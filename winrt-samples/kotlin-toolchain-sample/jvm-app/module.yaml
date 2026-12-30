@@ -1,0 +1,12 @@
+product: jvm/app
+
+repositories:
+  - mavenLocal
+
+dependencies:
+  - ../shared
+
+settings:
+  jvm:
+    jdk:
+      version: 25

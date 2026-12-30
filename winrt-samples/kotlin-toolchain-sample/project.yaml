@@ -1,0 +1,8 @@
+modules:
+  - jvm-app
+  - shared
+  - windows-app
+  - winrt
+
+plugins:
+  - ./winrt
