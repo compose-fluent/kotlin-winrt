@@ -26,6 +26,9 @@ mavenPublishing {
 kotlin {
     jvm()
     mingwX64()
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+    }
 }
 
 tasks.named<io.github.composefluent.winrt.build.ValidatePrebuiltProjectionOutputTask>(

@@ -28,6 +28,11 @@ mavenPublishing {
 kotlin {
     jvm()
     mingwX64()
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+        // The test binary supplies the SDK that owns WindowsAppSDKContract's ApiContractAttribute.
+        implementation(project(":winrt-projections:windows-sdk"))
+    }
 }
 
 dependencies {
