@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
 import io.github.composefluent.winrt.compiler.callsites.lowering.lowerWinRTProjectionCallSites
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
-import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTWarning
 import io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType
 import io.github.composefluent.winrt.compiler.authoring.AuthoringSourceFacts
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
@@ -61,8 +60,6 @@ import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
-import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
-import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
 import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -609,62 +606,7 @@ class KotlinWinRTIrGenerationExtension(
         lowerAuthoredTypeConstructors(moduleFragment, pluginContext,
             localCandidates.values.mapTo(hashSetOf()) { it.sourceTypeName }, authoringRegistrarEntries)
         writeAuthoring()
-        if (winRTTypes.isEmpty()) return
-        reportRuntimeClassCastDiagnostics(moduleFragment, pluginContext, winRTTypes, authoredCandidates, generatedSourceRoot)
-
     }
-
-    @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun reportRuntimeClassCastDiagnostics(
-        moduleFragment: IrModuleFragment,
-        pluginContext: IrPluginContext,
-        winRTTypes: Map<String, IndexedWinRTType>,
-        authoredCandidates: List<KotlinWinRTAuthoredTypeCandidate>,
-        generatedSourceRoot: String?,
-    ) {
-        val runtimeClassNames = winRTTypes.values
-            .asSequence()
-            .filter { type -> type.kind == "RuntimeClass" }
-            .mapTo(mutableSetOf(), IndexedWinRTType::qualifiedName)
-        authoredCandidates.mapTo(runtimeClassNames, KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
-        if (runtimeClassNames.isEmpty()) {
-            return
-        }
-        val castOperators = setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.INSTANCEOF)
-        moduleFragment.files
-            .asSequence()
-            .filterNot { file -> isGeneratedSourceFile(file.fileEntry.name, generatedSourceRoot) }
-            .filterNot { file -> file.isKotlinWinRTGeneratedFile() }
-            .forEach { file ->
-                file.transformChildrenVoid(
-                    object : IrElementTransformerVoidWithContext() {
-                        override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
-                            val call = super.visitTypeOperator(expression) as IrTypeOperatorCall
-                            if (call.operator !in castOperators) {
-                                return call
-                            }
-                            val targetName = call.typeOperand.classFqName?.asString() ?: return call
-                            val runtimeClassName = runtimeClassCastTarget(targetName, runtimeClassNames) ?: return call
-                            pluginContext.reportWinRTWarning(
-                                "WinRT runtime class cast to $runtimeClassName is not projection-safe; use WinRT projection cast helpers instead.",
-                            )
-                            return call
-                        }
-                    },
-                )
-            }
-    }
-
-    private fun runtimeClassCastTarget(
-        targetName: String,
-        runtimeClassNames: Set<String>,
-    ): String? =
-        when {
-            targetName in runtimeClassNames -> targetName
-            else -> runtimeClassNames.firstOrNull { runtimeClassName ->
-                runtimeClassName.equals(projectionPackageToMetadataName(targetName), ignoreCase = true)
-            }
-        }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     private fun writeCompilerSupportClasses(

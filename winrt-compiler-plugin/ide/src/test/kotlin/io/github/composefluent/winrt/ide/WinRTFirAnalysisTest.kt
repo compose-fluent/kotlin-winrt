@@ -50,6 +50,24 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
     private var fixtureFacet: KotlinFacet? = null
 
     fun testWindowsMinimumOnSharedFacetWithoutXaml() {
+        val file = sharedFacet("10.0.19041.0", "fun use() { NewApi() }")
+        val warnings = allowAnalysisOnEdt { analyze(file) {
+            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                .map { it.defaultMessage }.filter { "requires Windows" in it }
+        } }
+        assertTrue(warnings.toString(), warnings.single().contains("10.0.22621.0"))
+    }
+
+    fun testProjectionCastOnSharedFacetWithoutMinimumOrXaml() {
+        val file = sharedFacet(null, "fun use(value: Any) = value as NewApi")
+        val warnings = allowAnalysisOnEdt { analyze(file) {
+            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                .map { it.factoryName }.filter { it.startsWith("WINRT_") }
+        } }
+        assertEquals(listOf("WINRT_UNSAFE_PROJECTION_CAST"), warnings)
+    }
+
+    private fun sharedFacet(minimum: String?, consumer: String): KtFile {
         ApplicationManager.getApplication().runWriteAction {
             val manager = FacetManager.getInstance(module)
             val facet = manager.createFacet(KotlinFacetType.INSTANCE, "Kotlin", null).also { fixtureFacet = it }
@@ -65,24 +83,21 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         myFixture.addFileToProject("Platform.kt", """
             package io.github.composefluent.winrt.runtime
             annotation class WinRTSupportedOSPlatform(val value: String)
-            @WinRTSupportedOSPlatform("Windows10.0.22621.0") class NewApi
+            annotation class ProjectedRuntimeClass
+            @ProjectedRuntimeClass @WinRTSupportedOSPlatform("Windows10.0.22621.0") class NewApi
         """.trimIndent())
         val file = myFixture.configureByText("Consumer.kt", """
             import io.github.composefluent.winrt.runtime.NewApi
-            fun use() { NewApi() }
+            $consumer
         """.trimIndent()) as KtFile
         val root = file.originalFile.virtualFile.parent.path
         val model = WinRTModuleData(":app", root, "$root/build", "2.5.0", "",
             listOf(WinRTSourceSetData("commonMain", listOf(root), emptyList(), emptyList(),
-                compilerMinimumWindowsVersion = "10.0.19041.0")),
+                compilerMinimumWindowsVersion = minimum)),
             listOf(WinRTTargetData("jvm", "jvm", listOf("commonMain"))), emptyList(), emptyList())
         ApplicationManager.getApplication().runWriteAction { WinRTFirModuleConfiguration.configure(project, listOf(model)) }
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-        val warnings = allowAnalysisOnEdt { analyze(file) {
-            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
-                .map { it.defaultMessage }.filter { "requires Windows" in it }
-        } }
-        assertTrue(warnings.toString(), warnings.single().contains("10.0.22621.0"))
+        return file
     }
 
     fun testSharedWinuiMainFacetReceivesFirAndResolvesInitializeComponentOverride() {

@@ -12,8 +12,8 @@ import org.jetbrains.kotlin.idea.compiler.configuration.KotlinCompilerSettingsLi
 import org.jetbrains.kotlin.idea.facet.KotlinFacet
 import java.nio.file.Path
 
-/** Shared KMP source sets have their own IDE facets. Supply the target's minimum
- * Windows version even when the module has no XAML declaration input.
+/** Shared KMP source sets have their own IDE facets. Cast checks apply even
+ * without a Windows minimum or an XAML declaration input.
  */
 internal object WinRTFirModuleConfiguration {
     private const val OPTION = "plugin:io.github.composefluent.winrt.compiler:"
@@ -30,11 +30,12 @@ internal object WinRTFirModuleConfiguration {
             val compilation = models.flatMap { it.xamlCompilations }.filter { candidate ->
                 roots.any { root -> candidate.sourceRoots.any { source -> sameRoot(root.path, source) } }
             }.sortedBy { it.taskName }.firstOrNull()
-            val minimum = models.asSequence().flatMap { it.sourceSets }.firstOrNull { set ->
-                !set.compilerMinimumWindowsVersion.isNullOrBlank() &&
-                    set.kotlinRoots.any { source -> roots.any { sameRoot(it.path, source) } }
-            }?.compilerMinimumWindowsVersion
-            if (minimum == null && compilation == null) return@forEach
+            val sourceSets = models.flatMap { it.sourceSets }.filter { set ->
+                set.kotlinRoots.any { source -> roots.any { sameRoot(it.path, source) } }
+            }
+            if (sourceSets.isEmpty() && compilation == null) return@forEach
+            val minimum = sourceSets.firstOrNull { !it.compilerMinimumWindowsVersion.isNullOrBlank() }
+                ?.compilerMinimumWindowsVersion
             val settings = facet.configuration.settings
             val original = settings.compilerArguments ?: return@forEach
             // A target facet already supplied by KGP keeps its build options and

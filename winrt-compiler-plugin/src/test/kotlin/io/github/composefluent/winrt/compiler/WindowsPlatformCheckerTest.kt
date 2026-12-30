@@ -33,8 +33,9 @@ class WindowsPlatformCheckerTest {
         library: File? = null,
         output: File = temp.newFolder(),
         expected: ExitCode = ExitCode.OK,
+        sourceRoot: File = temp.root,
     ): String {
-        val input = File(temp.root, "Use.kt").apply { writeText(source.trimIndent()) }
+        val input = File(sourceRoot, "Use.kt").apply { writeText(source.trimIndent()) }
         val classpath = listOfNotNull(location(Unit::class.java), location(WinRTSupportedOSPlatform::class.java),
             location(XamlFramework::class.java), library?.absolutePath).joinToString(File.pathSeparator)
         val args = listOf("-no-stdlib", "-no-reflect", "-jvm-target", "25", "-classpath", classpath,
@@ -55,6 +56,44 @@ class WindowsPlatformCheckerTest {
             assertTrue(text, "minimum configured Windows version is 10.0.19041.0" in line)
             assertTrue(text, "Guard with ApiInformation" in line)
         }
+    }
+
+    @Test fun projection_casts_from_binary_metadata_are_checked_independently_of_the_windows_minimum() {
+        val library = temp.newFolder()
+        compile("""
+            package sample
+            import io.github.composefluent.winrt.runtime.*
+            @WinRTMetadataType("Sample.Element", WinRTMetadataType.Kind.RuntimeClass) open class Element
+            @WinRTMetadataType("Sample.Button", WinRTMetadataType.Kind.RuntimeClass) class Button : Element()
+            @WinRTMetadataType("Sample.IView", WinRTMetadataType.Kind.Interface) interface IView
+            @WinRTMetadataType("Sample.Point", WinRTMetadataType.Kind.Struct) class Point
+            @WinRTMetadataType("Sample.Mode", WinRTMetadataType.Kind.Enum) enum class Mode { A }
+            @WinRTMetadataType("Sample.Callback", WinRTMetadataType.Kind.Delegate) fun interface Callback { fun run() }
+        """, output = library)
+        val use = """
+            import sample.*
+            typealias View = IView
+            fun cast(x: Any) = x as Button
+            fun safe(x: Any?) = x as? View
+            fun check(x: Any) = x is Button
+            fun negate(x: Any) = x !is IView
+            fun up(x: Button) = x as Element
+            fun nullableUp(x: Button?) = x is Element
+            fun root(x: Button) = x as Any
+            fun plain(x: Any) = x is String || x is Int || x is Point || x is Mode || x is Callback
+            @Suppress("WINRT_UNSAFE_PROJECTION_CAST") fun suppressed(x: Any) = x as Button
+        """.trimIndent()
+        val diagnostic = "[WINRT_UNSAFE_PROJECTION_CAST]"
+        val text = compile(use, emptyList(), library)
+        val warnings = text.lines().filter { diagnostic in it }
+        assertEquals(text, 4, warnings.size)
+        listOf("as", "as?", "is", "!is").forEachIndexed { index, op ->
+            assertTrue(text, "using '$op'" in warnings[index])
+        }
+        assertFalse(compile(use, listOf(minimum, "isolatedProjection=true"), library).contains(diagnostic))
+        assertFalse(compile("@file:Suppress(\"KOTLIN_WINRT_GENERATED\")\n$use", library = library).contains(diagnostic))
+        val generated = temp.newFolder("build", "generated", "kotlin-winrt", "xaml")
+        assertFalse(compile(use, library = library, sourceRoot = generated).contains(diagnostic))
     }
 
     @Test fun versions_are_numeric_and_invalid_options_are_rejected() {

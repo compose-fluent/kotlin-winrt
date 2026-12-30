@@ -43,10 +43,13 @@ internal object WindowsPlatformOptions {
 
     fun registrar(configuration: CompilerConfiguration): FirExtensionRegistrar? {
         if (configuration[isolated] == true) return null
-        val version = configuration[minimumKey] ?: return null
+        val version = configuration[minimumKey]
         return object : FirExtensionRegistrar() {
             override fun ExtensionRegistrarContext.configurePlugin() {
-                +FirAdditionalCheckersExtension.Factory { WindowsPlatformCheckers(it, version) }
+                +FirAdditionalCheckersExtension.Factory { ProjectionCastCheckers(it) }
+                if (version != null) {
+                    +FirAdditionalCheckersExtension.Factory { WindowsPlatformCheckers(it, version) }
+                }
             }
         }
     }

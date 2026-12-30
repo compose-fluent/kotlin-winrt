@@ -181,6 +181,18 @@ CI, omit `-LocalIdePath` and use the corresponding downloaded version above.
 
 ## Analysis integration
 
+Use **Alt+Enter** on a projection-unsafe `as`, `as?`, `is` or `!is` to call
+`asWinRT`, `asWinRTOrNull` or `isWinRT`. The compiler and editor check projected
+runtime classes and interfaces even without a configured Windows minimum.
+An `isWinRT` call does not give Kotlin a smart cast. If a branch needs the
+projected value, bind the result of `asWinRTOrNull` and check it for null.
+
+For a Windows version warning, **Alt+Enter** can add or raise the enclosing
+`@WinRTSupportedOSPlatform` requirement. When `ApiInformation` resolves and the
+statement can be skipped safely, the editor also offers a runtime check.
+It uses contract metadata when available and otherwise probes the type or
+member. Kotlin's suppression options are available on the warning.
+
 The compiler tooling already owns the XAML declaration, supertype and name
 checking rules in `XamlFirRegistrar`. `fir-adapter` recompiles those exact sources
 against the IDE's embedded Kotlin compiler, with the existing metadata model.

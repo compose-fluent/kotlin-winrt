@@ -31,7 +31,9 @@ import org.jetbrains.kotlin.name.Name
 
 internal fun runtimeAnnotation(name: String) = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.$name"))
 private val platformId = runtimeAnnotation("WinRTSupportedOSPlatform")
-private val metadataId = runtimeAnnotation("WinRTMetadataType")
+internal val metadataId = runtimeAnnotation("WinRTMetadataType")
+
+internal fun generated(context: CheckerContext) = "KOTLIN_WINRT_GENERATED" in context.suppressedDiagnostics
 
 private fun FirBasedSymbol<*>.platform(session: FirSession): WindowsVersion? =
     getAnnotationWithResolvedArgumentsByClassId(platformId, session)
@@ -92,8 +94,6 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
         })
     }
 
-    private fun generated(context: CheckerContext) = "KOTLIN_WINRT_GENERATED" in context.suppressedDiagnostics
-
     context(context: CheckerContext, reporter: DiagnosticReporter)
     private fun checkUse(
         source: KtSourceElement,
@@ -113,14 +113,14 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
             (context.containingFileSymbol?.platform(session) ?: minimum) >= required) return
 
         val typeName = type?.metadataName(session)
-        if (typeName != null && ApiInformationGuard(typeName, member, listOfNotNull(member, owner, outer),
-                required, session).covers(context)) return
+        val guard = typeName?.let { ApiInformationGuard(it, member, listOfNotNull(member, owner, outer), required, session) }
+        if (guard?.covers(context) == true) return
         val displayName = when {
             member == null || member is FirConstructorSymbol -> typeName ?: return
             typeName != null -> "$typeName.${member.name.asString()}"
             else -> member.callableId?.asSingleFqName()?.asString() ?: member.name.asString()
         }
         reporter.reportOn(source, WindowsPlatformDiagnostics.WINRT_API_REQUIRES_HIGHER_WINDOWS_VERSION,
-            displayName, required.toString(), minimum.toString())
+            displayName, required.toString(), minimum.toString(), guard?.suggestion().orEmpty())
     }
 }

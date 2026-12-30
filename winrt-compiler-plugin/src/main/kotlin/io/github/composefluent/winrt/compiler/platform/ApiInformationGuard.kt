@@ -15,11 +15,16 @@ import org.jetbrains.kotlin.fir.references.toResolvedFunctionSymbol
 import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
+import org.jetbrains.kotlin.fir.types.classId
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 private val contractId = runtimeAnnotation("WinRTContractVersion")
 private val enumConstantId = runtimeAnnotation("WinRTEnumConstant")
 private const val API_INFORMATION = "Windows.Foundation.Metadata.ApiInformation"
+private val eventId = runtimeAnnotation("WinRTEvent")
+private val tokenId = ClassId.topLevel(FqName("windows.foundation.EventRegistrationToken"))
 
 /** Prove availability only on paths where a matching probe must have succeeded. */
 internal class ApiInformationGuard(
@@ -99,12 +104,48 @@ internal class ApiInformationGuard(
         }
     }
 
+    // Keep probe selection and recognition together. The IDE quotes the names and
+    // renders unsigned literals, without needing to resolve the API a second time.
+    fun suggestion(): List<String> {
+        val contracts = contracts()
+        val contract = contracts.firstOrNull()?.first
+        if (contract != null) {
+            val version = contracts.filter { it.first == contract }.maxOf { it.second }
+            val minor = version and 0xffff
+            return listOfNotNull("isApiContractPresent", contract, (version shr 16).toString(),
+                minor.takeIf { it != 0L }?.toString())
+        }
+        if (member == null || member is FirConstructorSymbol) return listOf("isTypePresent", typeName)
+        val name = member.name.asString().replaceFirstChar(Char::uppercaseChar)
+        return when {
+            member is FirEnumEntrySymbol || member is FirPropertySymbol &&
+                member.getterSymbol?.hasAnnotationWithClassId(enumConstantId, session) == true ->
+                listOf("isEnumNamedValuePresent", typeName, name)
+            member is FirPropertySymbol && member.resolvedReturnType.classId == eventId ->
+                listOf("isEventPresent", typeName, name)
+            member is FirPropertySymbol -> listOf("isPropertyPresent", typeName, name)
+            member is FirNamedFunctionSymbol && name.startsWith("Add") && member.resolvedReturnType.classId == tokenId ->
+                listOf("isEventPresent", typeName, name.removePrefix("Add"))
+            member is FirNamedFunctionSymbol && name.startsWith("Remove") &&
+                member.valueParameterSymbols.singleOrNull()?.resolvedReturnType?.classId == tokenId ->
+                listOf("isEventPresent", typeName, name.removePrefix("Remove"))
+            member is FirNamedFunctionSymbol -> listOf("isMethodPresent", typeName, name)
+            else -> listOf("isTypePresent", typeName)
+        }
+    }
+
+    private fun contracts() = symbols.flatMap { symbol ->
+        symbol.resolvedAnnotationsWithArguments.getAnnotationsByClassId(contractId, session).mapNotNull {
+            val name = it.getStringArgument(Name.identifier("contract")) ?: return@mapNotNull null
+            val version = (it.findArgumentByName(Name.identifier("version"))?.constant() as? Number)?.toLong()
+                ?: return@mapNotNull null
+            name to version
+        }
+    }
+
     private fun contractCovers(contract: String, major: Int, minor: Int): Boolean {
         val version = (major.toLong() shl 16) or minor.toLong()
-        val annotated = symbols.flatMap { it.resolvedAnnotationsWithArguments.getAnnotationsByClassId(contractId, session) }
-            .filter { it.getStringArgument(Name.identifier("contract")) == contract }
-            .mapNotNull { (it.findArgumentByName(Name.identifier("version"))?.constant() as? Number)?.toLong() }
-            .maxOrNull()
+        val annotated = contracts().filter { it.first == contract }.maxOfOrNull { it.second }
         if (annotated != null && version >= annotated) return true
         val platform = getContractPlatform(contract, major)?.let(WindowsVersion::parse) ?: return false
         return platform >= required

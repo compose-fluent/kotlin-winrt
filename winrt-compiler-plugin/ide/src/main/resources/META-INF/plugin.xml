@@ -63,6 +63,7 @@
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.kotlin">
         <supportsKotlinPluginMode supportsK1="false" supportsK2="true"/>
+        <codeinsight.quickfix.registrar implementation="io.github.composefluent.winrt.ide.analysis.WinRTQuickFixRegistrar"/>
         <bundledFirCompilerPluginProvider implementation="io.github.composefluent.winrt.ide.analysis.WinRTBundledFirProvider"/>
         <firCompilerPluginConfigurationProvider implementation="io.github.composefluent.winrt.ide.analysis.WinRTFirConfigurationProvider"/>
     </extensions>
