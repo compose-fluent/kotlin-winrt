@@ -54,18 +54,18 @@ internal class PullToRefreshPage : Page() {
         sun.actualThemeChanged.add { _, _ -> updateSun() }
         val visualizer = RefreshVisualizer().apply {
             content = sun
-            refreshStateChanged.add { _, _ -> ElementCompositionPreview.getElementVisual(sun)!!.stopAnimation("RotationAngle") }
+            refreshStateChanged.add { _, _ -> ElementCompositionPreview.getElementVisual(sun).stopAnimation("RotationAngle") }
         }
         val container = RefreshContainer().apply {
             content = customList
             this.visualizer = visualizer
-            refreshRequested.add { sender, args -> rc2_RefreshRequested(checkNotNull(sender), checkNotNull(args)) }
+            refreshRequested.add { sender, args -> rc2_RefreshRequested(checkNotNull(sender), args) }
         }
         Grid.setRow(container, 1)
         Ex2Grid.children.add(container)
     }
 
-    private fun rc_RefreshRequested(sender: RefreshContainer?, args: RefreshRequestedEventArgs?) { requireNotNull(args);
+    private fun rc_RefreshRequested(sender: RefreshContainer?, args: RefreshRequestedEventArgs) {
         val deferral = args.getDeferral()
         tasks.launch {
             try {
@@ -78,7 +78,7 @@ internal class PullToRefreshPage : Page() {
         }
     }
 
-    private fun rc2_RefreshRequested(sender: RefreshContainer?, args: RefreshRequestedEventArgs?) { requireNotNull(args);
+    private fun rc2_RefreshRequested(sender: RefreshContainer?, args: RefreshRequestedEventArgs) {
         val deferral = args.getDeferral()
         tasks.launch {
             try {

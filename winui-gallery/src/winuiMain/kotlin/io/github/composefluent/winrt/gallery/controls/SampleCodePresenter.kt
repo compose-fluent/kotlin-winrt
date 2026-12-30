@@ -82,9 +82,9 @@ internal class SampleCodePresenter : UserControl() {
         bar.scroll.add { _, _ -> CopyButtonBorder.visibility = Visibility.Collapsed; timer.stop(); timer.start() }
     }
     companion object {
-        val CodeProperty: DependencyProperty = DependencyProperty.register("Code", String::class, SampleCodePresenter::class, PropertyMetadata(""))!!
-        val CodeSourceFileProperty: DependencyProperty = DependencyProperty.register("CodeSourceFile", String::class, SampleCodePresenter::class, PropertyMetadata(""))!!
-        val SampleTypeProperty: DependencyProperty = DependencyProperty.register("SampleType", String::class, SampleCodePresenter::class, PropertyMetadata("XAML"))!!
-        val IsCopyButtonVisibleProperty: DependencyProperty = DependencyProperty.register("IsCopyButtonVisible", Boolean::class, SampleCodePresenter::class, PropertyMetadata(true))!!
+        val CodeProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("Code", "")
+        val CodeSourceFileProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("CodeSourceFile", "")
+        val SampleTypeProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("SampleType", "XAML")
+        val IsCopyButtonVisibleProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, Boolean>("IsCopyButtonVisible", true)
     }
 }

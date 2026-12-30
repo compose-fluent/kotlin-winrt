@@ -17,11 +17,11 @@ internal class PipsPagerPage : Page() {
     private fun TestPipsPager2_SelectedIndexChanged(sender: PipsPager?, args: PipsPagerSelectedIndexChangedEventArgs?) { requireNotNull(sender);
         announce(sender, "Page ${sender.selectedPageIndex + 1} of ${sender.numberOfPages} selected", "PipsPagerPageChangeNotificationId")
     }
-    private fun OrientationComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) TestPipsPager2.orientation = if (args.addedItems.firstOrNull()?.toString() == "Vertical") Orientation.Vertical else Orientation.Horizontal }
+    private fun OrientationComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) { if (ready) TestPipsPager2.orientation = if (args.addedItems.firstOrNull()?.toString() == "Vertical") Orientation.Vertical else Orientation.Horizontal }
     private fun visibility(args: SelectionChangedEventArgs): PipsPagerButtonVisibility = when (args.addedItems.firstOrNull()?.toString()) { "Visible" -> PipsPagerButtonVisibility.Visible; "VisibleOnPointerOver" -> PipsPagerButtonVisibility.VisibleOnPointerOver; else -> PipsPagerButtonVisibility.Collapsed }
-    private fun PrevButtonComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) TestPipsPager2.previousButtonVisibility = visibility(args) }
-    private fun NextButtonComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) TestPipsPager2.nextButtonVisibility = visibility(args) }
+    private fun PrevButtonComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) { if (ready) TestPipsPager2.previousButtonVisibility = visibility(args) }
+    private fun NextButtonComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) { if (ready) TestPipsPager2.nextButtonVisibility = visibility(args) }
 // #if WINUI3
-    private fun WrapModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);  if (ready) TestPipsPager2.wrapMode = if (args.addedItems.firstOrNull()?.toString() == "Wrap") PipsPagerWrapMode.Wrap else PipsPagerWrapMode.None }
+    private fun WrapModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) { if (ready) TestPipsPager2.wrapMode = if (args.addedItems.firstOrNull()?.toString() == "Wrap") PipsPagerWrapMode.Wrap else PipsPagerWrapMode.None }
 // #endif
 }

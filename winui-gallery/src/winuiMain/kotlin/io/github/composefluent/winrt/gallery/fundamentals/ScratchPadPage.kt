@@ -43,7 +43,7 @@ internal class ScratchPadPage : Page() {
             primaryButtonText = "Reset"; closeButtonText = "Cancel"
             defaultButton = ContentDialogButton.Primary; requestedTheme = this@ScratchPadPage.actualTheme
         }
-        if (dialog.showAsync()!!.await() == ContentDialogResult.Primary) resetContent()
+        if (dialog.showAsync().await() == ContentDialogResult.Primary) resetContent()
     } }
     private fun LoadClick(sender: Any?, args: RoutedEventArgs?) = loadContent()
     private fun loadContent() {
@@ -67,7 +67,7 @@ internal class ScratchPadPage : Page() {
         checkNotNull(document.selection).startPosition = cursor + if (moveCursor) text.length else 0
     }
     private fun textbox_PreviewKeyDown(sender: Any?, args: KeyRoutedEventArgs?) {}
-    private fun textbox_KeyDown(sender: Any?, args: KeyRoutedEventArgs?) { requireNotNull(args);
+    private fun textbox_KeyDown(sender: Any?, args: KeyRoutedEventArgs) {
         lastChangeFromTyping = true
         if (args.key != VirtualKey.Tab || checkNotNull(document.selection).length <= 1) return
         val text = readText()
@@ -103,7 +103,7 @@ internal class ScratchPadPage : Page() {
             args.handled = true
         } finally { document.endUndoGroup() }
     }
-    private fun textbox_PreviewKeyUp(sender: Any?, args: KeyRoutedEventArgs?) { requireNotNull(args);
+    private fun textbox_PreviewKeyUp(sender: Any?, args: KeyRoutedEventArgs) {
         lastChangeFromTyping = true
         when (args.key) {
             VirtualKey.F5 -> loadContent()

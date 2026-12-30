@@ -23,11 +23,11 @@ internal class CollectionPage : Page() {
         collection.scrollIntoView(item, ScrollIntoViewAlignment.Default); collection.updateLayout()
         ConnectedAnimationService.getForCurrentView()!!.getAnimation("BackConnectedAnimation")?.let { animation ->
             animation.configuration = DirectConnectedAnimationConfiguration()
-            tasks.launch { collection.tryStartConnectedAnimationAsync(animation, item, "connectedElement")!!.await() }
+            tasks.launch { collection.tryStartConnectedAnimationAsync(animation, item, "connectedElement")?.await() }
         }
         collection.focus(FocusState.Programmatic)
     }
-    private fun collection_ItemClick(sender: Any?, args: ItemClickEventArgs?) { requireNotNull(args);
+    private fun collection_ItemClick(sender: Any?, args: ItemClickEventArgs) {
         storedItem = args.clickedItem as? CustomDataObject
         storedItem?.let { collection.prepareConnectedAnimation("ForwardConnectedAnimation", it, "connectedElement") }
         checkNotNull(frame).navigate(DetailedInfoPage::class, storedItem, SuppressNavigationTransitionInfo())

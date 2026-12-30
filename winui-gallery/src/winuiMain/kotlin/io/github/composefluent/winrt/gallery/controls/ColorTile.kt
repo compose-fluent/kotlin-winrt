@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 package io.github.composefluent.winrt.gallery.controls
 
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.UserControl
 import microsoft.ui.xaml.media.*
@@ -57,11 +56,11 @@ internal class ColorTile : UserControl() {
         Clipboard.setContent(DataPackage().apply { setText(ColorBrushName) })
     }
     companion object {
-        val ColorNameProperty: DependencyProperty = DependencyProperty.register("ColorName", String::class, ColorTile::class, PropertyMetadata(""))!!
-        val ColorExplanationProperty: DependencyProperty = DependencyProperty.register("ColorExplanation", String::class, ColorTile::class, PropertyMetadata(""))!!
-        val ColorBrushNameProperty: DependencyProperty = DependencyProperty.register("ColorBrushName", String::class, ColorTile::class, PropertyMetadata(""))!!
-        val ShowSeparatorProperty: DependencyProperty = DependencyProperty.register("ShowSeparator", Boolean::class, ColorTile::class, PropertyMetadata(true))!!
-        val CommentProperty: DependencyProperty = DependencyProperty.register("Comment", Any::class, ColorTile::class, PropertyMetadata(null, { owner, _ -> owner!!.asWinRT<ColorTile>().UpdateComment() }))!!
-        val BackdropProperty: DependencyProperty = DependencyProperty.register("Backdrop", ColorTileBackdropKind::class, ColorTile::class, PropertyMetadata(ColorTileBackdropKind.None, { owner, _ -> owner!!.asWinRT<ColorTile>().ApplyBackdrop() }))!!
+        val ColorNameProperty: DependencyProperty = DependencyProperty.register<ColorTile, String>("ColorName", "")
+        val ColorExplanationProperty: DependencyProperty = DependencyProperty.register<ColorTile, String>("ColorExplanation", "")
+        val ColorBrushNameProperty: DependencyProperty = DependencyProperty.register<ColorTile, String>("ColorBrushName", "")
+        val ShowSeparatorProperty: DependencyProperty = DependencyProperty.register<ColorTile, Boolean>("ShowSeparator", true)
+        val CommentProperty: DependencyProperty = DependencyProperty.register<ColorTile, Any>("Comment") { UpdateComment() }
+        val BackdropProperty: DependencyProperty = DependencyProperty.register<ColorTile, ColorTileBackdropKind>("Backdrop", ColorTileBackdropKind.None) { ApplyBackdrop() }
     }
 }

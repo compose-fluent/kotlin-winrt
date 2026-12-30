@@ -17,7 +17,7 @@ internal class PageTransitionPage : Page() {
         super.initializeComponent()
         ready = true
         ContentFrame.navigationFailed.add { _, args ->
-            println("Gallery page transition navigation failed: ${args!!.exception.stackTraceToString()}")
+            println("Gallery page transition navigation failed: ${args.exception.stackTraceToString()}")
         }
         ContentFrame.navigate(SamplePage1::class)
     }

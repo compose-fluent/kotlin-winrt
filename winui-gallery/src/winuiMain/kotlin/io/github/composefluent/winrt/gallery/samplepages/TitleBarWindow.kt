@@ -21,7 +21,7 @@ internal class TitleBarWindow : Window() {
     }
     private fun TitleBar_PaneToggleRequested(sender: TitleBar?, args: Any?) { navView.isPaneOpen = !navView.isPaneOpen }
     private fun TitleBar_BackRequested(sender: TitleBar?, args: Any?) { if (navFrame.canGoBack) navFrame.goBack() }
-    private fun navView_SelectionChanged(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun navView_SelectionChanged(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender);
         if (!ready) return
         val tag = args.selectedItem?.asWinRT<NavigationViewItem>()?.tag?.toString() ?: return
         val page = when (tag) { "SamplePage1" -> SamplePage1::class; "SamplePage2" -> SamplePage2::class; "SamplePage3" -> SamplePage3::class; else -> SamplePage4::class }

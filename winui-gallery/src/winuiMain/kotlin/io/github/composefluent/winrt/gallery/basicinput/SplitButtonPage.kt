@@ -29,7 +29,7 @@ internal class SplitButtonPage : Page() {
                 "sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Tempor commodo ullamcorper a lacus.")
     }
 
-    private fun GridView_ItemClick(sender: Any?, args: ItemClickEventArgs?) { requireNotNull(args);
+    private fun GridView_ItemClick(sender: Any?, args: ItemClickEventArgs) {
         val rectangle = checkNotNull(args.clickedItem).asWinRT<Rectangle>()
         currentColor = checkNotNull(rectangle.fill).asWinRT<SolidColorBrush>().color
         selectedTextFormat().foregroundColor = currentColor

@@ -38,23 +38,23 @@ internal class NavigationViewPage : Page() {
         if (header) sender.header = "Sample Page ${tag.last()}"
         if (transition) frame.navigate(page, null, args.recommendedNavigationTransitionInfo) else frame.navigate(page)
     }
-    private fun NavigationView_SelectionChanged(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame,true) }
-    private fun NavigationView_SelectionChanged2(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun NavigationView_SelectionChanged(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame,true) }
+    private fun NavigationView_SelectionChanged2(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender);
         if (ready && !CameFromGridChange) navigate(sender,args,contentFrame2)
         CameFromGridChange = false
     }
-    private fun NavigationView_SelectionChanged4(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun NavigationView_SelectionChanged4(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender);
         if (!ready) return
         if (args.isSettingsSelected) contentFrame4.navigate(SampleSettingsPage::class) else {
             val category = args.selectedItem as? Category ?: return
             sender.header = "Sample Page ${category.Name.last()}"; contentFrame4.navigate(SamplePage1::class)
         }
     }
-    private fun NavigationView_SelectionChanged5(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame5,true) }
-    private fun NavigationView_SelectionChanged6(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame6) }
-    private fun NavigationView_SelectionChanged7(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame7,transition=true) }
-    private fun NavigationView_SelectionChanged8(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame8,true) }
-    private fun NavigationView_SelectionChanged9(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);  if (ready) navigate(sender,args,contentFrame9,transition=true) }
+    private fun NavigationView_SelectionChanged5(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame5,true) }
+    private fun NavigationView_SelectionChanged6(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame6) }
+    private fun NavigationView_SelectionChanged7(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame7,transition=true) }
+    private fun NavigationView_SelectionChanged8(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame8,true) }
+    private fun NavigationView_SelectionChanged9(sender: NavigationView?, args: NavigationViewSelectionChangedEventArgs) { requireNotNull(sender); if (ready) navigate(sender,args,contentFrame9,transition=true) }
     private fun checked(sender: Any?): Boolean = checkNotNull(sender).asWinRT<CheckBox>().isChecked == true
     private fun headerCheck_Click(sender: Any?, args: RoutedEventArgs?) { if (ready) nvSample.alwaysShowHeader = checked(sender) }
     private fun settingsCheck_Click(sender: Any?, args: RoutedEventArgs?) { if (ready) nvSample.isSettingsVisible = checked(sender) }

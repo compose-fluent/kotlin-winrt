@@ -67,7 +67,7 @@ internal class ClipboardPage : Page() {
         tasks.launch {
             val packageView = Clipboard.getContent()
             if (packageView!!.contains(StandardDataFormats.text)) {
-                PasteClipboard2.text = packageView.getTextAsync()!!.await()
+                PasteClipboard2.text = packageView.getTextAsync().await()
                 announce(checkNotNull(sender).asWinRT<UIElement>(), "Text pasted from clipboard", "TextPastedSuccessNotificationId")
             }
         }
@@ -93,10 +93,10 @@ internal class ClipboardPage : Page() {
                 return@launch
             }
             try {
-                val stream = packageView.getBitmapAsync()!!.await()!!.openReadAsync()!!.await()
+                val stream = packageView.getBitmapAsync().await()!!.openReadAsync().await()
                 try {
                     val bitmap = BitmapImage()
-                    bitmap.setSourceAsync(stream)!!.await()
+                    bitmap.setSourceAsync(stream).await()
                     PastedImage.source = bitmap
                 } finally {
                     stream!!.close()
@@ -121,11 +121,11 @@ internal class ClipboardPage : Page() {
             val picker = FileOpenPicker()
 // #endif
                 .apply { fileTypeFilter.add("*") }
-            val files = picker.pickMultipleFilesAsync()!!.await()
+            val files = picker.pickMultipleFilesAsync().await()
             if (files!!.isEmpty()) return@launch
             val items = mutableListOf<IStorageItem>()
 // #if WINUI3
-            for (file in files) items.add(checkNotNull(StorageFile.getFileFromPathAsync(file!!.path)!!.await()))
+            for (file in files) items.add(checkNotNull(StorageFile.getFileFromPathAsync(file!!.path).await()))
 // #else
             for (file in files) items.add(checkNotNull(file).asWinRT<IStorageItem>())
 // #endif
@@ -147,7 +147,7 @@ internal class ClipboardPage : Page() {
                 return@launch
             }
             try {
-                val items = packageView.getStorageItemsAsync()!!.await()
+                val items = packageView.getStorageItemsAsync().await()
                 FilesStatusText.text = "Requested operation: ${packageView.requestedOperation}\nFile(s) on clipboard (${items!!.size}):\n" +
                     items.joinToString("\n") { "  • ${it!!.name}" }
                 announce(checkNotNull(sender).asWinRT<UIElement>(), "Files pasted from clipboard", "FilesPastedSuccessNotificationId")

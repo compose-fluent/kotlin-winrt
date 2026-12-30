@@ -39,13 +39,13 @@ internal class RichEditBoxPage : Page() {
             suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; fileTypeFilter.add(".rtf")
 // #endif
         }
-        val result = picker.pickSingleFileAsync()!!.await() ?: return@launch
+        val result = picker.pickSingleFileAsync().await() ?: return@launch
 // #if WINUI3
-        val file = windows.storage.StorageFile.getFileFromPathAsync(result.path)!!.await()
+        val file = windows.storage.StorageFile.getFileFromPathAsync(result.path).await()!!
 // #else
         val file = result
 // #endif
-        file!!.openAsync(windows.storage.FileAccessMode.Read)!!.await().use { checkNotNull(editor.document).loadFromStream(microsoft.ui.text.TextSetOptions.FormatRtf, it) }
+        file.openAsync(windows.storage.FileAccessMode.Read).await().use { checkNotNull(editor.document).loadFromStream(microsoft.ui.text.TextSetOptions.FormatRtf, it) }
     } }
     private fun SaveButton_Click(sender: Any?, args: RoutedEventArgs?) { tasks.launch {
 // #if WINUI3
@@ -59,18 +59,18 @@ internal class RichEditBoxPage : Page() {
             suggestedStartLocation = windows.storage.pickers.PickerLocationId.DocumentsLibrary; suggestedFileName = "New Document"; fileTypeChoices["Rich Text"] = mutableListOf(".rtf")
 // #endif
         }
-        val result = picker.pickSaveFileAsync()!!.await() ?: return@launch
+        val result = picker.pickSaveFileAsync().await() ?: return@launch
 // #if WINUI3
         val split = result.path.lastIndexOf('\\')
-        val folder = windows.storage.StorageFolder.getFolderFromPathAsync(result.path.substring(0, split))!!.await()
-        val file = folder!!.createFileAsync(result.path.substring(split + 1), windows.storage.CreationCollisionOption.ReplaceExisting)!!.await()
+        val folder = windows.storage.StorageFolder.getFolderFromPathAsync(result.path.substring(0, split)).await()
+        val file = folder!!.createFileAsync(result.path.substring(split + 1), windows.storage.CreationCollisionOption.ReplaceExisting).await()!!
 // #else
         val file = result
 // #endif
         windows.storage.CachedFileManager.deferUpdates(file)
         var status: windows.storage.provider.FileUpdateStatus? = null
-        try { file!!.openAsync(windows.storage.FileAccessMode.ReadWrite)!!.await().use { it!!.size = 0uL; checkNotNull(editor.document).saveToStream(microsoft.ui.text.TextGetOptions.FormatRtf, it) } }
-        finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { status = windows.storage.CachedFileManager.completeUpdatesAsync(file)!!.await() } }
+        try { file.openAsync(windows.storage.FileAccessMode.ReadWrite).await().use { it!!.size = 0uL; checkNotNull(editor.document).saveToStream(microsoft.ui.text.TextGetOptions.FormatRtf, it) } }
+        finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { status = windows.storage.CachedFileManager.completeUpdatesAsync(file).await() } }
         check(status == windows.storage.provider.FileUpdateStatus.Complete) { "File ${file.name} couldn't be saved." }
     } }
     private fun BoldButton_Click(sender: Any?, args: RoutedEventArgs?) { checkNotNull(checkNotNull(checkNotNull(editor.document).selection).characterFormat).bold = microsoft.ui.text.FormatEffect.Toggle }

@@ -34,7 +34,7 @@ internal class SampleSystemBackdropsWindow : Window() {
         super.initializeComponent(); GalleryWindows.track(this); ready = true; appWindow?.setIcon("Assets/Tiles/GalleryIcon.ico"); extendsContentIntoTitleBar = true; setTitleBar(titleBar)
         root().requestedTheme = when (GalleryPreferences.text("Theme")) { "Light" -> ElementTheme.Light; "Dark" -> ElementTheme.Dark; else -> ElementTheme.Default }
         themeComboBox.selectedIndex = 0
-        activated.add { _, args -> configuration?.isInputActive = args!!.windowActivationState != WindowActivationState.Deactivated }
+        activated.add { _, args -> configuration?.isInputActive = args.windowActivationState != WindowActivationState.Deactivated }
         closed.add { _, _ -> ResetControllers() }
         root().actualThemeChanged.add { _, _ -> SetConfigurationSourceTheme() }
         val themeSettings = microsoft.ui.system.ThemeSettings.createForWindowId(checkNotNull(appWindow).id)

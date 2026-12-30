@@ -14,7 +14,7 @@ internal class EasingFunctionPage : Page() {
     private val EasingFunctions: List<NamedEasingFunction> = listOf("BackEase" to BackEase(), "BounceEase" to BounceEase(), "CircleEase" to CircleEase(), "CubicEase" to CubicEase(), "ElasticEase" to ElasticEase(), "ExponentialEase" to ExponentialEase(), "PowerEase" to PowerEase(), "QuadraticEase" to QuadraticEase(), "QuarticEase" to QuarticEase(), "QuinticEase" to QuinticEase(), "SineEase" to SineEase()).map { NamedEasingFunction(it.first, it.second) }
     override fun initializeComponent() {
         super.initializeComponent()
-        gotFocus.add { _, args -> val control = runCatching { args!!.originalSource?.asWinRT<Control>() }.getOrNull(); if (control != null && control.focusState != FocusState.Pointer) control.startBringIntoView() }
+        gotFocus.add { _, args -> val control = runCatching { args.originalSource?.asWinRT<Control>() }.getOrNull(); if (control != null && control.focusState != FocusState.Pointer) control.startBringIntoView() }
     }
     private fun animate(storyboard: Storyboard, translation: TranslateTransform) {
         val animation = storyboard.children[0]!!.asWinRT<DoubleAnimation>()

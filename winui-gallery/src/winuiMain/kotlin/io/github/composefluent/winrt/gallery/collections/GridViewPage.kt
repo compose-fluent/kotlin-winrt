@@ -25,8 +25,8 @@ internal class GridViewPage : ItemsPageBase() {
         DisplayDT.Value = GalleryCodeCatalog.sourceDocument("GridView/$key.txt")?.source ?: ""
     }
     private fun ContentGridView_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { if (ready) SelectionOutput.text = "You have selected ${ContentGridView.selectedItems.size} item(s)." }
-    private fun ContentGridView_ItemClick(sender: Any?, args: ItemClickEventArgs?) { requireNotNull(args);  (args.clickedItem as? CustomDataObject)?.let { ClickOutput.text = "You clicked ${it.Title}." } }
-    private fun BasicGridView_ItemClick(sender: Any?, args: ItemClickEventArgs?) { requireNotNull(args);  (args.clickedItem as? CustomDataObject)?.let { ClickOutput0.text = "You clicked ${it.Title}." } }
+    private fun ContentGridView_ItemClick(sender: Any?, args: ItemClickEventArgs) { (args.clickedItem as? CustomDataObject)?.let { ClickOutput.text = "You clicked ${it.Title}." } }
+    private fun BasicGridView_ItemClick(sender: Any?, args: ItemClickEventArgs) { (args.clickedItem as? CustomDataObject)?.let { ClickOutput0.text = "You clicked ${it.Title}." } }
     private fun ItemClickCheckBox_Click(sender: Any?, args: RoutedEventArgs?) { if (ready) ClickOutput.text = "" }
     private fun FlowDirectionCheckBox_Click(sender: Any?, args: RoutedEventArgs?) { if (ready) ContentGridView.flowDirection = if (ContentGridView.flowDirection == FlowDirection.LeftToRight) FlowDirection.RightToLeft else FlowDirection.LeftToRight }
     private fun SelectionModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { if (ready) ContentGridView.selectionMode = ListViewSelectionMode.fromAbi(checkNotNull(sender).asWinRT<ComboBox>().selectedIndex) }

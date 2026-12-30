@@ -33,7 +33,7 @@ internal class UWPActivationPage : Page() {
         Status.text = "Gallery background tasks removed."
     }
     private suspend fun registerScheduledTask(name: String, trigger: IBackgroundTrigger, entryPoint: String? = null) {
-        val access = checkNotNull(BackgroundExecutionManager.requestAccessAsync()).await()
+        val access = BackgroundExecutionManager.requestAccessAsync().await()
         val receiptKey = if (entryPoint == null) "LastBackgroundActivation" else "LastOutOfProcessBackgroundActivation"
         GalleryPreferences.put(receiptKey, "")
         BackgroundTaskRegistration.allTasks.values.filter { it?.name == name }.forEach { it?.unregister(true) }
@@ -44,7 +44,7 @@ internal class UWPActivationPage : Page() {
         }.register())
         registration.completed.add { _, completed ->
             try {
-                completed?.checkResult()
+                completed.checkResult()
                 galleryLog("Background task completed: $name")
                 val receipt = GalleryPreferences.text(receiptKey)
                 check(receipt == name) { "Background completion has no matching callback receipt: $receipt" }
@@ -58,18 +58,18 @@ internal class UWPActivationPage : Page() {
         Status.text = "$name registered. Timer runs once after 15–30 minutes; system trigger runs on a time-zone change."
     }
     private fun Protocol_Click(sender: Any?, args: RoutedEventArgs?) { tasks.launch {
-        val result = checkNotNull(Launcher.launchUriAsync(Uri("kotlin-winrt-gallery://UWPActivation"))).await()
+        val result = Launcher.launchUriAsync(Uri("kotlin-winrt-gallery://UWPActivation")).await()
         Status.text = "Protocol launch requested: $result. See gallery.log for OnActivated."
     } }
     private fun File_Click(sender: Any?, args: RoutedEventArgs?) { tasks.launch {
         val folder = checkNotNull(ApplicationData.current?.temporaryFolder)
-        val file = checkNotNull(folder.createFileAsync("activation.kwgallery", CreationCollisionOption.ReplaceExisting)).await()
-        checkNotNull(FileIO.writeTextAsync(file, "Kotlin UWP file activation sample")).await()
-        val result = checkNotNull(Launcher.launchFileAsync(file)).await()
+        val file = folder.createFileAsync("activation.kwgallery", CreationCollisionOption.ReplaceExisting).await()
+        FileIO.writeTextAsync(file, "Kotlin UWP file activation sample").await()
+        val result = Launcher.launchFileAsync(file).await()
         Status.text = "File launch requested: $result. See gallery.log for OnFileActivated."
     } }
     private fun Background_Click(sender: Any?, args: RoutedEventArgs?) { tasks.launch {
-        val access = checkNotNull(BackgroundExecutionManager.requestAccessAsync()).await()
+        val access = BackgroundExecutionManager.requestAccessAsync().await()
         if (access == BackgroundAccessStatus.DeniedByUser || access == BackgroundAccessStatus.DeniedBySystemPolicy || access == BackgroundAccessStatus.Denied || access == BackgroundAccessStatus.Unspecified) {
             Status.text = "Background access: $access"
             return@launch
@@ -83,7 +83,7 @@ internal class UWPActivationPage : Page() {
         }.register())
         registration.completed.add { _, completed ->
             try {
-                completed?.checkResult()
+                completed.checkResult()
                 galleryLog("Background task completed: $taskName")
                 galleryDispatcher.tryEnqueue { Status.text = "Background callback completed: ${GalleryPreferences.text("LastBackgroundActivation")}" }
             } catch (error: Exception) {
@@ -92,7 +92,7 @@ internal class UWPActivationPage : Page() {
             } finally { registration.unregister(false) }
         }
         Status.text = "Requesting background activation..."
-        val result = checkNotNull(trigger.requestAsync()).await()
+        val result = trigger.requestAsync().await()
         galleryLog("Background trigger requested: $result; access=$access")
         if (result != ApplicationTriggerResult.Allowed) {
             Status.text = "Background trigger requested: $result"

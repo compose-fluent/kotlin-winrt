@@ -2,7 +2,6 @@ package io.github.composefluent.winrt.gallery.controls
 import io.github.composefluent.winrt.gallery.*
 import io.github.composefluent.winrt.gallery.code.*
 import io.github.composefluent.winrt.runtime.WinUIXamlContentProperty
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
 import microsoft.ui.xaml.media.*
@@ -110,17 +109,17 @@ internal class ControlExample : UserControl() {
 // #endif
     private fun SelectorBarItem_Loaded(sender: Any?,args: RoutedEventArgs?) { if (ready) RefreshSource() }
     companion object {
-        val HeaderTextProperty: DependencyProperty = DependencyProperty.register("HeaderText",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().UpdateHeader() }))!!
-        val ExampleProperty: DependencyProperty = DependencyProperty.register("Example",UIElement::class,ControlExample::class,PropertyMetadata(null))!!
-        val OutputProperty: DependencyProperty = DependencyProperty.register("Output",UIElement::class,ControlExample::class,PropertyMetadata(null))!!
-        val OptionsProperty: DependencyProperty = DependencyProperty.register("Options",UIElement::class,ControlExample::class,PropertyMetadata(null))!!
-        val XamlProperty: DependencyProperty = DependencyProperty.register("Xaml",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().apply { if (sourceReady) RefreshSource() } }))!!
-        val XamlSourceProperty: DependencyProperty = DependencyProperty.register("XamlSource",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().apply { if (sourceReady) RefreshSource() } }))!!
-        val KotlinProperty: DependencyProperty = DependencyProperty.register("Kotlin",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().apply { if (sourceReady) RefreshSource() } }))!!
-        val KotlinSourceProperty: DependencyProperty = DependencyProperty.register("KotlinSource",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().apply { if (sourceReady) RefreshSource() } }))!!
-        val SampleDefinitionProperty: DependencyProperty = DependencyProperty.register("SampleDefinition",String::class,ControlExample::class,PropertyMetadata("", PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<ControlExample>().RefreshSampleDefinition() }))!!
-        val SourceCodeVisibilityProperty: DependencyProperty = DependencyProperty.register("SourceCodeVisibility",Visibility::class,ControlExample::class,PropertyMetadata(Visibility.Visible))!!
-        val ExampleHeightProperty: DependencyProperty = DependencyProperty.register("ExampleHeight",GridLength::class,ControlExample::class,PropertyMetadata(GridLength.star()))!!
-        val IsExperimentalProperty: DependencyProperty = DependencyProperty.register("IsExperimental",Boolean::class,ControlExample::class,PropertyMetadata(false))!!
+        val HeaderTextProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("HeaderText", "") { UpdateHeader() }
+        val ExampleProperty: DependencyProperty = DependencyProperty.register<ControlExample, UIElement>("Example")
+        val OutputProperty: DependencyProperty = DependencyProperty.register<ControlExample, UIElement>("Output")
+        val OptionsProperty: DependencyProperty = DependencyProperty.register<ControlExample, UIElement>("Options")
+        val XamlProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("Xaml", "") { if (sourceReady) RefreshSource() }
+        val XamlSourceProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("XamlSource", "") { if (sourceReady) RefreshSource() }
+        val KotlinProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("Kotlin", "") { if (sourceReady) RefreshSource() }
+        val KotlinSourceProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("KotlinSource", "") { if (sourceReady) RefreshSource() }
+        val SampleDefinitionProperty: DependencyProperty = DependencyProperty.register<ControlExample, String>("SampleDefinition", "") { RefreshSampleDefinition() }
+        val SourceCodeVisibilityProperty: DependencyProperty = DependencyProperty.register<ControlExample, Visibility>("SourceCodeVisibility", Visibility.Visible)
+        val ExampleHeightProperty: DependencyProperty = DependencyProperty.register<ControlExample, GridLength>("ExampleHeight", GridLength.star())
+        val IsExperimentalProperty: DependencyProperty = DependencyProperty.register<ControlExample, Boolean>("IsExperimental", false)
     }
 }

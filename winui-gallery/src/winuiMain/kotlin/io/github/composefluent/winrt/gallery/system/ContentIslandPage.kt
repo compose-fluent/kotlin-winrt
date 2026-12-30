@@ -26,8 +26,8 @@ internal class ContentIslandPage : Page() {
     suspend fun LoadModel() {
         val rect = _rectanglePanel.children.getOrNull(nextHostElementIndex++)?.asWinRT<microsoft.ui.xaml.shapes.Rectangle>() ?: return
         val root = checkNotNull(xamlRoot)
-        val compositor = checkNotNull(microsoft.ui.xaml.hosting.ElementCompositionPreview.getElementVisual(rect)!!.compositor)
-        val placement = compositor.createContainerVisual()!!
+        val compositor = microsoft.ui.xaml.hosting.ElementCompositionPreview.getElementVisual(rect).compositor
+        val placement = compositor.createContainerVisual()
         microsoft.ui.xaml.hosting.ElementCompositionPreview.setElementChildVisual(rect,placement)
         val link = checkNotNull(microsoft.ui.content.ChildSiteLink.create(checkNotNull(root.contentIsland),placement))
         val handler = windows.foundation.EventHandler<Any?> { _, _ ->

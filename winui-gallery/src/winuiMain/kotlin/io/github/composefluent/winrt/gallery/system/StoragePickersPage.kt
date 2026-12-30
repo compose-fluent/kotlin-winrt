@@ -61,7 +61,7 @@ internal class StoragePickersPage : Page() {
                 viewMode = PickerViewModeComboBox1.selectedItem as windows.storage.pickers.PickerViewMode
 // #endif
             }
-            PickedSingleFileTextBlock.text = picker.pickSingleFileAsync()!!.await()?.let { "Picked: ${it.path}" } ?: "No file selected."
+            PickedSingleFileTextBlock.text = picker.pickSingleFileAsync().await()?.let { "Picked: ${it.path}" } ?: "No file selected."
             announce(button, PickedSingleFileTextBlock.text, "FilePickedNotificationId")
         } finally { button.isEnabled = true } }
     }
@@ -85,7 +85,7 @@ internal class StoragePickersPage : Page() {
                 viewMode = PickerViewModeComboBox2.selectedItem as windows.storage.pickers.PickerViewMode
 // #endif
             }
-            val files = picker.pickMultipleFilesAsync()!!.await()
+            val files = picker.pickMultipleFilesAsync().await()
             PickedMultipleFilesTextBlock.text = if (files!!.isEmpty()) "No files selected." else files.joinToString("\n") { "- Picked: ${it!!.path}" }
             announce(button, PickedMultipleFilesTextBlock.text, "FilesPickedNotificationId")
         } finally { button.isEnabled = true } }
@@ -113,15 +113,15 @@ internal class StoragePickersPage : Page() {
                 suggestedStartLocation = PickerLocationComboBox3.selectedItem as windows.storage.pickers.PickerLocationId
 // #endif
             }
-            val result = picker.pickSaveFileAsync()!!.await()
+            val result = picker.pickSaveFileAsync().await()
             if (result == null) SavedFileTextBlock.text = "File save canceled." else {
 // #if WINUI3
-                val directory = windows.storage.StorageFolder.getFolderFromPathAsync(result.path.substringBeforeLast('\\'))!!.await()
-                val file = directory!!.createFileAsync(result.path.substringAfterLast('\\'), windows.storage.CreationCollisionOption.ReplaceExisting)!!.await()
+                val directory = windows.storage.StorageFolder.getFolderFromPathAsync(result.path.substringBeforeLast('\\')).await()
+                val file = directory!!.createFileAsync(result.path.substringAfterLast('\\'), windows.storage.CreationCollisionOption.ReplaceExisting).await()
 // #else
                 val file = result
 // #endif
-                windows.storage.FileIO.writeTextAsync(file, FileContentTextBox.text)!!.await()
+                windows.storage.FileIO.writeTextAsync(file, FileContentTextBox.text).await()
                 SavedFileTextBlock.text = "File saved to: ${result.path}"
             }
             announce(button, SavedFileTextBlock.text, "FileSavedNotificationId")
@@ -147,7 +147,7 @@ internal class StoragePickersPage : Page() {
                 viewMode = PickerViewModeComboBox3.selectedItem as windows.storage.pickers.PickerViewMode
 // #endif
             }
-            PickedFolderTextBlock.text = picker.pickSingleFolderAsync()!!.await()?.let { "Picked: ${it.path}" } ?: "No folder selected."
+            PickedFolderTextBlock.text = picker.pickSingleFolderAsync().await()?.let { "Picked: ${it.path}" } ?: "No folder selected."
             announce(button, PickedFolderTextBlock.text, "FolderPickedNotificationId")
         } finally { button.isEnabled = true } }
     }
@@ -156,9 +156,9 @@ internal class StoragePickersPage : Page() {
         val button = checkNotNull(sender).asWinRT<Button>(); button.isEnabled = false
         tasks.launch { try {
 // #if WINUI3
-            val folder = microsoft.windows.storage.pickers.FolderPicker(WindowId()).apply { commitButtonText = "Select folder" }.pickSingleFolderAsync()!!.await()
+            val folder = microsoft.windows.storage.pickers.FolderPicker(WindowId()).apply { commitButtonText = "Select folder" }.pickSingleFolderAsync().await()
 // #else
-            val folder = windows.storage.pickers.FolderPicker().apply { fileTypeFilter.add("*") }.apply { commitButtonText = "Select folder" }.pickSingleFolderAsync()!!.await()
+            val folder = windows.storage.pickers.FolderPicker().apply { fileTypeFilter.add("*") }.apply { commitButtonText = "Select folder" }.pickSingleFolderAsync().await()
 // #endif
             if (folder != null) SuggestedFolderTextBox.text = folder.path
             announce(button, folder?.let { "Folder selected: ${it.path}" } ?: "No folder selected", "SuggestedFolderNotificationId")
@@ -169,21 +169,21 @@ internal class StoragePickersPage : Page() {
         val button = checkNotNull(sender).asWinRT<Button>(); button.isEnabled = false
         tasks.launch { try {
 // #if WINUI3
-            val selected = microsoft.windows.storage.pickers.FileOpenPicker(WindowId()).apply { fileTypeFilter.add("*") }.pickSingleFileAsync()!!.await()
+            val selected = microsoft.windows.storage.pickers.FileOpenPicker(WindowId()).apply { fileTypeFilter.add("*") }.pickSingleFileAsync().await()
 // #else
-            val selected = windows.storage.pickers.FileOpenPicker().apply { fileTypeFilter.add("*") }.pickSingleFileAsync()!!.await()
+            val selected = windows.storage.pickers.FileOpenPicker().apply { fileTypeFilter.add("*") }.pickSingleFileAsync().await()
 // #endif
             if (selected == null) { ThumbnailImage.source = null; ThumbnailDetailsTextBlock.text = "No file selected."; return@launch }
 // #if WINUI3
-            val file = windows.storage.StorageFile.getFileFromPathAsync(selected.path)!!.await()
+            val file = windows.storage.StorageFile.getFileFromPathAsync(selected.path).await()!!
 // #else
             val file = selected
 // #endif
             val mode = ThumbnailModeComboBox.selectedItem as windows.storage.fileproperties.ThumbnailMode
             val pixels = ThumbnailSizeNumberBox.value.takeIf { !it.isNaN() && it > 0 }?.toUInt() ?: 200u
-            val thumbnail = file!!.getThumbnailAsync(mode, pixels, windows.storage.fileproperties.ThumbnailOptions.UseCurrentScale)!!.await()
+            val thumbnail = file.getThumbnailAsync(mode, pixels, windows.storage.fileproperties.ThumbnailOptions.UseCurrentScale).await()
             if (thumbnail == null) { ThumbnailImage.source = null; ThumbnailDetailsTextBlock.text = "No thumbnail available for the selected file." } else try {
-                val bitmap = microsoft.ui.xaml.media.imaging.BitmapImage(); bitmap.setSourceAsync(thumbnail)!!.await(); ThumbnailImage.source = bitmap
+                val bitmap = microsoft.ui.xaml.media.imaging.BitmapImage(); bitmap.setSourceAsync(thumbnail).await(); ThumbnailImage.source = bitmap
                 ThumbnailDetailsTextBlock.text = "File: ${file.name}\nMode: ThumbnailMode.$mode\nRequested size: $pixels\nReturned size: ${thumbnail.originalWidth} x ${thumbnail.originalHeight}"
             } finally { thumbnail.close() }
             announce(button, ThumbnailDetailsTextBlock.text, "ThumbnailPickedNotificationId")

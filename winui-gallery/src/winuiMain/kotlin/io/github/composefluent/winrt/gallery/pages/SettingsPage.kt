@@ -57,11 +57,11 @@ internal class SettingsPage(private val root: FrameworkElement,private val theme
         Clipboard.setContent(DataPackage().apply { setText(gitCloneTextBlock.text) })
         announce(this,"Repository clone command copied","RepositoryCopied")
     }
-    private fun bugRequestCard_Click(sender: Any?,args: RoutedEventArgs?) { tasks.launch { windows.system.Launcher.launchUriAsync(Uri("https://github.com/compose-fluent/kotlin-winrt/issues/new"))!!.await() } }
+    private fun bugRequestCard_Click(sender: Any?,args: RoutedEventArgs?) { tasks.launch { windows.system.Launcher.launchUriAsync(Uri("https://github.com/compose-fluent/kotlin-winrt/issues/new")).await() } }
     private fun confirm(title: String,description: String,actionText: String,action: () -> Unit) {
         tasks.launch {
             val dialog = ContentDialog().apply { xamlRoot = root.xamlRoot; requestedTheme = root.actualTheme; this.title = title; content = description; primaryButtonText = actionText; closeButtonText = "Cancel"; defaultButton = ContentDialogButton.Primary }
-            try { if (dialog.showAsync()!!.await() == ContentDialogResult.Primary) { action(); CheckRecentAndFavoriteButtonStates() } } finally { dialog.hide() }
+            try { if (dialog.showAsync().await() == ContentDialogResult.Primary) { action(); CheckRecentAndFavoriteButtonStates() } } finally { dialog.hide() }
         }
     }
     private fun ClearRecentBtn_Click(sender: Any?,args: RoutedEventArgs?) { confirm("Clear recently visited samples?","This will remove all samples from your recent history.","Clear",clearRecents) }

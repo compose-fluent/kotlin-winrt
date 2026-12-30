@@ -25,7 +25,7 @@ internal class JumpListPage : Page() {
     private fun AddTasksButton_Click(sender: Any?, args: RoutedEventArgs?) {
         if (!JumpList.isSupported()) return
         tasks.launch {
-            val list = JumpList.loadCurrentAsync()!!.await()
+            val list = JumpList.loadCurrentAsync().await()
             list!!.items.add(JumpListItem.createWithArguments("/compose", "New Message")!!.apply {
                 description = "Compose a new message"
                 logo = Uri("ms-appx:///Assets/AppList.targetsize-48.png")
@@ -34,23 +34,23 @@ internal class JumpListPage : Page() {
                 description = "Search for items"
                 logo = Uri("ms-appx:///Assets/AppList.targetsize-48.png")
             })
-            list.saveAsync()!!.await()
+            list.saveAsync().await()
         }
     }
 
     private fun ClearTasksButton_Click(sender: Any?, args: RoutedEventArgs?) {
         if (!JumpList.isSupported()) return
         tasks.launch {
-            val list = JumpList.loadCurrentAsync()!!.await()
+            val list = JumpList.loadCurrentAsync().await()
             list!!.items.clear()
-            list.saveAsync()!!.await()
+            list.saveAsync().await()
         }
     }
 
     private fun AddCustomGroupButton_Click(sender: Any?, args: RoutedEventArgs?) {
         if (!JumpList.isSupported()) return
         tasks.launch {
-            val list = JumpList.loadCurrentAsync()!!.await()
+            val list = JumpList.loadCurrentAsync().await()
             list!!.items.add(JumpListItem.createWithArguments("/project-alpha", "Project Alpha")!!.apply {
                 groupName = "Projects"
                 description = "Open Project Alpha"
@@ -61,7 +61,7 @@ internal class JumpListPage : Page() {
                 description = "Open Project Beta"
                 logo = Uri("ms-appx:///Assets/AppList.targetsize-48.png")
             })
-            list.saveAsync()!!.await()
+            list.saveAsync().await()
         }
     }
 }

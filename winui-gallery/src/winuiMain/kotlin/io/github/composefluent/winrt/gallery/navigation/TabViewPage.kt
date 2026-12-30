@@ -24,32 +24,32 @@ internal class TabViewPage : Page() {
         val tabs = checkNotNull(sender).asWinRT<TabView>()
         if (initializedTabViews.add(tabs)) repeat(3) { tabs.tabItems.add(CreateNewTab(it)) }
     }
-    private fun TabView_BringIntoViewRequested(sender: UIElement?, args: BringIntoViewRequestedEventArgs?) { requireNotNull(args);  args.handled = true }
+    private fun TabView_BringIntoViewRequested(sender: UIElement?, args: BringIntoViewRequestedEventArgs) { args.handled = true }
     private fun TabView_AddButtonClick(sender: TabView?, args: Any?) { requireNotNull(sender);  sender.tabItems.add(CreateNewTab(sender.tabItems.size)) }
-    private fun TabView_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs?) { requireNotNull(sender); requireNotNull(args);  sender.tabItems.remove(args.tab) }
+    private fun TabView_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs) { requireNotNull(sender); sender.tabItems.remove(args.tab) }
     private fun CreateNewTab(index: Int): TabViewItem = TabViewItem().apply {
         header = "Document $index"; iconSource = SymbolIconSource().apply { symbol = Symbol.Document }; contextFlyout = TabViewContextMenu
         content = Frame().apply { navigate(page(index)) }
     }
     private fun CreateNewMyData(index: Int): MyData = MyData("MyData Doc $index", SymbolIconSource().apply { symbol = Symbol.Placeholder }, Frame().apply { navigate(page(index)) })
     private fun TabViewItemsSourceSample_AddTabButtonClick(sender: TabView?, args: Any?) { myDatas.add(CreateNewMyData(myDatas.size)) }
-    private fun TabViewItemsSourceSample_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs?) { requireNotNull(args);  (args.item as? MyData)?.let(myDatas::remove) }
-    private fun NewTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(args);
+    private fun TabViewItemsSourceSample_TabCloseRequested(sender: TabView?, args: TabViewTabCloseRequestedEventArgs) { (args.item as? MyData)?.let(myDatas::remove) }
+    private fun NewTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs) {
         args.element?.asWinRT<TabView>()?.let { it.tabItems.add(CreateNewTab(it.tabItems.size)) }; args.handled = true
     }
-    private fun CloseSelectedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(args);
+    private fun CloseSelectedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs) {
         args.element?.asWinRT<TabView>()?.let { tabs -> tabs.selectedItem?.asWinRT<TabViewItem>()?.takeIf { it.isClosable }?.let { tabs.tabItems.remove(it) } }; args.handled = true
     }
-    private fun NavigateToNumberedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun NavigateToNumberedTabKeyboardAccelerator_Invoked(sender: KeyboardAccelerator?, args: KeyboardAcceleratorInvokedEventArgs) { requireNotNull(sender);
         val tabs = args.element?.asWinRT<TabView>() ?: return
         val index = if (sender.key == VirtualKey.Number9) tabs.tabItems.lastIndex else (sender.key.abiValue - VirtualKey.Number1.abiValue).toInt()
         if (index in tabs.tabItems.indices) tabs.selectedIndex = index
         args.handled = true
     }
-    private fun TabWidthBehaviorComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
+    private fun TabWidthBehaviorComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) {
         if (ready) TabView3.tabWidthMode = when (args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "SizeToContent" -> TabViewWidthMode.SizeToContent; "Compact" -> TabViewWidthMode.Compact; else -> TabViewWidthMode.Equal }
     }
-    private fun TabCloseButtonOverlayModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
+    private fun TabCloseButtonOverlayModeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) {
         if (ready) TabView4.closeButtonOverlayMode = when (args.addedItems.firstOrNull()?.asWinRT<ComboBoxItem>()?.content?.toString()) { "Always" -> TabViewCloseButtonOverlayMode.Always; "OnHover" -> TabViewCloseButtonOverlayMode.OnPointerOver; else -> TabViewCloseButtonOverlayMode.Auto }
     }
 // #if WINUI3

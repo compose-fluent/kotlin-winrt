@@ -14,7 +14,7 @@ internal class InfoBadgePage : Page() {
         get() = getValue(infoBadgeOpacityProperty) as Double
         set(value) { setValue(infoBadgeOpacityProperty, value) }
     private companion object {
-        val infoBadgeOpacityProperty: DependencyProperty = DependencyProperty.register("InfoBadgeOpacity", Double::class, InfoBadgePage::class, PropertyMetadata(0.0))!!
+        val infoBadgeOpacityProperty: DependencyProperty = DependencyProperty.register<InfoBadgePage, Double>("InfoBadgeOpacity", 0.0)
     }
     override fun initializeComponent() { super.initializeComponent(); ready = true }
     private fun ToggleInfoBadgeOpacity_Toggled(sender: Any?, args: RoutedEventArgs?) { InfoBadgeOpacity = if (InfoBadgeOpacity == 0.0) 1.0 else 0.0 }
@@ -32,7 +32,7 @@ internal class InfoBadgePage : Page() {
         infoBadge3.style = checkNotNull(resources["${name}ValueInfoBadgeStyle"]).asWinRT<Style>()
         infoBadge4.style = checkNotNull(resources["${name}DotInfoBadgeStyle"]).asWinRT<Style>()
     }
-    private fun ValueNumberBox_ValueChanged(sender: NumberBox?, args: NumberBoxValueChangedEventArgs?) { requireNotNull(args);
+    private fun ValueNumberBox_ValueChanged(sender: NumberBox?, args: NumberBoxValueChangedEventArgs) {
         if (ready && args.newValue.isFinite() && args.newValue >= -1.0) DynamicInfoBadge.value = args.newValue.toInt()
     }
 }

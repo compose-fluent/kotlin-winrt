@@ -41,7 +41,7 @@ internal class CounterControl : Control() {
         }
     }
     companion object {
-        val CountProperty: DependencyProperty = DependencyProperty.register("Count", Int::class, CounterControl::class, PropertyMetadata(0, PropertyChangedCallback { sender, _ -> checkNotNull(sender).asWinRT<CounterControl>().UpdateUI() }))!!
-        val ModeProperty: DependencyProperty = DependencyProperty.register("Mode", CounterMode::class, CounterControl::class, PropertyMetadata(CounterMode.Increment, PropertyChangedCallback { sender, _ -> checkNotNull(sender).asWinRT<CounterControl>().UpdateButtonText() }))!!
+        val CountProperty: DependencyProperty = DependencyProperty.register<CounterControl, Int>("Count", 0) { UpdateUI() }
+        val ModeProperty: DependencyProperty = DependencyProperty.register<CounterControl, CounterMode>("Mode", CounterMode.Increment) { UpdateButtonText() }
     }
 }

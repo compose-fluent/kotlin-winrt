@@ -9,7 +9,7 @@ import microsoft.ui.xaml.media.*
 
 @GalleryPage(route = "Templates", title = "Templates", group = "FundamentalsItem", order = 3)
 internal class TemplatesPage : Page() {
-    private fun LayoutSelector_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) { requireNotNull(args);
+    private fun LayoutSelector_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs) {
         val tag = (args.addedItems.firstOrNull() as? RadioButton)?.tag?.toString() ?: return
         MyListView.itemsPanel = checkNotNull(resources!!["${tag}Template"]).asWinRT<ItemsPanelTemplate>()
         val snippet = GalleryCodeCatalog.sampleDefinition("Templates/TemplatesCustomizeItemscontrolItemspaneltemplate.txt")?.xaml?.source.orEmpty()

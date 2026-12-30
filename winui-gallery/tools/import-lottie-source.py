@@ -43,10 +43,9 @@ body = body.replace('val controller =', 'var controller =')
 body = re.sub(r'\bCanvasGeometry result;', 'lateinit var result: CanvasGeometry', body)
 body = re.sub(r'using \(val builder = CanvasPathBuilder\(null\)\)\s*\{', 'CanvasPathBuilder(_device).use { builder ->', body)
 body = re.sub(r'\.([A-Z]\w*)', lower_member, body)
-# The asset requires every composition/geometry factory to produce an object.
-# Keep that asset invariant at creation, while WinRT projection results stay nullable.
+# Only CanvasGeometry factories still have nullable projection results.
 factory_ends = []
-for match in re.finditer(r'(?:_c|CanvasGeometry)\.create\w*\(', body):
+for match in re.finditer(r'CanvasGeometry\.create\w*\(', body):
     depth = 1
     index = match.end()
     while depth:
@@ -94,7 +93,7 @@ class GalleryLottieSource : IAnimatedVisualSource {
 
 internal class GalleryLottieVisual(private val _c: Compositor) : IAnimatedVisual {
     private val _device = requireNotNull(CanvasDevice.getSharedDevice()).asWinRT<ICanvasResourceCreator>()
-    private val _reusableExpressionAnimation = requireNotNull(_c.createExpressionAnimation())
+    private val _reusableExpressionAnimation = _c.createExpressionAnimation()
 '''
 declarations = '\n'.join(f'    private lateinit var {name}: {kind}' for kind, name in fields)
 footer = '''

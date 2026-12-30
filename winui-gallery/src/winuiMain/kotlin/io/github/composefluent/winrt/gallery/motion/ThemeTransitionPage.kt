@@ -82,7 +82,7 @@ internal class ThemeTransitionPage : Page() {
         announce(checkNotNull(sender).asWinRT<UIElement>(), "All rectangles cleared.", "EntranceClearNotificationId")
     }
 
-    private fun AddDeleteButton_Click(sender: Any?, args: RoutedEventArgs?) { requireNotNull(args);
+    private fun AddDeleteButton_Click(sender: Any?, args: RoutedEventArgs) {
         AddButton_Click(sender, args)
         DeleteButton_Click(sender, args)
         announce(checkNotNull(sender).asWinRT<UIElement>(), "Item added and item deleted.", "AddDeleteBothNotificationId")

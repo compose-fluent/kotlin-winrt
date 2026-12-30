@@ -2,7 +2,6 @@
 package io.github.composefluent.winrt.gallery.toolkit
 import io.github.composefluent.winrt.runtime.WinUIXamlContentProperty
 import io.github.composefluent.winrt.runtime.WinRTObservableList
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.ContentPresenter
 @WinUIXamlContentProperty("SwitchCases")
@@ -19,7 +18,6 @@ internal class SwitchPresenter : ContentPresenter() {
         if (selected !== CurrentCase) { CurrentCase = selected; content = selected?.Content }
     }
     companion object {
-        val ValueProperty: DependencyProperty = DependencyProperty.register("Value",Any::class,SwitchPresenter::class,
-            PropertyMetadata(null,PropertyChangedCallback { sender,_ -> checkNotNull(sender).asWinRT<SwitchPresenter>().EvaluateCases() }))!!
+        val ValueProperty: DependencyProperty = DependencyProperty.register<SwitchPresenter, Any>("Value") { EvaluateCases() }
     }
 }
