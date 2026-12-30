@@ -650,8 +650,14 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
                     task.finalExecutable.set(binary is Executable)
                     task.dependencyEvidence.set(implementations.incoming.artifacts.resolvedArtifacts.map(::nativeDependencyEvidence))
                     localBusinessCompilations.forEach { compilation ->
-                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
-                        task.localEvidence.from(nativeProjectionEvidence(project, compilation.compileTaskProvider))
+                        // Projection-only modules can have tests but no main business KLIB.
+                        // Match PackWinRTNativeUsesTask and still require a manifest for
+                        // every compilation that produced output.
+                        val outputs = compilation.output.classesDirs
+                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider)
+                            .filter { outputs.files.any(File::exists) })
+                        task.localEvidence.from(nativeProjectionEvidence(project, compilation.compileTaskProvider)
+                            .filter { outputs.files.any(File::exists) })
                     }
                 }
                 project.tasks.register("explain${binary.name.replaceFirstChar(Char::uppercaseChar)}WinRTDemand",

@@ -66,6 +66,16 @@ import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
+private const val RUNTIME_PACKAGE = "io.github.composefluent.winrt.runtime"
+
+internal fun IrSimpleFunction.isDirectEventArgumentsCall(): Boolean {
+    val method = name.asString()
+    return (method == "asFlow" || method == "awaitOnce") && parameters.size == 1 &&
+        parameters[0].kind == IrParameterKind.ExtensionReceiver &&
+        fqNameWhenAvailable?.asString() == "$RUNTIME_PACKAGE.$method" &&
+        parameters[0].type.classFqName?.asString() == "$RUNTIME_PACKAGE.WinRTEvent"
+}
+
 /**
  * Lowers WinRT delegate SAM values before Kotlin's ordinary SAM lowering.
  * Generated closed delegates carry an adapter with object-owned CCW storage.
@@ -83,6 +93,13 @@ internal fun lowerWinRTGenericDelegateSamReferences(
     files.transformProjectionFiles(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
+                if (expression.symbol.owner.isDirectEventArgumentsCall()) {
+                    val call = super.visitCall(expression) as IrCall
+                    val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                    return lowerEventArguments(call, DeclarationIrBuilder(pluginContext, scope,
+                        call.startOffset, call.endOffset), pluginContext, currentFile,
+                        guidSignaturesByKotlinClass, descriptorFields) ?: call
+                }
                 // The bootstrap and full plugins can run this lowering on the same
                 // module. An existing adapter owns its SAM; revisiting that argument
                 // would nest wrappers and duplicate a hoisted singleton's signature.
@@ -134,6 +151,43 @@ internal fun lowerWinRTGenericDelegateSamReferences(
     // Do not visit the moved SAM again while transforming this file.
     singletonDelegates.forEach { (file, properties) -> file.declarations.addAll(properties) }
     return freshAdapters
+}
+
+// Reuse the public factory overload, including its cancellation and reentrant
+// removal protocol. The closed descriptor and its TYPE_HANDLE reads live in
+// the consumer file, visible to projection demand collection on both targets.
+private fun lowerEventArguments(
+    call: IrCall,
+    builder: DeclarationIrBuilder,
+    pluginContext: IrPluginContext,
+    file: IrFile,
+    signatures: Map<String, String>,
+    fields: MutableMap<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>,
+): IrExpression? {
+    val method = call.symbol.owner
+    val receiver = method.parameters.single().type as? IrSimpleType ?: return null
+    val delegate = receiver.arguments.singleOrNull()?.typeOrNull?.classOrNull ?: return null
+    val factoryName = when (delegate.owner.fqNameWhenAvailable?.asString()) {
+        "windows.foundation.EventHandler" -> "winRTEventHandlerFactory"
+        "windows.foundation.TypedEventHandler" -> "winRTTypedEventHandlerFactory"
+        else -> return null
+    }
+    val types = call.typeArguments.map { it ?: return null }
+    if (types.size != delegate.owner.typeParameters.size) return null
+    val factory = resolveAdapterFunction(pluginContext, "$RUNTIME_PACKAGE.$factoryName", file) ?: return null
+    val target = pluginContext.findFunctions(CallableId(FqName(RUNTIME_PACKAGE), method.name), file)
+        .singleOrNull {
+            val parameters = it.owner.parameters
+            it.owner.typeParameters.size == 2 && parameters.size == 2 &&
+                parameters[0].type.classOrNull == receiver.classOrNull &&
+                parameters[1].type.classFqName?.asString() == "kotlin.Function1"
+        } ?: return null
+    val descriptor = closedDelegateDescriptor(delegate.owner, types, builder, pluginContext, file, signatures, fields)
+        ?: return null
+    return builder.irCallWithSubstitutedType(target, listOf(delegate.typeWith(types), types.last())).apply {
+        arguments[0] = call.arguments[0]
+        arguments[1] = builder.irCallWithSubstitutedType(factory, types).apply { arguments[0] = descriptor }
+    }
 }
 
 private fun lowerGenericDelegateSamValue(
@@ -243,6 +297,32 @@ private fun lowerGenericDelegateSamValue(
     if (typeArguments.size != delegateClass.typeParameters.size || typeArguments.any { it is IrSimpleType && it.arguments.any { nested -> nested.typeOrNull == null } }) {
         return null
     }
+    val fromFile = (scopeOwner.owner as? IrDeclaration)?.containingFile() ?: return null
+    val adapter = resolveAdapterFunction(pluginContext, adapterFunctionName, fromFile) ?: return null
+    val builder = DeclarationIrBuilder(pluginContext, scopeOwner, callback.startOffset, callback.endOffset)
+    val descriptor = closedDelegateDescriptor(delegateClass, typeArguments, builder, pluginContext, fromFile,
+        guidSignaturesByKotlinClass, descriptorFields) ?: return null
+    val call = builder.irCallWithSubstitutedType(adapter, typeArguments)
+    val regularParameters = adapter.owner.parameters.filter { parameter -> parameter.kind == IrParameterKind.Regular }
+    if (regularParameters.size != 2) return null
+    call.arguments[adapter.owner.parameters.indexOf(regularParameters[0])] = callback
+    call.arguments[adapter.owner.parameters.indexOf(regularParameters[1])] = descriptor
+    call.type = delegateType
+    return call
+}
+
+private fun closedDelegateDescriptor(
+    delegateClass: IrClass,
+    typeArguments: List<IrType>,
+    builder: DeclarationIrBuilder,
+    pluginContext: IrPluginContext,
+    fromFile: IrFile,
+    guidSignaturesByKotlinClass: Map<String, String>,
+    descriptorFields: MutableMap<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>,
+): IrExpression? {
+    val genericInterfaceIid = delegateClass.annotations.singleOrNull {
+        it.type.classFqName?.asString() == WINRT_DELEGATE_TYPE_ANNOTATION_FQ_NAME
+    }?.stringArgument("genericInterfaceIid")?.takeIf(String::isNotBlank) ?: return null
     val invoke = delegateClass.declarations
         .filterIsInstance<IrSimpleFunction>()
         .singleOrNull { function ->
@@ -271,17 +351,7 @@ private fun lowerGenericDelegateSamValue(
             append(')')
         },
     )
-    val fromFile = (scopeOwner.owner as? IrDeclaration)?.containingFile()
-        ?: return null
-    val adapter = resolveAdapterFunction(pluginContext, adapterFunctionName, fromFile)
-        ?: return null
-    val builder = DeclarationIrBuilder(
-        pluginContext,
-        scopeOwner,
-        callback.startOffset,
-        callback.endOffset,
-    )
-    val descriptor = descriptorFieldExpression(
+    return descriptorFieldExpression(
         builder = builder,
         pluginContext = pluginContext,
         file = fromFile,
@@ -291,21 +361,9 @@ private fun lowerGenericDelegateSamValue(
         returnKind = returnKind,
         returnType = invokeReturnType,
         descriptorFields = descriptorFields,
-        startOffset = callback.startOffset,
-        endOffset = callback.endOffset,
-    ) ?: return null
-    val call = builder.irCallWithSubstitutedType(
-        callee = adapter,
-        typeArguments = typeArguments,
+        startOffset = builder.startOffset,
+        endOffset = builder.endOffset,
     )
-    val regularParameters = adapter.owner.parameters.filter { parameter -> parameter.kind == IrParameterKind.Regular }
-    if (regularParameters.size != 2) return null
-    val callbackIndex = adapter.owner.parameters.indexOf(regularParameters[0])
-    val descriptorIndex = adapter.owner.parameters.indexOf(regularParameters[1])
-    call.arguments[callbackIndex] = callback
-    call.arguments[descriptorIndex] = descriptor
-    call.type = delegateType
-    return call
 }
 
 private fun createDescriptorExpression(

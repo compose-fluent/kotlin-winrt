@@ -83,11 +83,14 @@ internal fun KotlinProjectionSupportRenderer.renderProjectionSupportAnchors(
 internal fun KotlinProjectionSupportRenderer.renderProjectionExtensions(
     planNames: Set<String>,
     demand: NativeInstanceMemberDemand? = null,
+    plans: List<KotlinTypeProjectionPlan> = emptyList(),
+    staticMembers: Set<String>? = null,
 ): List<KotlinProjectionFile> =
     listOfNotNull(
         bufferExtensions(planNames, demand),
+        streamExtensions(planNames, demand),
         coreDispatcherAddition(planNames, demand),
-    )
+    ) + typeRenderer.xamlExtensions(planNames, plans, demand, staticMembers)
 
 internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizationContextAdditions(planNames: Set<String>): List<KotlinProjectionFile> =
     listOfNotNull(

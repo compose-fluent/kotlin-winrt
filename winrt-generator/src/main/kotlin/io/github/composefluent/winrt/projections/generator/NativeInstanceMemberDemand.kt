@@ -15,10 +15,17 @@ class NativeInstanceMemberDemand private constructor(
     private val omittedSurfaces: Set<String>,
     internal val ccwInputTypes: Set<String>,
     private val constructionTypes: Set<String>?,
+    private val extensions: Set<Member>,
+    private val structMembers: Set<Member>,
     internal val identityOnly: Boolean,
 ) {
     internal fun retainsFactories(owner: String): Boolean = constructionTypes?.contains(owner) != false
     internal fun retain(owner: String, name: String): Boolean = name !in omittedMembers[owner].orEmpty()
+    // Calling an ABI method directly must not also root an optional Kotlin extension.
+    internal fun usesExtension(owner: String, name: String): Boolean = Member(owner, "extension:$name") in extensions
+    // Struct operators have no MethodDef. Only complete business manifests can omit them.
+    internal fun usesStructMember(owner: String, name: String): Boolean =
+        constructionTypes == null || Member(owner, "*") in structMembers || Member(owner, name) in structMembers
 
     internal fun dependencies(model: WinRTMetadataModel, abiOnlyInterfaces: Set<String>): WinRTMetadataModel =
         model.copy(namespaces = model.namespaces.map { namespace ->
@@ -238,7 +245,8 @@ class NativeInstanceMemberDemand private constructor(
             }.toSortedMap()
             return NativeInstanceMemberDemand(omitted, surfaces.filter { (owner, names) ->
                 names.isNotEmpty() && omitted.getValue(owner).containsAll(names)
-            }.keys, ccwInputTypes, factoryTypes, identityOnly)
+            }.keys, ccwInputTypes, factoryTypes, memberIds.filterTo(hashSetOf()) { it.name.startsWith("extension:") },
+                memberIds.filterTo(hashSetOf()) { byName[it.owner]?.type?.kind == WinRTTypeKind.Struct }, identityOnly)
         }
     }
 }
@@ -297,7 +305,7 @@ private fun staticInputMembers(plan: KotlinTypeProjectionPlan): Map<String, Arra
 
 /** Overrides, aliases and accessors form undirected equivalence classes.
  * Linking their representatives propagates demand even when a later CCW adds a root. */
-private class MemberFamilies {
+internal class MemberFamilies {
     private val parent = HashMap<Member, Member>()
     private val required = HashSet<Member>()
 

@@ -196,6 +196,7 @@ class KotlinProjectionGenerator(
         )
         val renderers = ModuleRenderers(
             modulePlatformAbiCalls = modulePlatformAbiCalls,
+            emittedStructs = projectionPlans.filter { it.type.kind == WinRTTypeKind.Struct }.mapTo(hashSetOf()) { it.type.qualifiedName },
             projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwPlans
                 .mapTo(linkedSetOf()) { plan -> plan.type.qualifiedName },
             semanticHelpers = semanticHelpers,
@@ -1389,6 +1390,7 @@ class KotlinProjectionGenerator(
         private val projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>,
         private val durationAliasPackages: Set<String>,
         private val projectedInterfaceCcwInputTypeNames: Set<String> = emptySet(),
+        private val emittedStructs: Set<String>? = null,
     ) {
         private val contexts = HashMap<Pair<Boolean, Boolean>, KotlinProjectionFileRenderer>()
 
@@ -1414,6 +1416,7 @@ class KotlinProjectionGenerator(
                 )
                 if (emitSupportFiles) base.runtimeClassRegistration = runtimeClassRegistration
                 base.producerForType = renderer.producerForType
+                base.emittedStructs = emittedStructs
                 when (generationLayout) {
                     KotlinProjectionGenerationLayout.SingleSourceSet -> SingleSourceRenderer(base)
                     KotlinProjectionGenerationLayout.ExpectActualJvm -> KotlinExpectActualProjectionRenderer(base)

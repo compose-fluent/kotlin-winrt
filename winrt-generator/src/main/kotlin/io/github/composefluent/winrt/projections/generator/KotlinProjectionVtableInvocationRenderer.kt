@@ -1,20 +1,23 @@
 package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.CodeBlock
+import com.squareup.kotlinpoet.TypeName
 
 internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
     invokeTargetExpression: String,
     slotExpression: String,
     callPlan: KotlinProjectionAbiCallPlan,
     objectReceiver: Boolean = false,
+    getterType: TypeName? = null,
 ): CodeBlock =
-    renderInlineAbiInvocation(invokeTargetExpression, CodeBlock.of("%L", slotExpression), callPlan, objectReceiver)
+    renderInlineAbiInvocation(invokeTargetExpression, CodeBlock.of("%L", slotExpression), callPlan, objectReceiver, getterType)
 
 internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
     invokeTargetExpression: String,
     slotExpression: CodeBlock,
     callPlan: KotlinProjectionAbiCallPlan,
     objectReceiver: Boolean = false,
+    getterType: TypeName? = null,
 ): CodeBlock {
     val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
     val invocation = composeTypedProjectionCallSite(callPlan, support)
@@ -26,5 +29,6 @@ internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
         invocation = invocation,
         objectReceiver = objectReceiver,
         functionBody = true,
+        requireResult = getterType?.isNullable == false && invocation.plan.returnType.isNullable,
     )
 }

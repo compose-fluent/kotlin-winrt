@@ -604,7 +604,7 @@ internal class KotlinExpectActualProjectionRenderer(
     ): PropertySpec {
         val propertyName = property.name.replaceFirstChar(Char::lowercase)
         val propertyTypeName = property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)
-        val builder = PropertySpec.builder(propertyName, baseRenderer.resolveValueTypeName(propertyTypeName))
+        val builder = PropertySpec.builder(propertyName, baseRenderer.resolvePropertyType(ownerTypeName, property, propertyTypeName))
             .mutable(!property.isReadOnly)
             .addModifiers(KModifier.OVERRIDE)
             .getter(FunSpec.getterBuilder().addCode("return %L.%N\n", cacheName, propertyName).build())
@@ -757,9 +757,10 @@ internal class KotlinExpectActualProjectionRenderer(
         invokeTargetExpression: String,
     ): PropertySpec {
         val propertyTypeName = property.projectedPropertyTypeName(slotInterfaceType.qualifiedName, typesByQualifiedName)
+        val propertyType = baseRenderer.resolvePropertyType(slotInterfaceType.qualifiedName, property, propertyTypeName)
         val builder = PropertySpec.builder(
             property.name.replaceFirstChar(Char::lowercase),
-            baseRenderer.resolveValueTypeName(propertyTypeName),
+            propertyType,
         )
             .mutable(!property.isReadOnly)
             .addModifiers(KModifier.OVERRIDE)
@@ -778,6 +779,7 @@ internal class KotlinExpectActualProjectionRenderer(
                             invokeTargetExpression = invokeTargetExpression,
                             slotExpression = CodeBlock.of("%T.Metadata.%L", baseRenderer.resolveTypeName(slotInterfaceType.qualifiedName), "${property.name.uppercase()}_GETTER_SLOT"),
                             callPlan = getterCallPlan,
+                            getterType = propertyType,
                         ),
                     )
                     .build(),

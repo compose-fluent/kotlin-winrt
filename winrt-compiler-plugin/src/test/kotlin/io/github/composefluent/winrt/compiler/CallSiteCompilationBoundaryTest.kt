@@ -201,6 +201,56 @@ class CallSiteCompilationBoundaryTest {
     }
 
     @Test
+    fun event_operators_and_direct_calls_share_one_descriptor_per_closed_shape() = inDirectory { root ->
+        val consumer = compile(root, "events", """
+            package boundary.events
+            import io.github.composefluent.winrt.runtime.*
+            import windows.foundation.*
+            suspend fun consume(event: WinRTEvent<EventHandler<Int>>, typed: WinRTEvent<TypedEventHandler<Any?, Int>>) {
+                event += { _, _ -> }
+                typed += { _, _ -> }
+                event.subscribe { _, _ -> }.close()
+                typed.subscribe { _, _ -> }.close()
+                event.asFlow()
+                typed.asFlow()
+                event.awaitOnce()
+                typed.awaitOnce()
+            }
+        """.trimIndent(), fullPlugin = true)
+        val node = ClassNode().apply {
+            ClassReader(File(consumer, "boundary/events/EventsKt.class").readBytes()).accept(this, 0)
+        }
+        val calls = node.methods.flatMap { it.instructions.toArray().filterIsInstance<MethodInsnNode>() }
+        for (type in listOf("EventHandler", "TypedEventHandler")) {
+            assertEquals(2, calls.count { it.name == "adaptWinRT$type" })
+            assertEquals(2, calls.count { it.name == "winRT${type}Factory" })
+        }
+        assertEquals(2, calls.count { it.name == "createWinRTTypedDelegateDescriptor" })
+    }
+
+    @Test
+    fun direct_wait_without_a_source_sam_still_emits_the_projected_type_handle() = inDirectory { root ->
+        val consumer = compile(root, "wait", """
+            package boundary.wait
+            import io.github.composefluent.winrt.runtime.*
+            import windows.foundation.EventHandler
+            @WindowsRuntimeType(guidSignature = "rc(Sample.Widget;{11111111-2222-3333-4444-555555555555})")
+            class Widget {
+                object Metadata {
+                    val TYPE_HANDLE = WinRTTypeHandle("Sample.Widget", Guid("11111111-2222-3333-4444-555555555555"))
+                }
+            }
+            suspend fun receive(event: WinRTEvent<EventHandler<Widget?>>): Widget? = event.awaitOnce()
+        """.trimIndent())
+        val node = ClassNode().apply {
+            ClassReader(File(consumer, "boundary/wait/WaitKt.class").readBytes()).accept(this, 0)
+        }
+        val calls = node.methods.flatMap { it.instructions.toArray().filterIsInstance<MethodInsnNode>() }
+        assertEquals(1, calls.count { it.name == "winRTEventHandlerFactory" })
+        assertEquals(1, calls.count { it.owner == "boundary/wait/Widget\$Metadata" && it.name == "getTYPE_HANDLE" })
+    }
+
+    @Test
     fun generic_event_sam_reads_runtime_class_signatures_from_dependency_annotations() = inDirectory { root ->
         // CsWinRT GuidGenerator.GetSignature includes the declared runtime class's default IID.
         // A consumer must retain this contract without the producer's registrar sidecar.
@@ -482,7 +532,8 @@ class CallSiteCompilationBoundaryTest {
         friend: Boolean = false, expected: ExitCode = ExitCode.OK, fullPlugin: Boolean = false): File {
         val input = File(root, "$name.kt").apply { writeText(source) }
         val destination = File(root, name)
-        val classpath = (listOf(Guid::class.java, ComObjectReference::class.java, Unit::class.java).map {
+        val classpath = (listOf(Guid::class.java, ComObjectReference::class.java, Unit::class.java,
+            kotlinx.coroutines.flow.Flow::class.java).map {
             File(it.protectionDomain.codeSource.location.toURI())
         } + listOfNotNull(library)).distinct().joinToString(File.pathSeparator) { it.absolutePath }
         val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +

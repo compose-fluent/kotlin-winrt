@@ -543,7 +543,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardProperty(
     val getterBinding = plan.instanceMemberBindings.first { it.bindingName == "${property.name.uppercase()}_GETTER_SLOT" }
     val propertyName = property.name.replaceFirstChar(Char::lowercase)
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
-    val builder = PropertySpec.builder(propertyName, resolveValueTypeName(propertyTypeName))
+    val builder = PropertySpec.builder(propertyName, resolvePropertyType(plan.type.qualifiedName, property, propertyTypeName))
         .mutable(!property.isReadOnly)
         .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))

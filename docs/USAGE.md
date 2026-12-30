@@ -437,6 +437,14 @@ fun readProfile(json: String): String =
     }
 ```
 
+### Collection getters and event handlers
+
+In WinUI, use `panel.children.add(child)`, `grid.rowDefinitions.add(row)` or `tabs.tabItems.add(item)`. A getter-only property can expose a mutable collection. The projection makes the outer reference non-null for vectors, maps, their views and observable variants, including types that implement these interfaces. Element and map value types keep their own nullability. For example, `tabItems` is a `MutableList<Any?>`.
+
+The projection keeps a collection nullable when a related override supplies a setter, including a setter on a separate interface. This includes writable properties such as `resources`, `figures` and `segments`. It also preserves the optional results of `GattDeviceService.parentServices`, `MapRouteFinderResult.alternateRoutes` and the legacy `Windows.UI.Xaml.Controls` getters `ItemsControl.items`, `MenuFlyout.items` and `MenuFlyoutSubItem.items`. WinMD alone cannot guarantee a non-null COM pointer. An unexpected null from a required getter raises `IllegalStateException("WINRT_E_NULL_ABI_RETURN")`.
+
+Methods, iterables alone and delegate parameters keep their existing mappings. Reference-valued event senders and arguments can both be null, including routed event arguments. Check the values your handler needs. Strings and value types retain their usual projections.
+
 ### Sharing one projection across libraries
 
 Keep the SDK selection in one KMP module, for example `:bindings`. In each library that returns a generated type in its public API, use `api(project(":bindings"))` in `winuiMain`. Use `implementation` for private uses. The application can then depend on both libraries. This gives the Kotlin declarations, COM identity registration and Native implementation a single owner. The [consumer fixture](../windows-toolkit-gradle-plugin/local-projection-consumer-fixture) exercises this arrangement outside the source build.
@@ -895,6 +903,42 @@ class DemoApp : Application() {
     }
 }
 ```
+
+### XAML attached properties and typed values
+
+Use the XAML package for automation and typed value helpers, and its `controls` package for
+layout, scrolling and tooltips. For UWP, replace `microsoft.ui.xaml` with `windows.ui.xaml`.
+
+```kotlin
+import microsoft.ui.xaml.automationName
+import microsoft.ui.xaml.controls.Button
+import microsoft.ui.xaml.controls.gridColumn
+import microsoft.ui.xaml.controls.gridRow
+import microsoft.ui.xaml.controls.toolTip
+import microsoft.ui.xaml.getWinRTOrNull
+
+fun configure(button: Button) {
+    button.gridRow = 1
+    button.gridColumn = 2
+    button.automationName = "Save"
+    button.toolTip = button.resources?.getWinRTOrNull<String>("SaveHint")
+}
+```
+
+On a control with registered dependency properties, import `dependencyProperty` and
+`nullableDependencyProperty` from the XAML package. The delegates read the current value
+on every access and write through `setValue`. The fallback only affects reads.
+
+```kotlin
+var title: String by dependencyProperty(TitleProperty, "")
+var subtitle: String? by nullableDependencyProperty(SubtitleProperty)
+```
+
+For individual reads, use `getValueOrNull<T>(property)` or `getValueOrDefault(property, default)`.
+Both dictionary and dependency property reads accept Kotlin values and query projected
+interfaces through `asWinRTOrNull`. A missing or incompatible value yields null or the supplied default.
+
+### Runtime and application host scopes
 
 `RuntimeScope` is the explicit apartment scope for ordinary WinRT calls. It owns one successful
 `CoInitializeEx` on the creating thread, and its `close()` must run on that same thread:

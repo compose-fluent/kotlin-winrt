@@ -7,6 +7,26 @@ import java.nio.file.Files
 
 class ValidatePrebuiltProjectionOutputTaskTest {
     @Test
+    fun extension_overloads_are_distinct_but_a_repeated_receiver_is_a_duplicate() {
+        val project = ProjectBuilder.builder().build()
+        val root = Files.createTempDirectory("kotlin-winrt-event-extensions-")
+        val task = project.tasks.create("auditEvents", ValidatePrebuiltProjectionOutputTask::class.java)
+        task.generatedSourcesDirectory.set(root.toFile())
+        fun source(handler: String) = """
+            package sample
+            public fun WinRTEvent<$handler>.subscribe(handler: $handler) = Unit
+            public suspend fun WinRTEvent<$handler>.awaitOnce() = Unit
+        """.trimIndent()
+        Files.writeString(root.resolve("First.kt"), source("First"))
+        Files.writeString(root.resolve("Second.kt"), source("Second"))
+        task.validate()
+        Files.writeString(root.resolve("Duplicate.kt"), source("First"))
+        val message = runCatching { task.validate() }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(message, message.contains("duplicate top-level FQN: sample.WinRTEvent<First>.subscribe"))
+        assertTrue(message, message.contains("duplicate top-level FQN: sample.WinRTEvent<First>.awaitOnce"))
+    }
+
+    @Test
     fun generated_projection_output_audit_rejects_duplicates_fallbacks_and_growth() {
         val project = ProjectBuilder.builder().build()
         val root = Files.createTempDirectory("kotlin-winrt-prebuilt-output-limits-")

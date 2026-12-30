@@ -56,6 +56,7 @@ class KotlinProjectionRenderer(
     internal var fileIids: KotlinProjectionFileIids? = null
     internal var runtimeClassRegistration: MemberName? = null
     internal var producerForType: ProjectionProducerLookup? = null
+    internal var emittedStructs: Set<String>? = null
     // Redirects and mapping options belong to this renderer. Value and generic argument
     // nullability also depend on the current model, including names in declaration positions.
     internal var projectionOwner: WinRTTypeDefinition? = null
@@ -78,9 +79,12 @@ class KotlinProjectionRenderer(
             if (field !== value) {
                 resolvedTypeNames.clear()
                 callSiteRecipes?.clear()
+                collectionProperties = CollectionPropertyContracts(value)
             }
             field = value
         }
+    internal var collectionProperties = CollectionPropertyContracts(emptyMap())
+        private set
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
     private var cachedRuntimeClassForwardTargets: Map<String, RuntimeClassInterfaceProjectionForwardTarget> = emptyMap()
     private var cachedGuidSignatureTypes: Map<String, WinRTTypeDefinition>? = null
@@ -467,9 +471,10 @@ class KotlinProjectionRenderer(
         val propertyTypeName = property
             .projectedPropertyTypeName(slotInterfaceType.qualifiedName, typesByQualifiedName)
             .substituteProjectedGenericTypeArguments(genericTypeArguments)
+        val propertyType = resolvePropertyType(slotInterfaceType.qualifiedName, property, propertyTypeName)
         val builder = PropertySpec.builder(
             property.name.replaceFirstChar(Char::lowercase),
-            resolveValueTypeName(propertyTypeName),
+            propertyType,
         )
             .mutable(!property.isReadOnly)
             .addModifiers(KModifier.OVERRIDE)
@@ -494,6 +499,7 @@ class KotlinProjectionRenderer(
                             invokeTargetExpression = invokeTargetExpression,
                             slotExpression = getterSlotExpression,
                             callPlan = getterCallPlan,
+                            getterType = propertyType,
                         ) ?: error("Generator interface proxy parity failed to emit getter ${property.name}"),
                     )
                     .build(),

@@ -423,11 +423,12 @@ internal fun KotlinProjectionRenderer.renderBoundStaticProperty(
         it.bindingName == "STATIC_${property.name.uppercase()}_GETTER_SLOT"
     } ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
+    val propertyType = resolvePropertyType(plan.type.qualifiedName, property, propertyTypeName)
     val builder = PropertySpec.builder(
         property.name.replaceFirstChar(Char::lowercase),
-        resolveValueTypeName(propertyTypeName),
+        propertyType,
     ).mutable(!property.isReadOnly)
-    val getterInvocation = renderBoundStaticInvocation(getterBinding)
+    val getterInvocation = renderBoundStaticInvocation(getterBinding, getterType = propertyType)
     builder.addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
     builder.getter(
         FunSpec.getterBuilder()

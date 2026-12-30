@@ -244,7 +244,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceProperty(
 ): PropertySpec {
     val builder = PropertySpec.builder(
         property.name.replaceFirstChar(Char::lowercase),
-        resolveValueTypeName(property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)),
+        resolvePropertyType(ownerTypeName, property, property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)),
     )
         .mutable(!property.isReadOnly)
         .addAnnotations(declarationAnnotations(property))
@@ -264,7 +264,7 @@ internal fun KotlinProjectionRenderer.renderStubProperty(
     val propertyTypeName = property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)
     val builder = PropertySpec.builder(
         property.name.replaceFirstChar(Char::lowercase),
-        resolveValueTypeName(propertyTypeName),
+        resolvePropertyType(ownerTypeName, property, propertyTypeName),
     ).mutable(!property.isReadOnly)
         .addAnnotations(declarationAnnotations(property))
     if (override) {
@@ -290,7 +290,7 @@ internal fun KotlinProjectionRenderer.renderRuntimeProperty(
     plan: KotlinTypeProjectionPlan,
     property: WinRTPropertyDefinition,
 ): PropertySpec =
-    renderBoundProperty(plan, property) ?: renderStubProperty(plan.type.qualifiedName, property)
+    renderBoundProperty(plan, property) ?: renderStubProperty(plan.type.qualifiedName, property, typesByQualifiedName = plan.typesByQualifiedName)
 
 internal fun KotlinProjectionRenderer.prepareBoundMethodCall(
     plan: KotlinTypeProjectionPlan,
@@ -679,13 +679,15 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
         primaryReceiver = plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface",
         parameters = emptyList(), checked = !getterBinding.suppressHResultCheck && getterBinding.parameterBindings.isEmpty(),
     )?.forEach { getter.addAnnotation(it) }
-    val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
+    val propertyType = resolvePropertyType(plan.type.qualifiedName, property, propertyTypeName)
+    val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), propertyType)
         .mutable(!property.isReadOnly)
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
         .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
             plan.fusesReceiver(getterBinding.ownerCachePropertyName),
+            getterType = propertyType,
         )).build())
     if (!property.isReadOnly) {
         val setterInvocation = calls.getOrNull(1)?.let { (binding, callPlan) ->
@@ -867,12 +869,14 @@ internal fun KotlinProjectionRenderer.prepareBoundStaticInvocation(
 
 internal fun KotlinProjectionRenderer.renderBoundStaticInvocation(
     binding: KotlinProjectionStaticMemberBinding,
+    getterType: TypeName? = null,
 ): CodeBlock {
     val callPlan = prepareBoundStaticInvocation(binding)
     return renderInlineAbiInvocation(
         invokeTargetExpression = "Metadata.${binding.ownerAccessorName}()",
         slotExpression = writeTimeSlotCodeBlock(binding),
         callPlan = callPlan,
+        getterType = getterType,
     ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
 }
 
@@ -1106,7 +1110,9 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     plan: KotlinTypeProjectionPlan,
     property: RequiredForwardProperty,
 ): PropertySpec? {
-    val propertyType = resolveValueTypeName(property.propertyTypeName)
+    val propertyType = if (property.setter == null && property.getter != null) {
+        resolvePropertyType(plan.type.qualifiedName, property.getter.property, property.propertyTypeName)
+    } else resolveValueTypeName(property.propertyTypeName)
     val accessor = listOfNotNull(property.getter, property.setter).firstOrNull { accessor ->
         plan.classMemberMergeDescriptor?.interfaceDescriptors
             ?.firstOrNull { it.interfaceTypeName == accessor.ownerInterfaceName.substringBefore('<') }
@@ -1122,6 +1128,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
             invokeTargetExpression = plan.ownerCachePropertyName(getter.ownerInterfaceName),
             slotExpression = metadataSlotExpression(getter.slotInterfaceType.qualifiedName, "${getter.property.name.uppercase()}_GETTER_SLOT"),
             callPlan = callPlan,
+            getterType = propertyType,
         ) ?: return null
         builder.getter(
             FunSpec.getterBuilder()

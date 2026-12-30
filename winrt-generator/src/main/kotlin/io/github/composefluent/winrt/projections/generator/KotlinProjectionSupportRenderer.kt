@@ -208,7 +208,8 @@ class KotlinProjectionSupportRenderer private constructor(
             // These files contain ordinary projection declarations. Compile them with
             // their owners so unused extensions never become business demand roots.
             val names = projected.mapTo(hashSetOf()) { it.type.qualifiedName }
-            addAll(renderProjectionExtensions(names, nativeInstanceMemberDemand))
+            addAll(renderProjectionExtensions(names, nativeInstanceMemberDemand, projected, nativeStaticMemberDemand))
+            projected.mapNotNullTo(this) { typeRenderer.eventArgumentExtensions(it, nativeInstanceMemberDemand) }
             if (!implementation) {
                 renderSourceAdditionCompilerInput(inventory)?.let(::add)
                 if (output == ProjectionOutput.ReferenceWithRecipe) {

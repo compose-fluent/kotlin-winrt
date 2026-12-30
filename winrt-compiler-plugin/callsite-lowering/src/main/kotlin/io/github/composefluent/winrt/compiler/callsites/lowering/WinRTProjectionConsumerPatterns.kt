@@ -43,14 +43,17 @@ internal fun IrCall.isImmediateDelegateInvocation(): Boolean {
 internal fun IrCall.delegateReceiverCheck(plugin: IrPluginContext): IrCall? =
     if (isImmediateDelegateInvocation()) receiverCheck(plugin, allowAssertion = true) else null
 
-/** Reapply the user's check to the nullable size. The helper does not implement !!. */
-internal fun IrCall.vectorReceiverCheck(plugin: IrPluginContext): IrCall? {
+/** Match either the legacy checked getter or a direct non-null collection getter. */
+internal fun IrCall.vectorSizeReceiver(plugin: IrPluginContext): IrCall? {
     val getter = symbol.owner
     val property = getter.correspondingPropertySymbol?.owner ?: return null
     if (property.getter != getter || property.name.asString() != "size" || type != plugin.irBuiltIns.intType ||
         (getter.parent as? IrClass)?.fqNameWhenAvailable?.asString() !in collectionOwners) return null
-    return receiverCheck(plugin, allowAssertion = false)
+    return arguments.singleOrNull() as? IrCall
 }
+
+internal fun IrCall.vectorReceiverCheck(plugin: IrPluginContext): IrCall? =
+    receiverCheck(plugin, allowAssertion = false)
 
 /** Only the marked library overloads may adopt an owned reference across suspension. */
 internal fun IrCall.immediateAsyncResult(plugin: IrPluginContext): IrCall? {

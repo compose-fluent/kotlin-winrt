@@ -106,6 +106,7 @@ internal fun KotlinProjectionRenderer.buildStruct(plan: KotlinTypeProjectionPlan
                     .addStatement("return %S", plan.type.name + "()").build())
             } else {
                 addStructConveniences(plan, fields)
+                addStructOperators(this, plan, fields)
             }
             renderStructMetadataCompanion(plan)?.let { companion ->
                 addType(companion)
@@ -256,6 +257,7 @@ internal fun KotlinProjectionRenderer.buildStructMetadataCompanion(plan: KotlinT
             }
         }
         .apply { addStructFactories(plan, fields) }
+        .apply { addStructPresets(this, plan, fields) }
         .addSuperinterface(NATIVE_STRUCT_ADAPTER_CLASS_NAME.parameterizedBy(structTypeName))
         .addProperty(
             PropertySpec.builder("layout", NATIVE_STRUCT_LAYOUT_CLASS_NAME)

@@ -503,7 +503,7 @@ internal fun writeXamlVisualInspectorSource(root: Path, assemblyName: String?, a
               val surface = ${framework.xamlKotlinNamespace}.controls.Canvas().apply {
                 width = request.width.toDouble(); height = request.height.toDouble()
                 horizontalAlignment = HorizontalAlignment.Left; verticalAlignment = VerticalAlignment.Top
-                children?.add(element)
+                children.add(element)
               }
               designElement = element; designSurface = surface
               previousElement?.xamlRoot?.let { oldRoot ->
@@ -515,10 +515,10 @@ internal fun writeXamlVisualInspectorSource(root: Path, assemblyName: String?, a
               val captureRoot = ${framework.xamlKotlinNamespace}.controls.Grid().apply {
                 width = request.width.toDouble(); height = request.height.toDouble()
                 horizontalAlignment = HorizontalAlignment.Left; verticalAlignment = VerticalAlignment.Top
-                children?.add(surface)
+                children.add(surface)
               }
               designCaptureRoot = captureRoot
-              window.content = ${framework.xamlKotlinNamespace}.controls.Canvas().apply { children?.add(captureRoot) }
+              window.content = ${framework.xamlKotlinNamespace}.controls.Canvas().apply { children.add(captureRoot) }
               attached = true
               beginDesignBindings(element)
               timing?.let { println("XAML preview model connected: " + it.elapsedNow().inWholeMilliseconds + "ms") }

@@ -82,7 +82,7 @@ internal class ProjectionConsumptionPlanner(private val native: Boolean, private
     private val producers = mutableMapOf<IrSimpleFunctionSymbol, OwnedProjectionResult?>()
 
     fun plan(call: IrCall, use: Use): ProjectionConsumption? {
-        if (!call.type.isNullable()) return null
+        if (!call.type.isNullable() && use != Use.ReadSize) return null
         val symbol = call.symbol
         if (symbol.owner.annotations.isEmpty()) return null
         val result = if (symbol in producers) producers[symbol] else readProducer(symbol).also { producers[symbol] = it }

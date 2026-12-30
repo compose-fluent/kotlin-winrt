@@ -414,6 +414,12 @@ class NativeProjectionRegistrationLoweringTest {
                 class Buffer : IBuffer
                 fun ByteArray.toWinRTBuffer() = Buffer()
                 fun IBuffer.toByteArray() = byteArrayOf()
+                interface IInputStream
+                interface IOutputStream
+                class InMemoryRandomAccessStream : IInputStream, IOutputStream
+                suspend fun IInputStream.readAllBytes(chunkSize: Int = 65536) = ByteArray(chunkSize)
+                suspend fun IOutputStream.writeBytes(bytes: ByteArray, flush: Boolean = true) {}
+                suspend fun ByteArray.toRandomAccessStream() = InMemoryRandomAccessStream()
             """.trimIndent()) }
             val core = File(root, "Core.kt").apply { writeText("""
                 package windows.ui.core
@@ -421,12 +427,40 @@ class NativeProjectionRegistrationLoweringTest {
                 class CoreDispatcherCoroutineDispatcher
                 fun CoreDispatcher.asCoroutineDispatcher() = CoreDispatcherCoroutineDispatcher()
             """.trimIndent()) }
+            val xaml = File(root, "Xaml.kt").apply { writeText("""
+                package windows.ui.xaml
+                class FrameworkElement
+                class DependencyObject
+                class ResourceDictionary
+                fun ResourceDictionary.getWinRTOrNull(key: Any) = key
+                fun DependencyObject.getValueOrDefault() = 0
+                fun nullableDependencyProperty() = Unit
+            """.trimIndent()) }
+            val controls = File(root, "Controls.kt").apply { writeText("""
+                package windows.ui.xaml.controls
+                import windows.ui.xaml.FrameworkElement
+                var FrameworkElement.gridRow: Int
+                    get() = 0
+                    set(value) {}
+                val String.gridRow: Int get() = 0
+            """.trimIndent()) }
             val consumer = File(root, "UseExtensions.kt").apply { writeText("""
                 package demand
                 import windows.storage.streams.*
                 import windows.ui.core.*
+                import windows.ui.xaml.*
+                import windows.ui.xaml.controls.*
+                fun row(element: FrameworkElement) { element.gridRow = 1 }
+                fun rowRef() = FrameworkElement::gridRow
+                fun unrelated() = "other".gridRow
+                fun defaulted(element: DependencyObject) = element.getValueOrDefault()
+                fun delegate() = nullableDependencyProperty()
+                fun lookup(resources: ResourceDictionary) = resources.getWinRTOrNull("key")
                 fun readBuffer(value: IBuffer) = value.toByteArray()
                 fun makeBuffer() = ByteArray::toWinRTBuffer
+                suspend fun readStream(value: IInputStream) = value.readAllBytes()
+                fun writeStream() = IOutputStream::writeBytes
+                suspend fun makeStream(bytes: ByteArray) = bytes.toRandomAccessStream()
                 fun dispatch(value: CoreDispatcher) = value.asCoroutineDispatcher()
             """.trimIndent()) }
             val producer = File(root, "Sdk.kt").apply { writeText("""
@@ -441,7 +475,8 @@ class NativeProjectionRegistrationLoweringTest {
             """.trimIndent()) }
             val compiled = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-module-name", "producer", "-classpath", stdlib.absolutePath,
-                "-d", sdk.absolutePath, producer.absolutePath, streams.absolutePath, core.absolutePath) }
+                "-d", sdk.absolutePath, producer.absolutePath, streams.absolutePath, core.absolutePath,
+                xaml.absolutePath, controls.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, compiled)
             val plugins = listOf(plugin.absolutePath, System.getProperty("winrt.test.fullPluginJar"))
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
@@ -606,6 +641,12 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                         "Windows.Storage.Streams.IBuffer", "Interface", "", "", ""),
                     KotlinWinRTProjectionRegistrarEntry("windows.ui.core.CoreDispatcher",
                         "Windows.UI.Core.CoreDispatcher", "RuntimeClass", "", "", ""),
+                    KotlinWinRTProjectionRegistrarEntry("windows.ui.xaml.controls.Grid",
+                        "Windows.UI.Xaml.Controls.Grid", "RuntimeClass", "", "", ""),
+                    KotlinWinRTProjectionRegistrarEntry("windows.ui.xaml.DependencyObject",
+                        "Windows.UI.Xaml.DependencyObject", "RuntimeClass", "", "", ""),
+                    KotlinWinRTProjectionRegistrarEntry("windows.ui.xaml.ResourceDictionary",
+                        "Windows.UI.Xaml.ResourceDictionary", "RuntimeClass", "", "", ""),
                 ))
                 fun uses(name: String): ProjectionUsage {
                     val caller = source("UseExtensions.kt").declarations.filterIsInstance<IrSimpleFunction>()
@@ -618,8 +659,35 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 )) && useBuffer.constructionTypes.isEmpty()) { useBuffer }
                 val make = uses("makeBuffer")
                 check("Windows.Storage.Streams.Buffer" in make.constructionTypes) { make }
+                val readStream = uses("readStream")
+                val write = uses("writeStream")
+                val create = uses("makeStream")
+                val ns = "Windows.Storage.Streams"
+                check(readStream.instanceMembers == useBuffer.instanceMembers +
+                    setOf("$ns.IInputStream\treadAsync", "$ns.IInputStream\textension:readAllBytes")) { readStream }
+                check(write.instanceMembers == useBuffer.instanceMembers +
+                    setOf("$ns.IOutputStream\twriteAsync", "$ns.IOutputStream\tflushAsync",
+                        "$ns.IOutputStream\textension:writeBytes")) { write }
+                check(readStream.constructionTypes == make.constructionTypes && write.constructionTypes == make.constructionTypes)
+                check(create.instanceMembers == write.instanceMembers +
+                    setOf("$ns.IRandomAccessStream\tseek", "$ns.InMemoryRandomAccessStream\textension:toRandomAccessStream")) { create }
+                check(create.constructionTypes == make.constructionTypes + "$ns.InMemoryRandomAccessStream")
                 val dispatch = uses("dispatch")
                 check("Windows.UI.Core.CoreDispatcher\trunAsync" in dispatch.instanceMembers) { dispatch }
+                val grid = "Windows.UI.Xaml.Controls.Grid"
+                for (call in listOf("row", "rowRef")) {
+                    val use = uses(call)
+                    check(use.staticMembers == setOf("$grid\tgetRow", "$grid\tsetRow")) { use }
+                    check(use.instanceMembers == setOf("$grid\textension:gridRow")) { use }
+                }
+                check(uses("unrelated").roots().isEmpty())
+                val obj = "Windows.UI.Xaml.DependencyObject"
+                val propertyReads = setOf("$obj\tgetValue", "$obj\textension:getValueOrNull")
+                check(uses("defaulted").instanceMembers == propertyReads + "$obj\textension:getValueOrDefault")
+                check(uses("delegate").instanceMembers == propertyReads + setOf(
+                    "$obj\tsetValue", "$obj\textension:nullableDependencyProperty"))
+                val resources = "Windows.UI.Xaml.ResourceDictionary"
+                check(uses("lookup").instanceMembers == setOf("$resources\tget", "$resources\textension:getWinRTOrNull"))
                 check("Demand.NamedOnly" in collector.collectNameBasedTypes(source("Deferred.kt"), local))
                 collector.collectNameBasedTypes(source("Registrar.kt"), local)
                 val eager = collector.nativeEvidence(moduleFragment)

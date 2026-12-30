@@ -154,21 +154,88 @@ internal class ProjectionUseCollector(
             instances += ProjectionMemberId("Windows.UI.Core.CoreDispatcher", "runAsync").encode()
         }
 
-        private fun extensionUse(function: IrSimpleFunction) {
-            fun receiver() = function.parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
-                ?.type?.classOrNull?.owner?.fqNameWhenAvailable?.asString()
+        private fun IrSimpleFunction.receiver() = parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
+            ?.type?.classOrNull?.owner?.fqNameWhenAvailable?.asString()
+
+        private fun attachedPropertyUse(property: IrProperty) {
+            val spec = XamlAttachedProperty.properties[property.name.asString()] ?: return
+            val pkg = property.fqNameWhenAvailable?.parent()?.asString() ?: return
+            val ns = XamlAttachedProperty.families.singleOrNull { it.lowercase() + spec.packageSuffix == pkg } ?: return
+            val owner = "$ns.${spec.owner}"
+            if (owner !in byName || property.getter?.receiver() != "${ns.lowercase()}.${spec.receiver}") return
+            // A var (including a KMutableProperty reference) needs both accessors in its implementation.
+            instances += ProjectionMemberId(owner, "extension:${spec.name}").encode()
+            statics += ProjectionMemberId(owner, spec.getter).encode()
+            statics += ProjectionMemberId(owner, spec.setter).encode()
+        }
+
+        private fun IrSimpleFunction.extensionUse() {
+            val function = this
             when (function.name.asString()) {
+                "getValueOrNull", "getValueOrDefault", "getWinRTOrNull",
+                "dependencyProperty", "nullableDependencyProperty" -> {
+                    val pkg = function.fqNameWhenAvailable?.parent()?.asString() ?: return
+                    val ns = XamlAttachedProperty.families.singleOrNull { it.lowercase() == pkg } ?: return
+                    val name = function.name.asString()
+                    val dictionary = name == "getWinRTOrNull"
+                    val delegate = name == "dependencyProperty" || name == "nullableDependencyProperty"
+                    val type = if (dictionary) "ResourceDictionary" else "DependencyObject"
+                    val owner = "$ns.$type"
+                    if (owner !in byName || receiver() != (if (delegate) null else "$pkg.$type")) return
+                    instances += ProjectionMemberId(owner, "extension:$name").encode()
+                    if (!dictionary) instances += ProjectionMemberId(owner, "extension:getValueOrNull").encode()
+                    instances += ProjectionMemberId(owner, if (dictionary) "get" else "getValue").encode()
+                    if (delegate) instances += ProjectionMemberId(owner, "setValue").encode()
+                }
                 "asCoroutineDispatcher" -> if (receiver() == "windows.ui.core.CoreDispatcher" &&
                     function.fqNameWhenAvailable?.asString() == "windows.ui.core.asCoroutineDispatcher") dispatcherUse()
-                "copyFrom", "copyTo", "toByteArray", "toWinRTBuffer" -> {
+                "subscribe", "asFlow", "awaitOnce" -> {
+                    // Standard generic events are lowered to the runtime factory overload.
+                    // Its closed descriptor references the argument metadata directly.
+                    // Concrete SDK delegate overloads live with the delegate instead.
+                    if (function.parameters.size != (if (function.name.asString() == "subscribe") 2 else 1) ||
+                        receiver() != "io.github.composefluent.winrt.runtime.WinRTEvent") return
+                    val event = function.parameters.first().type as? IrSimpleType ?: return
+                    val delegate = event.arguments.singleOrNull()?.typeOrNull?.classFqName ?: return
+                    if (function.fqNameWhenAvailable?.parent() != delegate.parent()) return
+                    byClass[delegate.asString()]?.forEach {
+                        instances += ProjectionMemberId(it.projectedTypeName, "extension:${function.name}").encode()
+                    }
+                }
+                "copyFrom", "copyTo", "toByteArray", "toWinRTBuffer",
+                "readAllBytes", "writeBytes", "toRandomAccessStream" -> {
                     if (function.fqNameWhenAvailable?.parent()?.asString() != "windows.storage.streams") return
-                    val create = function.name.asString() == "toWinRTBuffer"
-                    if (receiver() != (if (create) "kotlin.ByteArray" else "windows.storage.streams.IBuffer")) return
-                    val owner = "Windows.Storage.Streams.IBuffer"
-                    if (owner !in byName) return
-                    instances += ProjectionMemberId(owner, "capacity").encode()
-                    instances += ProjectionMemberId(owner, "length").encode()
-                    if (create) constructed += "Windows.Storage.Streams.Buffer"
+                    val name = function.name.asString()
+                    val expected = when (name) {
+                        "toWinRTBuffer", "toRandomAccessStream" -> "kotlin.ByteArray"
+                        "readAllBytes" -> "windows.storage.streams.IInputStream"
+                        "writeBytes" -> "windows.storage.streams.IOutputStream"
+                        else -> "windows.storage.streams.IBuffer"
+                    }
+                    if (receiver() != expected || "Windows.Storage.Streams.IBuffer" !in byName) return
+                    fun member(type: String, method: String) {
+                        instances += ProjectionMemberId("Windows.Storage.Streams.$type", method).encode()
+                    }
+                    member("IBuffer", "capacity")
+                    member("IBuffer", "length")
+                    if (expected == "windows.storage.streams.IBuffer") return
+                    constructed += "Windows.Storage.Streams.Buffer"
+                    when (name) {
+                        "readAllBytes" -> {
+                            member("IInputStream", "extension:readAllBytes")
+                            member("IInputStream", "readAsync")
+                        }
+                        "writeBytes", "toRandomAccessStream" -> {
+                            member("IOutputStream", "extension:writeBytes")
+                            member("IOutputStream", "writeAsync")
+                            member("IOutputStream", "flushAsync")
+                            if (name == "toRandomAccessStream") {
+                                constructed += "Windows.Storage.Streams.InMemoryRandomAccessStream"
+                                member("InMemoryRandomAccessStream", "extension:toRandomAccessStream")
+                                member("IRandomAccessStream", "seek")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -181,7 +248,10 @@ internal class ProjectionUseCollector(
                 else -> declaration
             } as? IrDeclarationWithName ?: return
             val owner = member.parent as? IrClass
-            if (owner == null && member is IrSimpleFunction) extensionUse(member)
+            if (owner == null) when (member) {
+                is IrSimpleFunction -> member.extensionUse()
+                is IrProperty -> attachedPropertyUse(member)
+            }
             if (declaration is IrConstructor) {
                 construct(owner)
                 return

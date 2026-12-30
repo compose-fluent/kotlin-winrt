@@ -15,6 +15,9 @@ import org.jetbrains.kotlin.ir.builders.irBlock
 import org.jetbrains.kotlin.ir.builders.irEquals
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irIfThenElse
+import org.jetbrains.kotlin.ir.builders.irIfNull
+import org.jetbrains.kotlin.ir.builders.irImplicitCast
+import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irNull
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.builders.irCall
@@ -144,8 +147,10 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
         }
 
         private fun checkedVectorSize(call: IrCall): IrExpression? {
-            val check = call.vectorReceiverCheck(plugin) ?: return null
-            val get = check.arguments.singleOrNull() as? IrCall ?: return null
+            val sizeReceiver = call.vectorSizeReceiver(plugin) ?: return null
+            val check = call.vectorReceiverCheck(plugin)
+            val get = if (check != null) check.arguments.singleOrNull() as? IrCall ?: return null else sizeReceiver
+            if (get.type.isNullable() != (check != null)) return null
             val plan = consumption.plan(get, Use.ReadSize) ?: return null
             val vector = plan.result as? OwnedProjectionResult.Vector ?: return null
             val receiver = plan.receiver
@@ -171,6 +176,18 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
                 arguments[0] = receiver
                 arguments[1] = builder.irInt(vector.slot)
                 arguments[2] = builder.irCall(getter.symbol).apply { arguments[0] = builder.irGetObject(holder) }
+            }
+            if (check == null) {
+                // A direct size read bypasses the generated getter. Preserve its
+                // S_OK/null failure and consume the owned vector exactly once.
+                val error = finder.findFunctions(CallableId(FqName("kotlin"), Name.identifier("error")))
+                    .singleOrNull() ?: return null
+                return builder.irBlock(resultType = call.type) {
+                    val size = irTemporary(result, nameHint = "vectorSize", isMutable = false)
+                    +builder.irIfNull(call.type, builder.irGet(size), builder.irCall(error).apply {
+                        arguments[0] = builder.irString("WINRT_E_NULL_ABI_RETURN")
+                    }, builder.irImplicitCast(builder.irGet(size), call.type))
+                }
             }
             val assertion = DeclarationIrBuilder(plugin, scope, check.startOffset, check.endOffset)
             return assertion.irCall(check.symbol).apply {

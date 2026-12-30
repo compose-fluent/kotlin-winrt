@@ -1806,6 +1806,81 @@ class KotlinProjectionSupportTest {
     }
 
     @Test
+    fun stream_extensions_follow_interface_availability_and_independent_native_demand() {
+        val ns = "Windows.Storage.Streams"
+        val path = "windows/storage/streams/WinRTStreamExtensions.kt"
+        val names = setOf("IBuffer", "Buffer", "IInputStream", "InputStreamOptions", "IOutputStream",
+            "IRandomAccessStream", "InMemoryRandomAccessStream").mapTo(sortedSetOf()) { "$ns.$it" }
+        val renderer = KotlinProjectionSupportRenderer()
+        fun stream(types: Set<String>) = renderer.renderProjectionExtensions(types).singleOrNull { it.relativePath == path }
+        assertEquals(null, stream(names - "$ns.Buffer"))
+        assertEquals(null, stream(names - "$ns.IBuffer"))
+        assertEquals(null, stream(names - "$ns.IOutputStream" - "$ns.InputStreamOptions"))
+        val read = checkNotNull(stream(names - "$ns.IOutputStream"))
+        assertFalse("writeBytes" in read.contents)
+        assertFalse("toRandomAccessStream" in read.contents)
+        assertFalse("readAllBytes" in checkNotNull(stream(names - "$ns.IInputStream")).contents)
+        assertFalse("toRandomAccessStream" in checkNotNull(stream(names - "$ns.IRandomAccessStream")).contents)
+        val full = checkNotNull(stream(names))
+        assertTrue(isProjectionImplementationSourceHeader(full.contents.lines().take(32)))
+        full.contents.assertContainsAll("fun IInputStream.readAllBytes(chunkSize: Int = 65536)",
+            "InputStreamOptions.Partial", "fun IOutputStream.writeBytes(bytes: ByteArray, flush: Boolean = true)",
+            "fun ByteArray.toRandomAccessStream()", "stream.seek(0uL)")
+        assertFalse("IRandomAccessStream.readAllBytes" in full.contents)
+
+        val model = modelIn(ns,
+            WinRTTypeDefinition(ns, "IBuffer", WinRTTypeKind.Interface, iid = Guid("905A0FE0-BC53-11DF-8C49-001E4FC686DA")),
+            WinRTTypeDefinition(ns, "Buffer", WinRTTypeKind.RuntimeClass, defaultInterfaceName = "$ns.IBuffer"),
+            WinRTTypeDefinition(ns, "IInputStream", WinRTTypeKind.Interface, iid = Guid("905A0FE2-BC53-11DF-8C49-001E4FC686DA")),
+            WinRTTypeDefinition(ns, "InputStreamOptions", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.UInt32),
+        )
+        val root = temporary.newFolder().toPath()
+        KotlinProjectionGenerator(emitSupportFiles = true, referenceProjection = true, supportOwnerIdentity = "streams")
+            .generateReferenceTo(model, root)
+        assertEquals(read.contents, Files.readString(root.resolve(path)))
+        assertFalse(Files.exists(root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY).resolve(path)))
+        val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
+        val output = temporary.newFolder().toPath()
+        val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(
+            model.typesByQualifiedName.keys, emptySet(),
+            setOf("$ns.IBuffer\tcapacity", "$ns.IBuffer\tlength", "$ns.IInputStream\treadAsync"),
+            emptySet(), setOf("$ns.Buffer"),
+        )
+        val direct = usage.copy(instanceMembers = usage.instanceMembers + "$ns.IInputStream\textension:readAllBytes")
+        ProjectionImplementationPlan(listOf(recipe), listOf(direct)).generate(recipe, output)
+        assertEquals(read.contents, Files.readString(output.resolve(path)))
+        ProjectionImplementationPlan(listOf(recipe), listOf(usage)).generate(recipe, output)
+        assertFalse(Files.exists(output.resolve(path)))
+    }
+
+    @Test
+    fun concrete_event_argument_overloads_are_separate_from_the_delegate_and_sliced_by_method() {
+        val model = modelIn("Sample",
+            WinRTTypeDefinition("Sample", "ChangedHandler", WinRTTypeKind.Delegate,
+                iid = Guid("11111111-2222-3333-4444-555555555555"),
+                methods = listOf(WinRTMethodDefinition("Invoke", "Unit", parameters = listOf(
+                    WinRTParameterDefinition("sender", "Int"), WinRTParameterDefinition("args", "UInt"))))),
+        )
+        val root = temporary.newFolder().toPath()
+        KotlinProjectionGenerator(emitSupportFiles = true, referenceProjection = true, supportOwnerIdentity = "events")
+            .generateReferenceTo(model, root)
+        val path = "sample/ChangedHandlerEventExtensions.kt"
+        Files.readString(root.resolve(path)).assertContainsAll("subscribe(handler: ChangedHandler)", "Flow<UInt>", "awaitOnce(): UInt")
+        val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
+        val output = temporary.newFolder().toPath()
+        val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(
+            setOf("Sample.ChangedHandler"), emptySet(), setOf("Sample.ChangedHandler\textension:asFlow"),
+            emptySet(), emptySet(),
+        )
+        ProjectionImplementationPlan(listOf(recipe), listOf(usage)).generate(recipe, output)
+        val contents = Files.readString(output.resolve(path))
+        assertTrue("Flow<UInt>" in contents)
+        assertFalse("awaitOnce" in contents || "subscribe" in contents)
+        ProjectionImplementationPlan(listOf(recipe), listOf(usage.copy(instanceMembers = emptySet()))).generate(recipe, output)
+        assertFalse(Files.exists(output.resolve(path)))
+    }
+
+    @Test
     fun core_dispatcher_addition_requires_the_dispatcher_handler_and_priority() {
         val names = setOf("Windows.UI.Core.CoreDispatcher", "Windows.UI.Core.DispatchedHandler", "Windows.UI.Core.CoreDispatcherPriority")
         val renderer = KotlinProjectionSupportRenderer()

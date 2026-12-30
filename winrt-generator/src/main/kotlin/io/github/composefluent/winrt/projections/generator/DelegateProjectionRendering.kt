@@ -9,6 +9,7 @@ import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.LONG
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
+import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
@@ -17,6 +18,42 @@ import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
+
+/** A concrete two-parameter event has its own nominal SAM and closed ABI factory.
+ * Keep these overloads separate from the delegate's always-visible metadata. */
+internal fun KotlinProjectionRenderer.eventArgumentExtensions(
+    plan: KotlinTypeProjectionPlan,
+    demand: NativeInstanceMemberDemand?,
+): KotlinProjectionFile? {
+    val shape = plan.delegateInvokeShape ?: return null
+    if (shape.returnBinding.kind != KotlinProjectionAbiValueKind.Unit || shape.parameterBindings.size != 2 ||
+        shape.parameterBindings.any { it.category != WinRTMetadataParameterCategory.In } ||
+        !supportsProjectedDelegateObjectMarshaller(plan, shape)) return null
+    val methods = listOf("subscribe", "asFlow", "awaitOnce").filter { demand?.usesExtension(plan.type.qualifiedName, it) != false }
+    if (methods.isEmpty()) return null
+    val runtime = "io.github.composefluent.winrt.runtime"
+    val delegate = ClassName(plan.packageName, plan.type.name)
+    val argument = resolveValueTypeName(requireDelegateInvokeMethod(plan.type).parameters[1].typeName)
+    val file = FileSpec.builder(plan.packageName, "${plan.type.name}EventExtensions").addGeneratedProjectionSuppressions()
+    for (method in methods) {
+        file.addImport(runtime, method)
+        file.addFunction(FunSpec.builder(method)
+            .receiver(ClassName(runtime, "WinRTEvent").parameterizedBy(delegate))
+            .apply {
+                if (method == "subscribe") {
+                    addParameter("handler", delegate)
+                    returns(ClassName("kotlin", "AutoCloseable"))
+                    addStatement("return subscribe<%T>(handler)", delegate)
+                } else {
+                    if (method == "awaitOnce") addModifiers(KModifier.SUSPEND).returns(argument)
+                    else returns(ClassName("kotlinx.coroutines.flow", "Flow").parameterizedBy(argument))
+                    addStatement("return %L·{ emit -> %T·{ _, args -> emit(args) } }", method, delegate)
+                }
+            }
+            .build())
+    }
+    return file.build().projectionFile(renderContents = true)
+}
 
 internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPlan): TypeSpec {
     val invokeMethod = requireDelegateInvokeMethod(plan.type)
