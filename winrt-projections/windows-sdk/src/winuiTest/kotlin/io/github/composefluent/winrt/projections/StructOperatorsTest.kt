@@ -18,10 +18,19 @@ import windows.foundation.numerics.Vector4
 import windows.graphics.PointInt32
 import windows.graphics.RectInt32
 import windows.graphics.SizeInt32
+import windows.system.VirtualKeyModifiers
 import windows.ui.text.FontWeight
 import windows.web.http.HttpRequestMessage
 
 class StructOperatorsTest {
+    @Test fun flagsContainEveryRequestedBit() {
+        val modifiers = VirtualKeyModifiers.Control or VirtualKeyModifiers.Shift
+        assertTrue(VirtualKeyModifiers.Control in modifiers)
+        assertTrue(modifiers in modifiers)
+        assertTrue(VirtualKeyModifiers.None in modifiers)
+        assertFalse((VirtualKeyModifiers.Control or VirtualKeyModifiers.Menu) in modifiers)
+    }
+
     @Test fun vectorsUseComponentWiseProducts() {
         val v = Vector2(3f, 4f)
         assertEquals(25f, v.lengthSquared())

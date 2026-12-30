@@ -12,20 +12,20 @@ private class AsyncPerf {
     }
 
     suspend fun complete() {
-        requireNotNull(instance.complete()).await()
+        instance.complete().await()
     }
 
     suspend fun completeAndClose() {
-        requireNotNull(instance.complete()).use { it.await() }
+        instance.complete().use { it.await() }
     }
 
-    suspend fun returnAndClose(): Int = requireNotNull(instance.`return`(5)).use { it.await() }
+    suspend fun returnAndClose(): Int = instance.`return`(5).use { it.await() }
 
     suspend fun yieldComplete() {
         requireNotNull(instance.yieldComplete()).await()
     }
 
-    suspend fun returnValue(): Int = requireNotNull(instance.`return`(5)).await()
+    suspend fun returnValue(): Int = instance.`return`(5).await()
 
     suspend fun yieldReturn(): Int = requireNotNull(instance.yieldReturn(5)).await()
 }

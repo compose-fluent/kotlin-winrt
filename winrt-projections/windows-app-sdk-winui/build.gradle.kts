@@ -30,6 +30,7 @@ kotlin {
     mingwX64()
     sourceSets.commonTest.dependencies {
         implementation(kotlin("test"))
+        implementation(libs.kotlinx.io.core)
         implementation(project(":winrt-projections:windows-sdk"))
     }
 }
