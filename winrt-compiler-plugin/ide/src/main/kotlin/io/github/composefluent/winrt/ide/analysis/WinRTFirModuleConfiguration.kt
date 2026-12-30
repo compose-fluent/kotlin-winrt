@@ -12,12 +12,13 @@ import org.jetbrains.kotlin.idea.compiler.configuration.KotlinCompilerSettingsLi
 import org.jetbrains.kotlin.idea.facet.KotlinFacet
 import java.nio.file.Path
 
-/** Gradle configures the business target's compiler, but shared KMP source sets
- * have their own IDE facets. Give those facets the same XAMLC declaration input
- * and the IDE's FIR-only adapter, without changing a Gradle compilation or IR.
+/** Shared KMP source sets have their own IDE facets. Supply the target's minimum
+ * Windows version even when the module has no XAML declaration input.
  */
 internal object WinRTFirModuleConfiguration {
-    private const val DECLARATIONS = "plugin:io.github.composefluent.winrt.compiler:xamlDeclarations="
+    private const val OPTION = "plugin:io.github.composefluent.winrt.compiler:"
+    private const val DECLARATIONS = "${OPTION}xamlDeclarations="
+    private const val MINIMUM = "${OPTION}minWindowsVersion="
 
     fun configure(project: Project, models: List<WinRTModuleData>) {
         val adapter = winRTFirAdapterJar()?.toString() ?: return
@@ -28,7 +29,12 @@ internal object WinRTFirModuleConfiguration {
             val roots = ModuleRootManager.getInstance(module).sourceRoots
             val compilation = models.flatMap { it.xamlCompilations }.filter { candidate ->
                 roots.any { root -> candidate.sourceRoots.any { source -> sameRoot(root.path, source) } }
-            }.sortedBy { it.taskName }.firstOrNull() ?: return@forEach
+            }.sortedBy { it.taskName }.firstOrNull()
+            val minimum = models.asSequence().flatMap { it.sourceSets }.firstOrNull { set ->
+                !set.compilerMinimumWindowsVersion.isNullOrBlank() &&
+                    set.kotlinRoots.any { source -> roots.any { sameRoot(it.path, source) } }
+            }?.compilerMinimumWindowsVersion
+            if (minimum == null && compilation == null) return@forEach
             val settings = facet.configuration.settings
             val original = settings.compilerArguments ?: return@forEach
             // A target facet already supplied by KGP keeps its build options and
@@ -37,7 +43,10 @@ internal object WinRTFirModuleConfiguration {
             val updatedPaths = if (paths.any { Path.of(it).fileName.toString().contains("winrt-compiler-plugin") ||
                     Path.of(it).fileName.toString() == "kotlin-winrt-ide-fir.jar" }) paths else paths + adapter
             val options = original.pluginOptions.orEmpty().toList()
-            val updatedOptions = options.filterNot { it.startsWith(DECLARATIONS) } + (DECLARATIONS + compilation.declarationsFile)
+            if ("${OPTION}isolatedProjection=true" in options) return@forEach
+            val updatedOptions = options.filterNot {
+                (compilation != null && it.startsWith(DECLARATIONS)) || (minimum != null && it.startsWith(MINIMUM))
+            } + listOfNotNull(compilation?.let { DECLARATIONS + it.declarationsFile }, minimum?.let { MINIMUM + it })
             if (paths == updatedPaths && options == updatedOptions) return@forEach
             val updated = copyBean(original).apply {
                 pluginClasspaths = updatedPaths.toTypedArray()

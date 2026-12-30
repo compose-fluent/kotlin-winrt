@@ -251,6 +251,9 @@ abstract class WindowsExtension @Inject constructor(
     @get:Nested
     val application: WinAppConfiguration = objects.newInstance(WinAppConfiguration::class.java, project)
 
+    /** One minimum for all consumers of the same compiled classes, independent of package variants. */
+    internal val compilerMinimumWindowsVersion get() = application.minWindowsVersion.orElse(xaml.minimumWindowsVersion)
+
     fun packageReferences(action: Action<in PackageReferencesConfigurationSupport>) {
         action.execute(packageReferences)
     }
@@ -299,6 +302,7 @@ abstract class WinUIXamlConfiguration @Inject constructor(objects: ObjectFactory
     val archiveUrl: Property<String> = objects.property(String::class.java)
     val compilerDirectory: DirectoryProperty = objects.directoryProperty()
     val genXbfDirectory: DirectoryProperty = objects.directoryProperty()
+    /** Also the Kotlin WinRT API checker's fallback when windows.application.minWindowsVersion is unset. */
     val minimumWindowsVersion: Property<String> = objects.property(String::class.java).convention("10.0.19041.0")
     /**
      * Whether a library without XAML exports a XAML schema of its public classes, which takes a
@@ -358,7 +362,11 @@ abstract class WinAppOptions @Inject constructor(
     val packageType: Property<WindowsPackageType> =
         objects.property(WindowsPackageType::class.java).convention(WindowsPackageType.Packaged)
 
-    /** Minimum supported Windows version. Required when staging an AppX manifest. */
+    /**
+     * Minimum supported Windows version. Required when staging an AppX manifest.
+     * The application-wide value takes precedence over windows.xaml.minimumWindowsVersion
+     * for Kotlin API checks. Named packaging variants do not recompile Kotlin.
+     */
     val minWindowsVersion: Property<String> = objects.property(String::class.java)
     /** Defaults to the module's selected Windows SDK; may describe a separately tested OS version. */
     val maxVersionTested: Property<String> = objects.property(String::class.java)

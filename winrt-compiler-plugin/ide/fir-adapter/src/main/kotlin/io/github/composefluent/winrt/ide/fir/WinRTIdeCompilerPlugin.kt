@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.ide.fir
 
 import io.github.composefluent.winrt.compiler.xaml.XamlFirRegistrar
+import io.github.composefluent.winrt.compiler.platform.WindowsPlatformOptions
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
 import org.jetbrains.kotlin.compiler.plugin.AbstractCliOption
 import org.jetbrains.kotlin.compiler.plugin.CliOption
@@ -20,6 +21,7 @@ class WinRTIdeCompilerPlugin : CompilerPluginRegistrar() {
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        WindowsPlatformOptions.registrar(configuration)?.let { FirExtensionRegistrarAdapter.registerExtension(it) }
         val text = configuration[IDE_DECLARATIONS] ?: configuration[DECLARATIONS_PATH]?.let { path ->
             Path.of(path).takeIf(Files::isRegularFile)?.let(Files::readString)
         } ?: return
@@ -43,9 +45,9 @@ class WinRTIdeCompilerPlugin : CompilerPluginRegistrar() {
 @OptIn(ExperimentalCompilerApi::class)
 class WinRTIdeCommandLineProcessor : CommandLineProcessor {
     override val pluginId: String = "io.github.composefluent.winrt.compiler"
-    // Accept build options for transport compatibility. Only the declarations
-    // input is relevant to frontend analysis; outputs are deliberately ignored.
-    override val pluginOptions: Collection<AbstractCliOption> = listOf(
+    // Accept build options for transport compatibility. Ignore all output paths.
+    override val pluginOptions: Collection<AbstractCliOption> = listOf(WindowsPlatformOptions.minimum) + listOf(
+        "isolatedProjection", "compilationSources", "projectionRegistrationMode",
         "xamlDeclarations", "xamlSemanticOutput", "xamlReferences", "xamlReferencesFile", "xamlApplicationHeader",
         "xamlImplementation", "xamlCompile", "xamlFramework", "xamlLibraryCompile", "xamlLibraryOutput", "xamlLibraryAssembly", "xamlLibraryReferences", "metadataIndex", "typeIndexOutput",
         "authoredCandidatesOutput", "authoredMetadataOutput", "authoredWinmdOutput", "authoredHostManifestOutput",
@@ -55,6 +57,10 @@ class WinRTIdeCommandLineProcessor : CommandLineProcessor {
     ).map { CliOption(it, "<value>", "Build option accepted by the WinRT IDE adapter", required = false, allowMultipleOccurrences = true) }
 
     override fun processOption(option: AbstractCliOption, value: String, configuration: CompilerConfiguration) {
-        if (option.optionName == "xamlDeclarations") WinRTIdeCompilerPlugin.setPath(configuration, value)
+        when (option.optionName) {
+            "xamlDeclarations" -> WinRTIdeCompilerPlugin.setPath(configuration, value)
+            WindowsPlatformOptions.minimum.optionName -> WindowsPlatformOptions.setMinimum(configuration, value)
+            "isolatedProjection" -> configuration.put(WindowsPlatformOptions.isolated, value.toBooleanStrict())
+        }
     }
 }

@@ -37,6 +37,7 @@ kotlin {
         // Recompile the compiler-owned rules against the IDE's embedded FIR API.
         // No copied rules, IR lowering or semantic-output writes enter IDE analysis.
         kotlin.srcDir("../../src/main/kotlin")
+        kotlin.include("io/github/composefluent/winrt/compiler/platform/**")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlFirRegistrar.kt")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlNameCheckers.kt")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlPropertyTypes.kt")

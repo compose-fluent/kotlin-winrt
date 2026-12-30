@@ -31,13 +31,15 @@ data class WinRTModuleData(
         val KEY: Key<WinRTModuleData> = Key.create(WinRTModuleData::class.java, ProjectKeys.MODULE.processingWeight + 1)
 
         fun from(model: WinRTIdeModel): WinRTModuleData {
-            require(model.schemaVersion == WinRTIdeModel.SCHEMA_VERSION) {
+            require(model.schemaVersion == 11 || model.schemaVersion == WinRTIdeModel.SCHEMA_VERSION) {
                 "Unsupported Kotlin WinRT IDE model version ${model.schemaVersion}"
             }
             return WinRTModuleData(
                 model.projectPath, model.projectDirectory, model.buildDirectory,
                 model.kotlinVersion, model.windowsSdkVersion,
-                model.sourceSets.map { WinRTSourceSetData(it.name, it.kotlinRoots.toList(), it.dependsOn.toList(), it.appxResourceRoots.toList(), it.generatedKotlinRoots.toList()) },
+                model.sourceSets.map { WinRTSourceSetData(it.name, it.kotlinRoots.toList(), it.dependsOn.toList(),
+                    it.appxResourceRoots.toList(), it.generatedKotlinRoots.toList(),
+                    if (model.schemaVersion >= 12) it.compilerMinimumWindowsVersion else null) },
                 model.targets.map { WinRTTargetData(it.name, it.platform, it.sourceSets.toList()) },
                 model.nuGetPackages.map { WinRTNuGetData(it.id, it.version, it.isGenerateProjection) },
                 model.manifestFiles.toList(),
@@ -69,6 +71,7 @@ data class WinRTSourceSetData(
     val appxResourceRoots: List<String>,
     // Older persisted workspace graphs have no generated-root field.
     val generatedKotlinRoots: List<String>? = emptyList(),
+    val compilerMinimumWindowsVersion: String? = null,
 ) : Serializable
 
 data class WinRTTargetData(val name: String, val platform: String, val sourceSets: List<String>) : Serializable

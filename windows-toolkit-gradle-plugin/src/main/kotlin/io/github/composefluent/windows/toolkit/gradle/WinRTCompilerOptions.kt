@@ -121,8 +121,15 @@ internal fun addWinRTCompilerPluginOptions(
     projectionSupportMode: String? = null,
     pluginOptions: org.gradle.api.provider.ListProperty<org.jetbrains.kotlin.gradle.plugin.CompilerPluginConfig>? = null,
 ) {
+    val windows = project.extensions.getByType(WindowsExtension::class.java)
+    // Isolated tasks own only marker-filtered projection sources. User compilations,
+    // including consumers of prebuilt projections, share the project's effective minimum.
+    val platformOption = if (taskNameOwnsStaticProjectionSupport(taskName)) {
+        project.provider { "isolatedProjection=true" }
+    } else {
+        windows.compilerMinimumWindowsVersion.map { "minWindowsVersion=$it" }
+    }
     val options = project.provider {
-            val windows = project.extensions.getByType(WindowsExtension::class.java)
             val authoringOptions = listOf(
                 "projectionRegistrationMode=${windows.shrink.registrationMode.get()}",
                 "xamlFramework=${windows.xaml.framework.get().name.lowercase()}",
@@ -156,12 +163,8 @@ internal fun addWinRTCompilerPluginOptions(
                     "projectionSupportMode=external",
                 )
             }
-            // These tasks own only marker-filtered projection sources. Keep overlays,
-            // business compilations and semantic XAML compilations on the full path.
-            val isolated = if (taskNameOwnsStaticProjectionSupport(taskName)) listOf("isolatedProjection=true")
-                else emptyList()
-            authoringOptions + projectionSupportOptions + isolated
-    }
+            authoringOptions + projectionSupportOptions
+    }.zip(platformOption) { entries, platform -> entries + platform }
     if (pluginOptions == null) {
         freeCompilerArgs.addAll(options.map { entries -> entries.flatMap { option ->
             listOf("-P", "plugin:$KOTLIN_WINRT_COMPILER_PLUGIN_ID:$option")

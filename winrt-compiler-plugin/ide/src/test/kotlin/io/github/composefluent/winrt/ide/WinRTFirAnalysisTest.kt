@@ -18,6 +18,8 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
+import io.github.composefluent.winrt.ide.gradle.WinRTSourceSetData
+import io.github.composefluent.winrt.ide.gradle.WinRTTargetData
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlGeneratedNavigation
@@ -46,6 +48,42 @@ import java.util.jar.JarOutputStream
 class WinRTFirAnalysisTest : BasePlatformTestCase() {
     private var fixtureDirectory: Path? = null
     private var fixtureFacet: KotlinFacet? = null
+
+    fun testWindowsMinimumOnSharedFacetWithoutXaml() {
+        ApplicationManager.getApplication().runWriteAction {
+            val manager = FacetManager.getInstance(module)
+            val facet = manager.createFacet(KotlinFacetType.INSTANCE, "Kotlin", null).also { fixtureFacet = it }
+            facet.configuration.settings.apply {
+                useProjectSettings = false
+                targetPlatform = CommonPlatforms.defaultCommonPlatform
+                sourceSetNames = listOf("commonMain")
+                isHmppEnabled = true
+                compilerArguments = K2MetadataCompilerArguments()
+            }
+            manager.createModifiableModel().apply { addFacet(facet); commit() }
+        }
+        myFixture.addFileToProject("Platform.kt", """
+            package io.github.composefluent.winrt.runtime
+            annotation class WinRTSupportedOSPlatform(val value: String)
+            @WinRTSupportedOSPlatform("Windows10.0.22621.0") class NewApi
+        """.trimIndent())
+        val file = myFixture.configureByText("Consumer.kt", """
+            import io.github.composefluent.winrt.runtime.NewApi
+            fun use() { NewApi() }
+        """.trimIndent()) as KtFile
+        val root = file.originalFile.virtualFile.parent.path
+        val model = WinRTModuleData(":app", root, "$root/build", "2.5.0", "",
+            listOf(WinRTSourceSetData("commonMain", listOf(root), emptyList(), emptyList(),
+                compilerMinimumWindowsVersion = "10.0.19041.0")),
+            listOf(WinRTTargetData("jvm", "jvm", listOf("commonMain"))), emptyList(), emptyList())
+        ApplicationManager.getApplication().runWriteAction { WinRTFirModuleConfiguration.configure(project, listOf(model)) }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        val warnings = allowAnalysisOnEdt { analyze(file) {
+            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                .map { it.defaultMessage }.filter { "requires Windows" in it }
+        } }
+        assertTrue(warnings.toString(), warnings.single().contains("10.0.22621.0"))
+    }
 
     fun testSharedWinuiMainFacetReceivesFirAndResolvesInitializeComponentOverride() {
         val root = Files.createTempDirectory("winrt-ide-fir-").also { fixtureDirectory = it }
