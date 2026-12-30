@@ -219,6 +219,7 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
         project.tasks.register("verify${projectionTaskName.removePrefix("compile")}ReferenceAbi", VerifyWinRTReferenceAbiTask::class.java) { task ->
             task.group = "verification"
             task.description = "Checks independently compiled WinRT reference declarations against the implementation ABI."
+            task.onlyIf("the project generates local WinRT projections") { localGenerationRequired.get() }
             task.implementationAbi.set(jvmProjectionReferenceArtifact(project, projectionTaskName))
             task.referenceAbi.set(jvmProjectionReferenceArtifact(project, referenceTaskName))
             task.reportFile.set(project.layout.buildDirectory.file("reports/kotlin-winrt/$projectionTaskName-abi.txt"))
@@ -545,6 +546,7 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
             project.tasks.register("verifyWinRTProjectionReferenceAbi${target.name.replaceFirstChar(Char::uppercase)}",
                 VerifyWinRTNativeReferenceAbiTask::class.java) { task ->
                 task.group = "verification"
+                task.onlyIf("the project generates local WinRT projections") { localGenerationRequired.get() }
                 task.dependsOn(projection.compileTaskProvider, projectionReference.compileTaskProvider)
                 task.implementationKlib.set(project.layout.file(projection.compileTaskProvider.flatMap { it.outputFile }))
                 task.referenceKlib.set(project.layout.file(projectionReference.compileTaskProvider.flatMap { it.outputFile }))

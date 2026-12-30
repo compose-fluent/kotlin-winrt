@@ -48,9 +48,7 @@ abstract class VerifyWinRTNativeReferenceAbiTask : DefaultTask() {
             throw GradleException("WinRT Native reference declarations differ from their implementation ABI. See $reports")
         }
         // Compare with the same compiler tool, not as a persistent cross-version IR format.
-        // The first comment names the input artifact; retain every IR statement and signature.
-        fun inlineIr(file: File) = tool.dump(file, "dump-ir-inlinable-functions")
-            .replace(Regex("^// (\\d+) inlinable functions in [^\\n]+"), "// $1 inlinable functions")
+        fun inlineIr(file: File) = normalizeInlineIrHeader(tool.dump(file, "dump-ir-inlinable-functions"))
         val implementationInline = inlineIr(implementation)
         val referenceInline = inlineIr(reference)
         reports.resolve("implementation.inline-ir").writeText(implementationInline)
@@ -61,6 +59,10 @@ abstract class VerifyWinRTNativeReferenceAbiTask : DefaultTask() {
     }
 
 }
+
+// Only the first line names the input artifact. Preserve the count and the entire IR body.
+internal fun normalizeInlineIrHeader(dump: String): String =
+    dump.replaceFirst(Regex("^// (No|\\d+) inlinable functions in [^\\r\\n]+"), "// $1 inlinable functions")
 
 internal class NativeKlibContractReader(
     private val execOperations: ExecOperations,

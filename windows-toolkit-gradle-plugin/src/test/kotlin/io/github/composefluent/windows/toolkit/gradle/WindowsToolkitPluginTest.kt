@@ -702,6 +702,25 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    fun reference_abi_verifiers_follow_projection_ownership_even_with_missing_outputs() {
+        for (local in listOf(false, true)) {
+            val project = ProjectBuilder.builder().build()
+            project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+            val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+            kotlin.jvm("desktop")
+            kotlin.mingwX64()
+            project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+            if (local) project.extensions.getByType(WindowsExtension::class.java).packageReferences.type("Windows.Foundation.Uri")
+            (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
+
+            val jvm = project.tasks.named("verifyKotlinWinRTProjectionDesktopReferenceAbi", VerifyWinRTReferenceAbiTask::class.java).get()
+            val native = project.tasks.named("verifyWinRTProjectionReferenceAbiMingwX64", VerifyWinRTNativeReferenceAbiTask::class.java).get()
+            assertEquals(local, jvm.onlyIf.isSatisfiedBy(jvm))
+            assertEquals(local, native.onlyIf.isSatisfiedBy(native))
+        }
+    }
+
+    @Test
     fun projection_compilations_follow_relocated_producers_without_importing_jvm_tasks_into_native() {
         val project = ProjectBuilder.builder().build()
         project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
