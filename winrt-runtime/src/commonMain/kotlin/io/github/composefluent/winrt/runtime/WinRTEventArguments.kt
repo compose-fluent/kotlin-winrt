@@ -40,7 +40,17 @@ internal fun <A> winRTEventHandlerFactory(descriptor: WinRTDelegateDescriptor): 
     { emit -> adaptWinRTEventHandler({ _: Any?, args: A -> emit(args) }, descriptor) }
 
 @PublishedApi
+internal fun <A : Any> winRTRequiredEventHandlerFactory(descriptor: WinRTDelegateDescriptor): ((A) -> Unit) -> EventHandler<A> =
+    { emit -> adaptWinRTRequiredEventHandler({ _: Any?, args: A -> emit(args) }, descriptor) }
+
+@PublishedApi
 internal fun <S, A> winRTTypedEventHandlerFactory(
     descriptor: WinRTDelegateDescriptor,
 ): ((A) -> Unit) -> TypedEventHandler<S, A> =
     { emit -> adaptWinRTTypedEventHandler({ _: S, args: A -> emit(args) }, descriptor) }
+
+@PublishedApi
+internal fun <S, A : Any> winRTRequiredTypedEventHandlerFactory(
+    descriptor: WinRTDelegateDescriptor,
+): ((A) -> Unit) -> TypedEventHandler<S, A> =
+    { emit -> adaptWinRTRequiredTypedEventHandler({ _: S, args: A -> emit(args) }, descriptor) }

@@ -187,6 +187,26 @@ internal class ProjectionUseCollector(
                     instances += ProjectionMemberId(owner, if (dictionary) "get" else "getValue").encode()
                     if (delegate) instances += ProjectionMemberId(owner, "setValue").encode()
                 }
+                "register", "registerAttached" -> {
+                    val pkg = function.fqNameWhenAvailable?.parent()?.asString() ?: return
+                    val ns = XamlAttachedProperty.families.singleOrNull { it.lowercase() == pkg } ?: return
+                    val owner = "$ns.DependencyProperty"
+                    if (owner !in byName || receiver() != "$pkg.DependencyProperty.Metadata") return
+                    val name = function.name.asString()
+                    instances += ProjectionMemberId(owner, "extension:$name").encode()
+                    statics += ProjectionMemberId(owner, name).encode()
+                    constructed += "$ns.PropertyMetadata"
+                }
+                "enqueueAsync" -> {
+                    val owner = when (receiver()) {
+                        "windows.system.DispatcherQueue" -> "Windows.System.DispatcherQueue"
+                        "microsoft.ui.dispatching.DispatcherQueue" -> "Microsoft.UI.Dispatching.DispatcherQueue"
+                        else -> return
+                    }
+                    if (function.fqNameWhenAvailable?.parent()?.asString() != owner.substringBeforeLast('.').lowercase()) return
+                    instances += ProjectionMemberId(owner, "extension:enqueueAsync").encode()
+                    instances += ProjectionMemberId(owner, "tryEnqueue").encode()
+                }
                 "asCoroutineDispatcher" -> if (receiver() == "windows.ui.core.CoreDispatcher" &&
                     function.fqNameWhenAvailable?.asString() == "windows.ui.core.asCoroutineDispatcher") dispatcherUse()
                 "subscribe", "asFlow", "awaitOnce" -> {

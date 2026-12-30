@@ -758,7 +758,7 @@ class XamlSemanticExportTest {
                 check(first.DefaultButton!!.text == "Default")
                 val calls = mutableListOf<String>()
                 val handler = microsoft.ui.xaml.data.PropertyChangedEventHandler { sender, args ->
-                    check(sender === first); calls += args!!.propertyName!!
+                    check(sender === first); calls += args.propertyName!!
                 }
                 first.addCounterChanged(handler)
                 first.Counter = 3

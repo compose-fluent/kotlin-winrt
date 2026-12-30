@@ -68,8 +68,6 @@ private val runtimePackage = FqName("io.github.composefluent.winrt.runtime")
 private val actionReference = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionReference"))
 private val operationReference = ClassId.topLevel(runtimePackage.child(Name.identifier("WinRTAsyncOperationReference")))
 private val operationReaders = ClassId.topLevel(runtimePackage.child(Name.identifier("TemporaryOperationReaders")))
-private val awaitTemporaryOperation = CallableId(runtimePackage, Name.identifier("awaitTemporaryAsyncOperation"))
-private val awaitTemporaryAction = CallableId(runtimePackage, Name.identifier("awaitTemporaryAsyncAction"))
 private val readMutableSize = CallableId(runtimePackage, Name.identifier("readTemporaryMutableVectorSize"))
 private val readViewSize = CallableId(runtimePackage, Name.identifier("readTemporaryVectorViewSize"))
 
@@ -223,9 +221,10 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
                 holder to getter
             } else null
             val arity = 2 + (if (argument != null) 1 else 0) + (if (output != null) 1 else 0) + (if (progress) 1 else 0)
-            val helperId = if (progress) CallableId(runtimePackage, Name.identifier(
-                if (output == null) "awaitTemporaryProgressAction" else "awaitTemporaryProgressOperation"
-            )) else if (output == null) awaitTemporaryAction else awaitTemporaryOperation
+            val family = if (progress) "Progress" else "Async"
+            val contract = if (result.type.isNullable()) "" else "Required"
+            val kind = if (output == null) "Action" else "Operation"
+            val helperId = CallableId(runtimePackage, Name.identifier("awaitTemporary$family$contract$kind"))
             val helper = finder.findFunctions(helperId).singleOrNull { function ->
                 val parameters = function.owner.parameters
                 parameters.size == arity && (argument == null || parameters[2].type == argument.type)

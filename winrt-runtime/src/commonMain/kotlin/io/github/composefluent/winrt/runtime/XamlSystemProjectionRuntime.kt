@@ -133,12 +133,12 @@ private object XamlEventDelegates {
     val command by winRTProjectionLazy { XamlEventDelegate<Any?>(IID.EventHandler) }
     val dataErrors by winRTProjectionLazy {
         // EventHandler<Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs>
-        XamlEventDelegate<DataErrorsChangedEventArgs?>(Guid("ABA7F52E-2991-5BCD-BCB8-24145B8F2649"))
+        XamlEventDelegate<DataErrorsChangedEventArgs>(Guid("ABA7F52E-2991-5BCD-BCB8-24145B8F2649"))
     }
     private fun property(iid: Guid) =
-        XamlEventDelegate<PropertyChangedEventArgs?>(iid)
+        XamlEventDelegate<PropertyChangedEventArgs>(iid)
     private fun collection(iid: Guid) =
-        XamlEventDelegate<NotifyCollectionChangedEventArgs?>(iid)
+        XamlEventDelegate<NotifyCollectionChangedEventArgs>(iid)
     private val wuxProperty by winRTProjectionLazy { property(IID.WUX_PropertyChangedEventHandler) }
     private val muxProperty by winRTProjectionLazy { property(IID.MUX_PropertyChangedEventHandler) }
     private val wuxCollection by winRTProjectionLazy { collection(IID.WUX_NotifyCollectionChangedEventHandler) }
@@ -1387,6 +1387,12 @@ private abstract class NativeAbiEventHandler<T>(
     abstract fun subscribe(target: Any?)
     abstract fun unsubscribe(target: Any?)
 
+    protected fun invokeWithEventArgs(sender: Any?, args: Any, argsInterfaceId: Guid) {
+        ComWrappersSupport.createCCWForObject(args, argsInterfaceId).use {
+            invokeWithAbi(sender, it.pointer.asRawAddress())
+        }
+    }
+
     protected fun invokeWithAbi(
         sender: Any?,
         argsPointer: RawAddress,
@@ -1422,7 +1428,7 @@ private class NativeCommandChangedHandler(
 private class NativePropertyChangedHandler(
     handlerPointer: RawAddress,
     useWuxDelegate: Boolean = false,
-) : NativeAbiEventHandler<PropertyChangedEventArgs?>(
+) : NativeAbiEventHandler<PropertyChangedEventArgs>(
         handlerPointer,
         XamlEventDelegates.property(useWuxDelegate).interfaceId,
     ) {
@@ -1436,20 +1442,14 @@ private class NativePropertyChangedHandler(
             muxPropertyChangedEventArgsInterfaceId
         }
 
-    override fun invoke(
-        sender: Any?,
-        args: PropertyChangedEventArgs?,
-    ) {
-        withPropertyChangedEventArgsArgument(args, eventArgsInterfaceId) { argsPointer ->
-            invokeWithAbi(sender, argsPointer)
-        }
-    }
+    override fun invoke(sender: Any?, args: PropertyChangedEventArgs) =
+        invokeWithEventArgs(sender, args, eventArgsInterfaceId)
 }
 
 private class NativeCollectionChangedHandler(
     handlerPointer: RawAddress,
     useWuxDelegate: Boolean = false,
-) : NativeAbiEventHandler<NotifyCollectionChangedEventArgs?>(
+) : NativeAbiEventHandler<NotifyCollectionChangedEventArgs>(
         handlerPointer,
         XamlEventDelegates.collection(useWuxDelegate).interfaceId,
     ) {
@@ -1463,33 +1463,21 @@ private class NativeCollectionChangedHandler(
             IID.MUX_INotifyCollectionChangedEventArgs
         }
 
-    override fun invoke(
-        sender: Any?,
-        args: NotifyCollectionChangedEventArgs?,
-    ) {
-        withNotifyCollectionChangedEventArgsArgument(args, eventArgsInterfaceId) { argsPointer ->
-            invokeWithAbi(sender, argsPointer)
-        }
-    }
+    override fun invoke(sender: Any?, args: NotifyCollectionChangedEventArgs) =
+        invokeWithEventArgs(sender, args, eventArgsInterfaceId)
 }
 
 private class NativeDataErrorsChangedHandler(
     handlerPointer: RawAddress,
-) : NativeAbiEventHandler<DataErrorsChangedEventArgs?>(
+) : NativeAbiEventHandler<DataErrorsChangedEventArgs>(
         handlerPointer,
         XamlEventDelegates.dataErrors.interfaceId,
     ) {
     override fun subscribe(target: Any?) = (target as INotifyDataErrorInfo).addErrorsChanged(this)
     override fun unsubscribe(target: Any?) = (target as INotifyDataErrorInfo).removeErrorsChanged(this)
 
-    override fun invoke(
-        sender: Any?,
-        args: DataErrorsChangedEventArgs?,
-    ) {
-        withDataErrorsChangedEventArgsArgument(args) { argsPointer ->
-            invokeWithAbi(sender, argsPointer)
-        }
-    }
+    override fun invoke(sender: Any?, args: DataErrorsChangedEventArgs) =
+        invokeWithEventArgs(sender, args, dataErrorsChangedEventArgsInterfaceId)
 }
 
 private fun <H : NativeAbiEventHandler<*>> CcwEventKey<H>.addMethod(
@@ -1666,8 +1654,8 @@ private fun decodePropertyChangedEventArgsArgument(argument: Any?): PropertyChan
 
 // A Kotlin-produced argument keeps its managed identity. A foreign delegate supplies
 // the runtime class's default interface, borrowed for the duration of Invoke.
-private inline fun <reified T : Any> readBorrowedXamlEventArgs(pointer: RawAddress, read: (RawComPtr) -> T): T? {
-    if (pointer == RawAddress.Null) return null
+private inline fun <reified T : Any> readBorrowedXamlEventArgs(pointer: RawAddress, read: (RawComPtr) -> T): T {
+    check(pointer != RawAddress.Null) { "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT" }
     return WinRTInspectableComObject.findManagedValue(pointer) as? T ?: read(pointer.asRawComPtr())
 }
 
@@ -1734,32 +1722,6 @@ private inline fun <T> withThreeObjectArguments(
             }
         }
     }
-
-private inline fun <T> withPropertyChangedEventArgsArgument(
-    value: PropertyChangedEventArgs?,
-    interfaceId: Guid = propertyChangedEventArgsInterfaceId(),
-    block: (RawAddress) -> T,
-): T =
-    value?.let {
-        ComWrappersSupport.createCCWForObject(it, interfaceId).use { block(it.pointer.asRawAddress()) }
-    } ?: block(PlatformAbi.nullPointer)
-
-private inline fun <T> withNotifyCollectionChangedEventArgsArgument(
-    value: NotifyCollectionChangedEventArgs?,
-    interfaceId: Guid = notifyCollectionChangedEventArgsInterfaceId(),
-    block: (RawAddress) -> T,
-): T =
-    value?.let {
-        ComWrappersSupport.createCCWForObject(it, interfaceId).use { block(it.pointer.asRawAddress()) }
-    } ?: block(PlatformAbi.nullPointer)
-
-private inline fun <T> withDataErrorsChangedEventArgsArgument(
-    value: DataErrorsChangedEventArgs?,
-    block: (RawAddress) -> T,
-): T =
-    value?.let {
-        ComWrappersSupport.createCCWForObject(it, dataErrorsChangedEventArgsInterfaceId).use { block(it.pointer.asRawAddress()) }
-    } ?: block(PlatformAbi.nullPointer)
 
 private fun invokeCanExecute(
     reference: ComObjectReference,

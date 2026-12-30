@@ -58,35 +58,74 @@ private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int, argument: UI
         }
     }
 
+// Nullable producers optimized through requireNotNull keep their original
+// IllegalArgumentException. Direct awaits of required results must instead
+// reproduce the ABI guard in the generated method that the lowering bypasses.
+private fun checkAsyncPointer(pointer: RawAddress, required: Boolean) {
+    if (!PlatformAbi.isNull(pointer)) return
+    if (required) error("WINRT_E_NULL_ABI_RETURN")
+    throw IllegalArgumentException("Required value was null.")
+}
+
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int,
-) = awaitDirectAction(receiver, slot, 0u, false)
+) = awaitDirectAction(receiver, slot, 0u, false, required = false)
 
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int, value: Int,
-) = awaitDirectAction(receiver, slot, value.toUInt(), true)
+) = awaitDirectAction(receiver, slot, value.toUInt(), true, required = false)
 
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int, value: UInt,
-) = awaitDirectAction(receiver, slot, value, true)
+) = awaitDirectAction(receiver, slot, value, true, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, reader: TemporaryOperationReader<T>,
-): T = awaitDirectOperation(receiver, slot, 0u, false, reader)
+): T = awaitDirectOperation(receiver, slot, 0u, false, reader, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, value: Int, reader: TemporaryOperationReader<T>,
-): T = awaitDirectOperation(receiver, slot, value.toUInt(), true, reader)
+): T = awaitDirectOperation(receiver, slot, value.toUInt(), true, reader, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, value: UInt, reader: TemporaryOperationReader<T>,
-): T = awaitDirectOperation(receiver, slot, value, true, reader)
+): T = awaitDirectOperation(receiver, slot, value, true, reader, required = false)
+
+@PublishedApi
+internal suspend fun awaitTemporaryAsyncRequiredAction(
+    receiver: IWinRTObject, slot: Int,
+) = awaitDirectAction(receiver, slot, 0u, false, required = true)
+
+@PublishedApi
+internal suspend fun awaitTemporaryAsyncRequiredAction(
+    receiver: IWinRTObject, slot: Int, value: Int,
+) = awaitDirectAction(receiver, slot, value.toUInt(), true, required = true)
+
+@PublishedApi
+internal suspend fun awaitTemporaryAsyncRequiredAction(
+    receiver: IWinRTObject, slot: Int, value: UInt,
+) = awaitDirectAction(receiver, slot, value, true, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryAsyncRequiredOperation(
+    receiver: IWinRTObject, slot: Int, reader: TemporaryOperationReader<T>,
+): T = awaitDirectOperation(receiver, slot, 0u, false, reader, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryAsyncRequiredOperation(
+    receiver: IWinRTObject, slot: Int, value: Int, reader: TemporaryOperationReader<T>,
+): T = awaitDirectOperation(receiver, slot, value.toUInt(), true, reader, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryAsyncRequiredOperation(
+    receiver: IWinRTObject, slot: Int, value: UInt, reader: TemporaryOperationReader<T>,
+): T = awaitDirectOperation(receiver, slot, value, true, reader, required = true)
 
 /**
  * A non-escaping agile result stays on the caller's apartment through both cancellation checks.
@@ -96,13 +135,14 @@ internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
 private suspend inline fun <T : Any> consumeTemporaryAsync(
     pointer: RawAddress,
     scalar: Boolean,
-    resultsSlot: Int = 8,
+    resultsSlot: Int,
+    required: Boolean,
     decode: (Long) -> T,
     fallback: (RawComPtr) -> T,
     adoptStandard: (RawComPtr) -> T,
     adoptAgile: (RawComPtr, Job?, Boolean, WinRTAsyncStatus?) -> T,
 ): T {
-    require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
+    checkAsyncPointer(pointer, required)
     val raw = pointer.asRawComPtr()
     val agile = ComWrappersSupport.withProjectionFailureCleanup(pointer) { ComThreadingSupport.isFreeThreaded(raw) }
     if (!agile) return adoptStandard(raw)
@@ -138,14 +178,14 @@ internal expect inline fun callTemporaryAsync(
     consume: (Long, Int, Int) -> RawAddress,
 ): RawAddress
 
-private suspend fun awaitDirectAction(receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean) =
-    awaitDirectOperation<Unit>(receiver, slot, arg, hasArg, null)
+private suspend fun awaitDirectAction(receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, required: Boolean) =
+    awaitDirectOperation<Unit>(receiver, slot, arg, hasArg, null, required)
 
 // Keep both shapes in a generic tail call. Specializing the suspend body
 // for Unit makes the JVM backend spill a continuation across the await.
 @Suppress("UNCHECKED_CAST")
 private suspend fun <T : Any> awaitDirectOperation(
-    receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>?,
+    receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>?, required: Boolean,
 ): T {
     val job = currentCoroutineContext()[Job]
     val active = job?.isActive ?: true
@@ -173,7 +213,7 @@ private suspend fun <T : Any> awaitDirectOperation(
         job?.ensureActive()
         return reader?.fromBits(bits) ?: (Unit as T)
     }
-    require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
+    checkAsyncPointer(pointer, required)
     val raw = pointer.asRawComPtr()
     if (status == ASYNC_STANDARD) {
         if (reader != null) return awaitStandardOperation(raw, reader)
@@ -221,34 +261,64 @@ internal expect inline fun <T : Any> consumeAgileAsyncIfCompleted(
 @PublishedApi
 internal suspend fun awaitTemporaryProgressAction(
     receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>,
-) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot), progress.signature)
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot), progress.signature, required = false)
 
 @PublishedApi
 internal suspend fun awaitTemporaryProgressAction(
     receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>,
-) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature)
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, required = false)
 
 @PublishedApi
 internal suspend fun awaitTemporaryProgressAction(
     receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>,
-) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature)
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryProgressOperation(
     receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
-) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot), progress.signature, reader)
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot), progress.signature, reader, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryProgressOperation(
     receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
-) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader)
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader, required = false)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryProgressOperation(
     receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
-) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader)
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader, required = false)
 
-private suspend fun awaitOwnedProgressAction(pointer: RawAddress, progress: WinRTTypeSignature) {
+@PublishedApi
+internal suspend fun awaitTemporaryProgressRequiredAction(
+    receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot), progress.signature, required = true)
+
+@PublishedApi
+internal suspend fun awaitTemporaryProgressRequiredAction(
+    receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, required = true)
+
+@PublishedApi
+internal suspend fun awaitTemporaryProgressRequiredAction(
+    receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressRequiredOperation(
+    receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot), progress.signature, reader, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressRequiredOperation(
+    receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader, required = true)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressRequiredOperation(
+    receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader, required = true)
+
+private suspend fun awaitOwnedProgressAction(pointer: RawAddress, progress: WinRTTypeSignature, required: Boolean) {
     suspend fun adopt(raw: RawComPtr) {
         val ids = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) {
             val type = WinRTAsyncActionWithProgressReference
@@ -256,14 +326,14 @@ private suspend fun awaitOwnedProgressAction(pointer: RawAddress, progress: WinR
         }
         WinRTAsyncProjectionInterop.fromOwnedActionWithProgress<Any>(raw.asRawAddress(), ids.first, ids.second, ids.third).await()
     }
-    consumeTemporaryAsync(pointer, false, WinRTAsyncActionWithProgressVftblSlots.GetResults,
+    consumeTemporaryAsync(pointer, false, WinRTAsyncActionWithProgressVftblSlots.GetResults, required,
         decode = { Unit },
         fallback = { WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(it, WinRTAsyncActionWithProgressVftblSlots.GetResults)) },
         adoptStandard = { adopt(it) }, adoptAgile = { raw, _, _, _ -> adopt(raw) })
 }
 
 private suspend fun <T : Any> awaitOwnedProgressOperation(
-    pointer: RawAddress, progress: WinRTTypeSignature, reader: TemporaryOperationReader<T>,
+    pointer: RawAddress, progress: WinRTTypeSignature, reader: TemporaryOperationReader<T>, required: Boolean,
 ): T {
     val slot = WinRTAsyncOperationWithProgressVftblSlots.GetResults
     suspend fun adopt(raw: RawComPtr): T {
@@ -277,7 +347,7 @@ private suspend fun <T : Any> awaitOwnedProgressOperation(
             raw.asRawAddress(), ids.first, ids.second, ids.third,
         ) { op -> op.comPtr.withCallPointer { reader.fromBits(readScalarGetterBits(it.asRawAddress(), slot)) } }.await()
     }
-    return consumeTemporaryAsync(pointer, true, slot, decode = reader::fromBits,
+    return consumeTemporaryAsync(pointer, true, slot, required, decode = reader::fromBits,
         fallback = { reader.fromBits(readScalarGetterBits(it.asRawAddress(), slot)) },
         adoptStandard = { adopt(it) }, adoptAgile = { raw, _, _, _ -> adopt(raw) })
 }

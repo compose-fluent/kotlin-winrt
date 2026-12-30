@@ -167,12 +167,16 @@ private fun lowerEventArguments(
     val method = call.symbol.owner
     val receiver = method.parameters.single().type as? IrSimpleType ?: return null
     val delegate = receiver.arguments.singleOrNull()?.typeOrNull?.classOrNull ?: return null
+    val types = call.typeArguments.map { it ?: return null }
     val factoryName = when (delegate.owner.fqNameWhenAvailable?.asString()) {
-        "windows.foundation.EventHandler" -> "winRTEventHandlerFactory"
-        "windows.foundation.TypedEventHandler" -> "winRTTypedEventHandlerFactory"
+        "windows.foundation.EventHandler" -> if (types.requiresEventArgument()) {
+            "winRTRequiredEventHandlerFactory"
+        } else "winRTEventHandlerFactory"
+        "windows.foundation.TypedEventHandler" -> if (types.requiresEventArgument()) {
+            "winRTRequiredTypedEventHandlerFactory"
+        } else "winRTTypedEventHandlerFactory"
         else -> return null
     }
-    val types = call.typeArguments.map { it ?: return null }
     if (types.size != delegate.owner.typeParameters.size) return null
     val factory = resolveAdapterFunction(pluginContext, "$RUNTIME_PACKAGE.$factoryName", file) ?: return null
     val target = pluginContext.findFunctions(CallableId(FqName(RUNTIME_PACKAGE), method.name), file)
@@ -189,6 +193,11 @@ private fun lowerEventArguments(
         arguments[1] = builder.irCallWithSubstitutedType(factory, types).apply { arguments[0] = descriptor }
     }
 }
+
+// Keep the IID and cached descriptor independent of Kotlin nullability. The
+// adapter checks the decoded argument before it can cross an erased SAM bridge.
+private fun List<IrType>.requiresEventArgument(): Boolean =
+    isNotEmpty() && !last().isNullable() && last().classFqName?.shortName()?.asString()?.endsWith("EventArgs") == true
 
 private fun lowerGenericDelegateSamValue(
     delegateType: IrSimpleType,
@@ -298,7 +307,12 @@ private fun lowerGenericDelegateSamValue(
         return null
     }
     val fromFile = (scopeOwner.owner as? IrDeclaration)?.containingFile() ?: return null
-    val adapter = resolveAdapterFunction(pluginContext, adapterFunctionName, fromFile) ?: return null
+    val name = if (!typeArguments.requiresEventArgument()) adapterFunctionName else when (adapterFunctionName) {
+        "$RUNTIME_PACKAGE.adaptWinRTTypedEventHandler" -> "$RUNTIME_PACKAGE.adaptWinRTRequiredTypedEventHandler"
+        "$RUNTIME_PACKAGE.adaptWinRTEventHandler" -> "$RUNTIME_PACKAGE.adaptWinRTRequiredEventHandler"
+        else -> adapterFunctionName
+    }
+    val adapter = resolveAdapterFunction(pluginContext, name, fromFile) ?: return null
     val builder = DeclarationIrBuilder(pluginContext, scopeOwner, callback.startOffset, callback.endOffset)
     val descriptor = closedDelegateDescriptor(delegateClass, typeArguments, builder, pluginContext, fromFile,
         guidSignaturesByKotlinClass, descriptorFields) ?: return null

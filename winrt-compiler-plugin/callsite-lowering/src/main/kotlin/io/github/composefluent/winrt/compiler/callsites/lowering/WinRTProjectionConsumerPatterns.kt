@@ -70,7 +70,10 @@ internal fun IrCall.immediateAsyncResult(plugin: IrPluginContext): IrCall? {
         await.getAnnotation(operationAwaitMarker) == null) return null
     val extension = await.parameters.singleOrNull() ?: return null
     if (extension.kind != IrParameterKind.ExtensionReceiver || extension.type.isNullable()) return null
-    val checked = arguments.singleOrNull() as? IrCall ?: return null
-    if (checked.symbol.owner.fqNameWhenAvailable?.asString() != "kotlin.requireNotNull") return null
-    return checked.arguments.singleOrNull() as? IrCall
+    val receiver = arguments.singleOrNull() as? IrCall ?: return null
+    if (receiver.symbol.owner.fqNameWhenAvailable?.asString() == "kotlin.requireNotNull") {
+        return receiver.arguments.singleOrNull() as? IrCall
+    }
+    // The planner still requires a marked producer and exact final dispatch.
+    return receiver.takeUnless { it.type.isNullable() }
 }

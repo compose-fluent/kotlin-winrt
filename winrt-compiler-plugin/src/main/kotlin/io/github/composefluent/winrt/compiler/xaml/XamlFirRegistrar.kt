@@ -126,10 +126,10 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
         val page = pages[owner.classId] ?: return emptyList()
         val name = callableId.callableName
         if (page.properties.any { name in it.eventFunctions() }) {
-            // PropertyChangedEventHandler is a typealias to EventHandler<Args?>,
+            // PropertyChangedEventHandler is a typealias to EventHandler<Args>,
             // so FIR must construct the expanded delegate type.
             val args = xamlProjectionClassId(framework.xamlTypeName("Data.PropertyChangedEventArgs"))
-                .createConeType(session, nullable = true)
+                .createConeType(session)
             val handler = ClassId.topLevel(FqName("windows.foundation.EventHandler"))
                 .createConeType(session, typeArguments = arrayOf(args))
             return listOf(createMemberFunction(owner, XamlDeclarationKey, name, session.builtinTypes.unitType.coneType) {

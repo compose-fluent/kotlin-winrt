@@ -11,7 +11,17 @@
     !windows.foundation.Point,!windows.foundation.Size,!windows.foundation.Rect,
     !windows.graphics.PointInt32,!windows.graphics.SizeInt32,!windows.graphics.RectInt32,
     !windows.ui.xaml.Thickness,!microsoft.ui.xaml.Thickness,
-    !windows.ui.xaml.Duration,!microsoft.ui.xaml.Duration,** { *; }
+    !windows.ui.xaml.Duration,!microsoft.ui.xaml.Duration,** {
+    <fields>;
+    <init>(...);
+    # Flags operators (including contains and hasFlag) are mangled static
+    # Kotlin calls. Retain the unmangled API, value class ABI and default
+    # bridges while letting unused operator bodies disappear independently.
+    !static *** *(...);
+    static *** !*-*(...);
+    static *** *-impl*(...);
+    static *** *$default(...);
+}
 -keepclassmembers,allowoptimization @io.github.composefluent.winrt.runtime.WinRTMetadataType class ** {
     <fields>;
     *** get*();

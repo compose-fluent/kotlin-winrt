@@ -108,7 +108,7 @@ internal fun xamlApplicationProperties(
                 isDependencyProperty = owner === klass && "${property.name.asString()}Property" in dependencyPropertyNames)
         }
     // CSharpPagePass1.tt emits these as PropertyChangedEventHandler events.
-    // Kotlin expands that alias to EventHandler<PropertyChangedEventArgs?>;
+    // Kotlin expands that alias to EventHandler<PropertyChangedEventArgs>;
     // infer only source events here, preserving the XAML declaration's named
     // delegate instead of exporting the generated pair a second time.
     val declaredEvents = xamlProperties.mapNotNull { property -> property.changedHandler?.let {

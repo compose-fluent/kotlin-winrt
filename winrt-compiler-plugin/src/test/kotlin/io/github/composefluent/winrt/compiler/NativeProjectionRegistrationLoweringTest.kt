@@ -343,6 +343,8 @@ class NativeProjectionRegistrationLoweringTest {
                     }
                 }
                 fun identityOnly() = Generated::class
+                @Suppress("NOTHING_TO_INLINE")
+                inline fun inlineIdentity() = Generated::class
                 fun localIdentity() = identityOnly()
                 fun useDeferred() = Deferred.call()
                 fun useDeferredValue() = Deferred
@@ -789,6 +791,13 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check(sharedFields.map { it.name.asString() } == listOf("TYPE_HANDLE"))
                 val companion = classes.getValue("Generated").declarations.filterIsInstance<IrClass>().single { it.isCompanion }
                 check(companion.declarations.none { it is IrAnonymousInitializer })
+                fun identityAccess(name: String) = (moduleFragment.files.flatMap { it.declarations }
+                    .filterIsInstance<IrSimpleFunction>().single { it.name.asString() == name }.body as IrBlockBody)
+                    .statements.filterIsInstance<IrGetObjectValue>().single().symbol
+                check(identityAccess("identityOnly") == holders.first().symbol)
+                check(identityAccess("inlineIdentity") == companion.symbol) {
+                    "Inline consumers must see the same metadata singleton in reference and implementation KLIBs"
+                }
                 val identityProperties = companion.declarations.filterIsInstance<IrProperty>()
                 check(identityProperties.map { it.name.asString() } == listOf("IID", "TYPE_HANDLE"))
                 check(identityProperties.all { it.backingField == null && it.getter != null })

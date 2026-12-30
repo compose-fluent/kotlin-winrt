@@ -13,9 +13,9 @@ data class DataErrorsChangedEventArgs(
     val propertyName: String?,
 )
 
-typealias PropertyChangedEventHandler = EventHandler<PropertyChangedEventArgs?>
+typealias PropertyChangedEventHandler = EventHandler<PropertyChangedEventArgs>
 
-typealias DataErrorsChangedEventHandler = EventHandler<DataErrorsChangedEventArgs?>
+typealias DataErrorsChangedEventHandler = EventHandler<DataErrorsChangedEventArgs>
 
 interface INotifyPropertyChanged {
     fun addPropertyChanged(handler: PropertyChangedEventHandler)
