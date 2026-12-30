@@ -13,12 +13,13 @@ import com.intellij.psi.codeStyle.CodeStyleManager
 import com.intellij.psi.xml.XmlAttribute
 import com.intellij.psi.xml.XmlAttributeValue
 import org.jetbrains.kotlin.idea.base.codeInsight.ShortenReferencesFacility
+import org.jetbrains.kotlin.idea.base.psi.addMemberDeclaration
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.render
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiFactory
-import org.jetbrains.kotlin.renderer.render
 
 /** EventAnalysis closes the actual projected delegate signature before a PSI
  * write. Only immutable source text and the owning class pointer leave analysis. */
@@ -42,7 +43,7 @@ internal object WinUIXamlEventCreation {
         fun create(): KtNamedFunction? {
             if (!canCreate()) return null
             val target = owner.element ?: return null
-            val function = target.addDeclaration(KtPsiFactory(target.project).createFunction(source))
+            val function = target.addMemberDeclaration(KtPsiFactory(target.project).createFunction(source))
             val pointer = SmartPointerManager.createPointer(function)
             ShortenReferencesFacility.getInstance().shorten(function.containingKtFile, function.textRange)
             return pointer.element?.let { CodeStyleManager.getInstance(target.project).reformat(it) as KtNamedFunction }

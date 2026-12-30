@@ -72,7 +72,7 @@ internal class WinRTAndroidProjectEntry : ChooseAndroidProjectEntry {
         }
     }
 
-    override fun onProceeding(newProjectModuleModel: NewProjectModuleModel, newProjectModel: NewProjectModel) = Unit
+    override fun onProceeding(newProjectModuleModel: NewProjectModuleModel, model: NewProjectModel) = Unit
 }
 
 internal class WinRTStudioProjectDialog(kind: WinRTTemplateKind,
@@ -122,7 +122,7 @@ internal class WinRTAndroidModuleEntry : ModuleGalleryEntry {
     override val icon = AllIcons.Nodes.Module
     override val name = "Kotlin WinRT"
     override val description = "Create a Windows application, WinRT library, controls, resources or SDK projection module."
-    override fun createStep(project: Project, moduleParent: String, invoker: ProjectSyncInvoker): SkippableWizardStep<*> =
+    override fun createStep(project: Project, moduleParent: String, projectSyncInvoker: ProjectSyncInvoker): SkippableWizardStep<*> =
         WinRTStudioModuleStep(project)
 }
 

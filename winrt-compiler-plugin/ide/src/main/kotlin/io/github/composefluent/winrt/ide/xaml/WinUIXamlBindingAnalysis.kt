@@ -19,7 +19,7 @@ import io.github.composefluent.winrt.ide.fir.WinRTIdeTypeNames
 import io.github.composefluent.winrt.metadata.winRTCollectionAbiNameForKotlinType
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.signatures.KaCallableSignature
 import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol

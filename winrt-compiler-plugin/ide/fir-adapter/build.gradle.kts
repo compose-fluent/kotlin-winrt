@@ -21,7 +21,7 @@ dependencies {
             localIde.isPresent -> local(localIde.get())
             providers.gradleProperty("kotlinWinRT.ide.variant").orNull?.startsWith("as-") == true ->
                 androidStudio(sdkVersion.get())
-            else -> intellijIdea(sdkVersion.orElse("2026.2.2").get())
+            else -> intellijIdea(sdkVersion.orElse("2026.3.2").get())
         }
         bundledPlugin("org.jetbrains.kotlin")
     }
@@ -31,7 +31,6 @@ kotlin {
     jvmToolchain(25)
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25)
-        freeCompilerArgs.add("-Xcontext-parameters")
     }
     sourceSets.main {
         // Recompile the compiler-owned rules against the IDE's embedded FIR API.

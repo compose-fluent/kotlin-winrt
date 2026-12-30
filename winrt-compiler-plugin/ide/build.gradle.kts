@@ -13,7 +13,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 plugins {
     alias(libs.plugins.kotlinJvm)
     alias(libs.plugins.kotlinCompose)
-    id("org.jetbrains.intellij.platform") version "2.19.0"
+    id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
 group = "io.github.composefluent.winrt"
@@ -28,9 +28,11 @@ val ideVariant = providers.gradleProperty("kotlinWinRT.ide.variant").orNull
 val androidStudioSdk = ideVariant?.startsWith("as-") == true
 val ideBuildLine = providers.provider {
     intellijPlatform.productInfo.buildNumber.substringBefore('.').also {
-        require(it in setOf("261", "262")) { "This adapter requires a validated 261 or 262 SDK." }
+        require(it in setOf("262", "263")) { "This adapter requires a validated 262 or 263 SDK." }
     }
 }
+// Starting with 263 the platform exposes JNA through a separate bundled module.
+val separateJna = ideBuildLine.map { it == "263" }
 
 repositories {
     mavenCentral()
@@ -49,11 +51,12 @@ dependencies {
         when {
             localIde.isPresent -> local(localIde.get())
             androidStudioSdk -> androidStudio(sdkVersion.get())
-            else -> intellijIdea(sdkVersion.orElse("2026.2.2").get())
+            else -> intellijIdea(sdkVersion.orElse("2026.3.2").get())
         }
         bundledPlugins("com.intellij.java", "org.jetbrains.kotlin", "com.intellij.gradle")
         if (androidStudioSdk) bundledPlugin("org.jetbrains.android")
         composeUI()
+        bundledModules(separateJna.map { if (it) listOf("intellij.libraries.jna") else emptyList() })
         bundledModules("intellij.platform.jewel.markdown.core", "intellij.platform.jewel.markdown.ideLafBridgeStyling")
         testFramework(TestFrameworkType.Platform)
     }
@@ -77,7 +80,6 @@ kotlin {
     if (androidStudioSdk) sourceSets.named("test") { kotlin.srcDir("src/androidStudioTest/kotlin") }
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25)
-        freeCompilerArgs.add("-Xcontext-parameters")
     }
 }
 
@@ -90,14 +92,19 @@ val verifyPluginClassOwnership by tasks.registering {
     doLast {
         val owners = mutableMapOf<String, String>()
         val duplicates = mutableListOf<String>()
+        val idePackages = listOf("androidx/compose/", "org/jetbrains/jewel/", "org/jetbrains/kotlin/", "com/sun/jna/")
         ZipFile(archive.get().asFile).use { plugin ->
             plugin.entries().asSequence().filter { it.name.endsWith(".jar") && "/lib/" in it.name }.forEach { jar ->
                 ZipInputStream(plugin.getInputStream(jar)).use { classes ->
                     var entry = classes.nextEntry
                     while (entry != null) {
-                        if (entry.name.startsWith("io/github/composefluent/") && entry.name.endsWith(".class")) {
-                            owners.put(entry.name, jar.name)?.let { previous ->
-                                duplicates += "${entry.name}: $previous and ${jar.name}"
+                        val name = entry.name
+                        if (name.endsWith(".class")) {
+                            check(idePackages.none { name.startsWith(it) }) { "IDE class $name bundled in ${jar.name}" }
+                            if (name.startsWith("io/github/composefluent/")) {
+                                owners.put(name, jar.name)?.let { previous ->
+                                    duplicates += "$name: $previous and ${jar.name}"
+                                }
                             }
                         }
                         entry = classes.nextEntry
@@ -126,9 +133,15 @@ val preparePluginDescriptor by tasks.registering(Copy::class) {
     from("src/main/resources/META-INF/plugin.xml")
     into(layout.buildDirectory.dir("generated-plugin-descriptor"))
     inputs.property("androidStudioSdk", androidStudioSdk)
-    filter { line -> if (line.contains("<!-- ANDROID_STUDIO_EXTENSION -->")) {
-        if (androidStudioSdk) "    <depends optional=\"true\" config-file=\"kotlin-winrt-android-studio.xml\">org.jetbrains.android</depends>" else ""
-    } else line }
+    inputs.property("separateJna", separateJna)
+    filter { line ->
+        when {
+            line.contains("<!-- ANDROID_STUDIO_EXTENSION -->") ->
+                if (androidStudioSdk) "    <depends optional=\"true\" config-file=\"kotlin-winrt-android-studio.xml\">org.jetbrains.android</depends>" else ""
+            line.contains("intellij.libraries.jna") && !separateJna.get() -> null
+            else -> line
+        }
+    }
 }
 
 tasks.named<PatchPluginXmlTask>("patchPluginXml") {

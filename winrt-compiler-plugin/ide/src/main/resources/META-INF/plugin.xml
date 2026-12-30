@@ -10,6 +10,7 @@
     <depends>com.intellij.gradle</depends>
     <!-- ANDROID_STUDIO_EXTENSION -->
     <dependencies>
+        <module name="intellij.libraries.jna"/>
         <module name="intellij.platform.compose"/>
         <module name="intellij.platform.jewel.ideLafBridge"/>
         <module name="intellij.platform.jewel.markdown.core"/>
