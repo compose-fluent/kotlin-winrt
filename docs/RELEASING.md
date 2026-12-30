@@ -48,6 +48,34 @@ Run this separate check only for a planned publication of prebuilt bindings. Ins
 
 The tag workflow leaves this matrix out. `-Artifacts Prebuilt` selects only the SDK, Windows.UI.Xaml, WebView2 and Windows App SDK projections. Their versions follow the metadata baselines in [gradle.properties](../gradle.properties). Check for existing coordinates before using `-Mode Publish`. A newer core tag can still select an already published projection version.
 
+## Kotlin Archive publications
+
+The default is `LEGACY_MULTIPLE_PUBLICATIONS`. Keep this format for releases that support Kotlin 2.4.x. For a separate KGP 2.5.0 publication, opt in with the Gradle property. These commands use local verification repositories.
+
+```powershell
+.\gradlew.bat :publishProjectReviewRemediationArtifacts "-Pkotlin.publicationFormat=KOTLIN_ARCHIVE"
+.\gradlew.bat :validatePublishedRuntimeOnlyConsumer "-Pkotlin.publicationFormat=KOTLIN_ARCHIVE"
+.\gradlew.bat :validatePublishedWindowsWebView2Consumer "-Pkotlin.publicationFormat=KOTLIN_ARCHIVE"
+```
+
+A KMP library can also select the format in its own `build.gradle.kts` with KGP 2.5.0.
+
+```kotlin
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.plugin.KotlinPublicationFormat
+
+kotlin {
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    publishing {
+        publicationFormat = KotlinPublicationFormat.KOTLIN_ARCHIVE
+    }
+}
+```
+
+Publish all publications for the chosen Maven repository. With KAR, `kotlinMultiplatform` owns the compressed `.kar.xz` containing metadata, Native KLIBs and cinterops. JVM still publishes a separate JAR. The root Gradle module metadata selects the WinRT reference, demand and AppX variants. Preserve the `.module` files and classified artifacts. Use distinct versions or repositories for the two formats to avoid stale Maven metadata or Native artifacts.
+
+KGP and the Native compiler have separate roles. KGP 2.5.0 can assemble and extract KAR with `kotlin.native.version=2.4.0`, including when the repository's publication settings select that version automatically. KGP warns about the mismatch. An explicit `-Pkotlin.native.version=2.5.0` selects the newer ABI. Neither setting makes a KAR readable by KGP 2.4.x. Leave `kotlin.allowIncompleteKotlinArchivePublication` at its default of `false` so missing targets fail publication. See the [consumer matrix](USAGE.md#consuming-kotlin-archives).
+
 ## Outputs
 
 The compiler and bootstrap lowering each publish one artifact per supported Kotlin version. The default Kotlin 2.5.0 artifacts use their base names. Public `mingwX64` KLIBs and cinterops use the 2.4.0 Native ABI so applications on all three Kotlin versions can link them. The root `publish*` tasks and the IDE’s bundled toolchain select this compiler automatically. For a custom task that packages the same Native publications, pass `-PkotlinWinRT.nativePublication=true`. Core libraries and tools use the version selected by the release tag. IDE project-release packages bundle and select `0.1.0`. Standalone `ide-v*` releases retain their independent snapshot-toolchain behavior.

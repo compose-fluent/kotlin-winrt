@@ -38,6 +38,30 @@ Kotlin **2.5.0** is the default for this checkout and new IDE projects. The Wind
 
 Gradle builds running on JDK 21 can declare the Windows toolkit with `apply false`. Applying the plugin and compiling WinRT/WinUI still require Gradle to run on JDK 25 or newer; the plugin checks this before loading its WinRT tools.
 
+## Consuming Kotlin archives
+
+Use the root Maven coordinate and a repository that serves Gradle module metadata. The publication format is a producer setting. Consumers can mix legacy libraries and Kotlin archives with KGP 2.5.0.
+
+| Consumer Kotlin Gradle plugin | Legacy KMP with Native 2.4.0 | Kotlin Archive (`.kar.xz`) |
+| --- | --- | --- |
+| 2.4.0 or 2.4.20 | JVM and MinGW | Use a legacy release for KMP and Native |
+| 2.5.0 | JVM and MinGW | JVM and MinGW |
+
+For example, in a KMP build with `jvm()` and `mingwX64()` targets, supply the chosen library version through `winrtVersion`.
+
+```kotlin
+val winrtVersion = providers.gradleProperty("winrtVersion").get()
+kotlin {
+    sourceSets.commonMain.dependencies {
+        implementation("io.github.compose-fluent:winrt-runtime:$winrtVersion")
+    }
+}
+```
+
+KGP resolves JVM JARs and extracts the platform and cinterop KLIBs for Native. Avoid hardcoding a `-mingwx64` coordinate or passing archives to Native tools. Apply the Windows toolkit when using demand-sliced projection libraries. It selects ABI headers at compile time and generates the required implementations at link time. AppX resource ZIPs stay on separate packaging configurations. See [publishing options](RELEASING.md#kotlin-archive-publications).
+
+For a YAML project, see [Kotlin Toolchain 0.15.0 on Windows](KOTLIN_TOOLCHAIN.md). The sample consumes the same runtime publications and generates the selected WinMD bindings for JVM and `mingwX64`.
+
 ## Modules
 
 - `winrt-runtime`: WinRT ABI, COM interop, activation, marshaling, object identity, WinUI bootstrap, and runtime helpers.

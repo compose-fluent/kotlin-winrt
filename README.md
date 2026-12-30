@@ -125,6 +125,7 @@ Once the [application setup](docs/QUICKSTART.md) is complete, run either target 
 ## What you can build
 
 - Call WinRT APIs through generated Kotlin bindings, including the implemented activation, delegates, collections and async surfaces.
+- Run the [Kotlin Toolchain 0.15.0 sample](docs/KOTLIN_TOOLCHAIN.md) on JVM and Windows x64 with Kotlin Archives and a local WinMD generation plugin.
 - Write WinUI layouts with Kotlin code-behind, named controls, events, compiled bindings, resources and templates.
 - [Generate the APIs you need](docs/USAGE.md#projecting-winrt-apis) from Windows SDK, NuGet or local WinMD files. Share the generated module between libraries. Existing projects can still select [prebuilt projections](docs/USAGE.md#prebuilt-projections) explicitly.
 - Build JVM launchers and Native executables, author WinRT components, and create/sign MSIX packages through Gradle.
