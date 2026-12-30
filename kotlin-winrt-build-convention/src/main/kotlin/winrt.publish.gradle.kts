@@ -1,3 +1,6 @@
+import io.github.composefluent.winrt.build.alignKotlinArchiveCapabilities
+import org.gradle.api.publish.tasks.GenerateModuleMetadata
+
 plugins {
     id("com.vanniktech.maven.publish")
 }
@@ -28,13 +31,27 @@ fun resolveWinRTVersion() = providers
 group = "io.github.compose-fluent"
 version = resolveWinRTVersion().get()
 
+if (providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE") {
+    val projectName = project.name
+    tasks.withType<GenerateModuleMetadata>().configureEach {
+        if (name == "generateMetadataFileForKotlinMultiplatformPublication") {
+            val metadata = outputFile
+            doLast { alignKotlinArchiveCapabilities(metadata.get().asFile, projectName) }
+        }
+    }
+}
+
 // IDE distributions carry the normal Maven publications for standalone JVM
 // projects. This repository is local; it never publishes to an external feed.
 extensions.configure<org.gradle.api.publish.PublishingExtension> {
     repositories.maven {
         name = "IdeToolchain"
+        // The bundle includes every module at the chosen version. Keep previous
+        // legacy -mingwx64 publications out of an archive bundle and vice versa.
+        val directory = if (providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE")
+            "repository-kar" else "repository"
         url = uri(providers.gradleProperty("winrt.ide.repository").orElse(
-            rootProject.layout.projectDirectory.dir("../.gradle/ide-toolchain/repository").asFile.absolutePath).get())
+            rootProject.layout.projectDirectory.dir("../.gradle/ide-toolchain/$directory").asFile.absolutePath).get())
     }
 }
 

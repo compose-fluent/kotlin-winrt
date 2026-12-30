@@ -304,6 +304,31 @@ class WinRTPrebuiltProjectionConventionPluginTest {
     }
 
     @Test
+    fun kotlin_archive_publication_validates_the_root_and_jvm_without_a_native_pom() {
+        val projectDir = Files.createTempDirectory("kotlin-winrt-archive-publication-")
+        try {
+            writeFixture(projectDir)
+            write(projectDir.resolve("projection/src/commonMain/kotlin/Projection.kt"), "class Projection")
+            write(projectDir.resolve("api/src/commonMain/kotlin/Api.kt"), "class Api")
+            write(projectDir.resolve("sdk/src/commonMain/kotlin/Sdk.kt"), "class Sdk")
+            write(projectDir.resolve("projection/build/publications/mingwX64/pom-default.xml"), "stale")
+            val result = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+                .withArguments(":projection:validatePrebuiltProjectionPublication",
+                    "-Pkotlin.publicationFormat=KOTLIN_ARCHIVE", "--configuration-cache", "--max-workers=1")
+                .build()
+            assertEquals(TaskOutcome.SUCCESS, result.task(":projection:validatePrebuiltProjectionPublication")?.outcome)
+            assertEquals(null, result.task(":projection:generatePomFileForMingwX64Publication"))
+            assertTrue(result.task(":projection:generatePomFileForJvmPublication") != null)
+            val metadata = Files.readString(projectDir.resolve("projection/build/publications/kotlinMultiplatform/module.json"))
+            assertTrue(metadata, "published-projection-1.0.kar.xz" in metadata)
+            assertTrue(metadata, "\"published-projection-mingwx64\"" in metadata)
+            assertFalse(metadata, "\"projection-mingwx64\"" in metadata)
+        } finally {
+            projectDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun publication_validation_uses_the_published_artifact_name_as_its_contract_key() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-prebuilt-publication-validation-")
         writeFixture(projectDir)

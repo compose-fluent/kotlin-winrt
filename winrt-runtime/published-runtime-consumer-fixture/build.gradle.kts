@@ -3,11 +3,18 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import org.tukaani.xz.XZInputStream
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath("org.tukaani:xz:1.9") }
+}
 
 plugins {
     kotlin("multiplatform") version "2.5.0"
@@ -15,6 +22,7 @@ plugins {
 
 val runtimeCoordinate = providers.gradleProperty("kotlinWinRT.test.coordinate").get()
 val publicationRepository = file(providers.gradleProperty("kotlinWinRT.test.repository").get()).canonicalFile
+val archivePublication = providers.gradleProperty("kotlinWinRT.test.archive").orNull.toBoolean()
 
 configurations.configureEach {
     resolutionStrategy.useGlobalDependencySubstitutionRules = false
@@ -22,6 +30,8 @@ configurations.configureEach {
 }
 
 kotlin {
+    // This fixture inspects the runtime's own ABI helpers from both source sets.
+    compilerOptions.optIn.add("io.github.composefluent.winrt.runtime.InternalWinRTApi")
     jvm()
     mingwX64 {
         binaries.executable {
@@ -193,6 +203,31 @@ fun Configuration.assertPublishedRuntimeGraph() {
 }
 
 fun File.assertMatchesPublicationRepository(description: String): File {
+    if (archivePublication && extension == "klib") {
+        // KGP reconstructs a ZIP for each KLIB. Compare every entry with the
+        // isolated Maven archive, independently of ZIP order and timestamps.
+        val archive = publicationRepository.walkTopDown().single {
+            it.name.endsWith(".kar.xz") && it.parentFile.parentFile.name == "winrt-runtime"
+        }
+        val entries = binaryEntries().toMap()
+        val manifest = Properties().apply { entries.getValue("default/manifest").inputStream().use(::load) }
+        val module = manifest.getProperty("unique_name").substringAfter(':')
+        val prefix = if (manifest.getProperty("interop").toBoolean())
+            "cinterop/mingwX64/$module/" else "platform/mingwX64/"
+        val matched = mutableSetOf<String>()
+        ZipInputStream(XZInputStream(archive.inputStream().buffered())).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory || !entry.name.startsWith(prefix)) continue
+                val path = entry.name.removePrefix(prefix)
+                check(matched.add(path) && zip.readBytes().contentEquals(entries[path])) {
+                    "$description differs from $archive!/${entry.name}"
+                }
+            }
+        }
+        check(matched == entries.keys) { "$description has unexpected entries: ${entries.keys - matched}" }
+        return archive
+    }
     val hash = sha256()
     val publicationMatch = publicationRepository.walkTopDown()
         .filter(File::isFile)
@@ -228,36 +263,25 @@ fun dumpKlibIr(executable: File, klib: File): String {
     return runProcess("cmd", "/c", executable.absolutePath, "dump-ir", klib.absolutePath)
 }
 
-// Kotlin 2.5 serializes the inlined runtime Int32 body into the consumer KLIB.
-// Only that body may call the packed Native helper. A source filename recorded
-// by the inliner is not a reference to a ComVtableInvoker declaration.
-fun verifyPublishedNativeInt32(ir: String, localMarkers: Set<String>) {
+// Both fixed scalar routes inline a call to the published packed-read helper.
+// Pin the enclosing functions as well as the number of calls so moving a call
+// into unrelated consumer code cannot satisfy this boundary check.
+fun verifyPublishedNativeScalars(ir: String, localMarkers: Set<String>) {
     val runtime = "io.github.composefluent.winrt.runtime"
-    val getter = "$runtime/WinRTProjectionIntrinsic.getInt32|getInt32($runtime.ComObjectReference;kotlin.Int){}[0]"
-    val packed = "$runtime.nativeapi/kotlin_winrt_packed_result_no_args|"
+    val packed = "CALL '$runtime/winRTNativeReadPacked32|winRTNativeReadPacked32($runtime.ComObjectReference;kotlin.Int){}[0]'"
     val lines = ir.lines()
-    check("CALL '$getter'" !in ir) { "Int32 must use the published inline body." }
-    val start = lines.indices.single { lines[it].trim() == "inlinedFunctionSymbol: $getter" }
-    val owner = lines.take(start).last { it.trimStart().startsWith("FUN name:") }
-    check("FUN name:consumePublishedInlineInt32 " in owner) { "Unexpected owner of inlined Int32: $owner" }
-    val indent = lines[start].takeWhile(Char::isWhitespace)
-    val body = lines.drop(start).takeWhile { it.isBlank() || it.startsWith(indent) }
-    check(lines.count { packed in it } == 1 && body.any { "CALL '$packed" in it }) {
-        "Expected exactly one packed ABI call, inside the published Int32 accessor."
+    check(lines.count { packed in it } == 2)
+    for ((getter, owner) in mapOf("getInt32" to "consumePublishedInlineInt32", "getBoolean" to "consumeRuntimeOwnedWrappers")) {
+        val signature = "$runtime/WinRTProjectionIntrinsic.$getter|$getter($runtime.ComObjectReference;kotlin.Int){}[0]"
+        check("CALL '$signature'" !in ir)
+        val start = lines.indices.single { lines[it].trim() == "inlinedFunctionSymbol: $signature" }
+        check("FUN name:$owner " in lines.take(start).last { it.trimStart().startsWith("FUN name:") })
+        val indent = lines[start].takeWhile(Char::isWhitespace)
+        val body = lines.drop(start).takeWhile { it.isBlank() || it.startsWith(indent) }
+        check(body.count { packed in it } == 1) { "Missing runtime packed read inside $getter." }
     }
-    listOf(
-        "inlinedFunctionSymbol: $runtime/ComObjectReference.beginCallWithState|",
-        "inlinedFunctionSymbol: $runtime/winRTPackedScalarResultInt32|",
-        "inlinedFunctionSymbol: $runtime/winRTPackedScalarResultHResult|",
-        "CALL '$runtime/throwHResultFailure|",
-        "inlinedFunctionSymbol: $runtime/ComObjectReference.endCallWithState|",
-    ).forEach { required -> check(body.any { required in it }) { "Missing $required in Native inline body." } }
-    val filenames = body.filter { it.trimStart().startsWith("inlinedFunctionFileEntry: FILE_ENTRY path:") }
-        .filter { it.endsWith("/ComVtableInvoker.kt") || it.endsWith("/ComVtableInvoker.mingwX64.kt") }
-    lines.forEachIndexed { index, line ->
-        if (index in start until start + body.size && line in filenames) return@forEachIndexed
-        check(localMarkers.none(line::contains)) { "Consumer-local ABI implementation: $line" }
-    }
+    check(localMarkers.none(ir::contains)) { "A consumer-local ABI implementation escaped into Native IR." }
+    check("CALL '$runtime/ManagedComHostState.completeBorrowedCallStateTransition|" in ir)
 }
 
 val verifyPublishedRuntimeBoundary by tasks.registering {
@@ -356,11 +380,11 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         )
         listOf(
             "WinRTProjectionIntrinsic.setString:(Lio/github/composefluent/winrt/runtime/ComObjectReference;ILjava/lang/String;)V",
-            "WinRTProjectionIntrinsic.getBoolean:(Lio/github/composefluent/winrt/runtime/ComObjectReference;I)Z",
             "WinRTProjectionIntrinsic.getString:(Lio/github/composefluent/winrt/runtime/ComObjectReference;I)Ljava/lang/String;",
-            "WinRTManagedProjectionStateOwner.winRTManagedProjectionState",
-            "PlatformManagedComReferenceCounter.load",
-            "ManagedComHostState.completeBorrowedCallStateTransition",
+            "WinRTManagedProjectionStateAccess.winRTManagedProjectionState",
+            "WinRTManagedProjectionState.tryAcquireCallLease",
+            "CompactCallLease.release:",
+            "WinRTInspectableComObject.endStaticCallLease:",
         ).forEach { expectedCall ->
             check(consumerBytecode.contains(expectedCall)) {
                 "JVM consumer bytecode does not contain the ordinary published-runtime call $expectedCall."
@@ -377,55 +401,22 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
             "confinedScope",
             "allocateBytes",
         )
-        // CsWinRT emits scalar ABI calls directly in generated members. Int32 likewise expands
-        // the published, already lowered runtime body; the ABI helper stays in the runtime JAR.
-        // Keep the other routes ordinary calls, and never allow a consumer-local ABI backend.
+        check(localLoweringMarkers.none(consumerBytecode::contains)) {
+            "A consumer-local ABI backend escaped into JVM bytecode."
+        }
         val consumerMethods = consumerBytecode.split(Regex("(?m)^  public static final "))
-        val inlineInt32Method = consumerMethods.single { it.startsWith("int consumePublishedInlineInt32(") }
-        val ordinaryMethods = consumerMethods.filterNot {
-            it.startsWith("int consumePublishedInlineInt32(")
-        }.joinToString("\n")
-        check(localLoweringMarkers.none(ordinaryMethods::contains)) {
-            "An ordinary runtime route contains lowered implementation in the JVM consumer."
+        val packedOwner = "io/github/composefluent/winrt/runtime/ComCallLifetime_jvmKt"
+        val packedCall = "$packedOwner.winRTJvmReadPacked32:(Lio/github/composefluent/winrt/runtime/ComObjectReference;I)I"
+        for (method in listOf("consumePublishedInlineInt32", "consumeRuntimeOwnedWrappers")) {
+            val body = consumerMethods.single { it.substringBefore('(').endsWith(" $method") }
+            check(body.lineSequence().count { packedCall in it } == 1) { "Missing runtime packed read in $method." }
         }
-        listOf(
-            "acquireNativeScalarScratchFrame",
-            "NativeScalarScratchFrame.readInt32:()I",
-            "NativeScalarScratchFrame.close:()V",
-            "Reference.reachabilityFence:",
-            "throwHResultFailure-",
-        ).forEach { expectedCall ->
-            check(inlineInt32Method.contains(expectedCall)) {
-                "The published Int32 inline body is missing $expectedCall."
-            }
-        }
-        check("WinRTProjectionIntrinsic.getInt32:" !in inlineInt32Method)
-        val forbiddenInlineInt32Markers = localLoweringMarkers - setOf(
-            "acquireNativeScalarScratchFrame",
-            "NativeScalarScratchFrame",
-        )
-        check(forbiddenInlineInt32Markers.none(inlineInt32Method::contains)) {
-            "The Int32 consumer contains a local ABI backend instead of the published ABI helper."
-        }
-        val abiOwners = Regex("Method (io/github/composefluent/winrt/generated/abi/[\\w$]+)\\.")
-            .findAll(inlineInt32Method).map { it.groupValues[1] }.distinct().toList()
-        check(abiOwners.isNotEmpty()) { "The Int32 inline body does not call its published ABI helper." }
-        ZipFile(runtimeJar).use { runtimeArchive ->
-            abiOwners.forEach { abiOwner ->
-                check(runtimeArchive.getEntry("$abiOwner.class") != null) {
-                    "The inline ABI helper $abiOwner is missing from the published runtime JAR."
-                }
-                check(!consumerClassDirectory.resolve("$abiOwner.class").exists()) {
-                    "The inline ABI helper $abiOwner was generated inside the plugin-free consumer."
-                }
-            }
-        }
-        check(
-                "releaseWinRTManagedProjectionCallLease" !in consumerBytecode &&
-                "releaseManagedCall" !in consumerBytecode &&
-                "endStaticCallLease" !in consumerBytecode &&
-                "ManagedComHostState.endBorrowedCall" !in consumerBytecode
-        ) {
+        check("WinRTProjectionIntrinsic.getInt32:" !in consumerBytecode)
+        check("WinRTProjectionIntrinsic.getBoolean:" !in consumerBytecode)
+        ZipFile(runtimeJar).use { check(it.getEntry("$packedOwner.class") != null) }
+        check(!consumerClassDirectory.resolve("$packedOwner.class").exists())
+        check("releaseWinRTManagedProjectionCallLease" !in consumerBytecode &&
+            "releaseManagedCall" !in consumerBytecode) {
             "The published managed call-lease release wrapper was not fully inlined into the JVM consumer."
         }
 
@@ -440,7 +431,7 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         val catalogCount = runtimeOwnerBytecode.lineSequence().count { line ->
             line.startsWith("  public final ") && line.endsWith(';')
         }
-        check(catalogCount == 14) { "Published runtime-owned catalog count is $catalogCount, expected 14." }
+        check(catalogCount == 18) { "Published runtime-owned catalog count is $catalogCount, expected 18." }
         check("descriptor=" !in runtimeOwnerBytecode && "v4|" !in runtimeOwnerBytecode) {
             "Published runtime-owned CallSites still contain the obsolete serialized descriptor payload."
         }
@@ -459,7 +450,6 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         val nativeConsumerIr = dumpKlibIr(nativeKlibTool, consumerKlib)
         listOf(
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.setString|setString(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int;kotlin.String){}[0]'",
-            "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getBoolean|getBoolean(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getString|getString(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime.consumer/consumeRuntimeOwnedWrappers|consumeRuntimeOwnedWrappers(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime.consumer/consumePublishedManagedCallLease|consumePublishedManagedCallLease(kotlin.Any){}[0]'",
@@ -468,7 +458,7 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
                 "Native consumer IR does not contain the ordinary published-runtime call $expectedCall."
             }
         }
-        verifyPublishedNativeInt32(nativeConsumerIr, localLoweringMarkers)
+        verifyPublishedNativeScalars(nativeConsumerIr, localLoweringMarkers)
 
         val nativeExecutable = layout.buildDirectory.dir("bin/mingwX64/releaseExecutable").get().asFile
             .walkTopDown()

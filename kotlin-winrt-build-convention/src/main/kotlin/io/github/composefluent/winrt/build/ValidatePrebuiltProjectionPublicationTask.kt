@@ -89,7 +89,8 @@ abstract class ValidatePrebuiltProjectionPublicationTask : DefaultTask() {
         val metadataApiVariant = parsedRoot["variants"]
             ?.let { it as? Iterable<*> }
             ?.filterIsInstance<Map<*, *>>()
-            ?.firstOrNull { it["name"] == METADATA_API_VARIANT_NAME && it.usage() in API_USAGES }
+            ?.singleOrNull { (it["name"] as? String)?.removeSuffix("-published") == METADATA_API_VARIANT_NAME &&
+                it.usage() in API_USAGES }
             ?: error("${moduleMetadata.absolutePath} does not publish a $METADATA_API_VARIANT_NAME/API usage variant.")
         requiredDependenciesFor(publishedModule, moduleMetadata).forEach { expectedModule ->
             check(metadataApiVariant.dependencies().any { it["module"] == expectedModule }) {

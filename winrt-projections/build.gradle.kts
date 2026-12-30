@@ -148,7 +148,7 @@ tasks.matching { task -> task.name == "jvmJar" }.configureEach {
     dependsOn(verifyJvmProjectionCallSiteDirectLowering)
 }
 
-tasks.matching { task -> task.name == "mingwX64MainKlibrary" || task.name == "mingwX64Klib" }.configureEach {
+tasks.matching { task -> task.name in setOf("mingwX64MainKlibrary", "mingwX64Klib", "assembleKotlinArchive") }.configureEach {
     dependsOn(verifyMingwX64ProjectionCallSiteLowering)
     dependsOn(verifyMingwX64ProjectionCallSiteDirectLowering)
     dependsOn(verifyMingwX64ProjectionThunkAccessors)

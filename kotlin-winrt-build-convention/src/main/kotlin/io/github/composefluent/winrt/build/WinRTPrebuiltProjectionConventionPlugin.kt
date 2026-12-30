@@ -12,6 +12,7 @@ import org.gradle.api.artifacts.PublishArtifact
 import org.gradle.api.plugins.BasePluginExtension
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
+import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
@@ -142,7 +143,7 @@ abstract class WinRTProjectionConventionPlugin(private val aggregate: Boolean) :
             from(consumerRules.flatMap { it.rules }) { into("META-INF/proguard") }
         }
         project.tasks.matching { task ->
-            task.name == "mingwX64MainKlibrary" || task.name == "mingwX64Klib"
+            task.name in setOf("mingwX64MainKlibrary", "mingwX64Klib", "assembleKotlinArchive")
         }.configureEach(
             Action<Task> { dependsOn(verifyMingwX64CallSiteLowering) },
         )
@@ -193,29 +194,26 @@ abstract class WinRTProjectionConventionPlugin(private val aggregate: Boolean) :
         val apiArtifactNames = linkedMapOf<String, Provider<String>>()
         val compileOnlyArtifactNames = linkedMapOf<String, Provider<String>>()
 
+        // KGP 2.5 folds Native into the root KAR. Use only this build's POM producers,
+        // even when a previous legacy build left a mingwX64 POM on disk.
+        val publicationPoms = project.tasks.withType(GenerateMavenPom::class.java).matching {
+            it.name in setOf("generatePomFileForJvmPublication", "generatePomFileForMingwX64Publication",
+                "generatePomFileForKotlinMultiplatformPublication")
+        }
         val publicationValidation = project.tasks.register(
             PUBLICATION_VALIDATION_TASK_NAME,
             ValidatePrebuiltProjectionPublicationTask::class.java,
             Action<ValidatePrebuiltProjectionPublicationTask> {
             group = "verification"
             description = "Validates prebuilt projection POM and Gradle metadata API dependencies."
-            dependsOn(
-                "generatePomFileForJvmPublication",
-                "generatePomFileForMingwX64Publication",
-                "generatePomFileForKotlinMultiplatformPublication",
-                "generateMetadataFileForKotlinMultiplatformPublication",
-            )
+            dependsOn("generateMetadataFileForKotlinMultiplatformPublication")
             requiredApiDependencies.set(
                 publishedArtifactName.map { artifactName -> mapOf(artifactName to "") },
             )
             forbiddenPublishedDependencies.set(
                 publishedArtifactName.map { artifactName -> mapOf(artifactName to "") },
             )
-            pomFiles.from(
-                project.layout.buildDirectory.file("publications/jvm/pom-default.xml"),
-                project.layout.buildDirectory.file("publications/mingwX64/pom-default.xml"),
-                project.layout.buildDirectory.file("publications/kotlinMultiplatform/pom-default.xml"),
-            )
+            pomFiles.from(publicationPoms)
             moduleMetadataFiles.from(
                 project.layout.buildDirectory.file("publications/kotlinMultiplatform/module.json"),
             )

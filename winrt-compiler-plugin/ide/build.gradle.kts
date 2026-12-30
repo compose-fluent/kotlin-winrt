@@ -154,7 +154,10 @@ tasks.processResources {
     if (!androidStudioSdk) exclude("META-INF/kotlin-winrt-android-studio.xml")
 }
 
-val toolchainRepository = layout.projectDirectory.dir("../../.gradle/ide-toolchain/repository")
+val toolchainDirectory = if (providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE")
+    "repository-kar" else "repository"
+val toolchainRepository = providers.gradleProperty("winrt.ide.repository").map { file(it) }
+    .orElse(layout.projectDirectory.dir("../../.gradle/ide-toolchain/$toolchainDirectory").asFile)
 val bundledToolchainVersion = providers.gradleProperty("kotlinWinRT.ide.toolchainVersion").orElse("0.1.0-SNAPSHOT")
 val prepareToolchainVersion by tasks.registering {
     val output = layout.buildDirectory.dir("toolchain-version")
@@ -176,9 +179,7 @@ val bundleWinRTToolchain by tasks.registering(Zip::class) {
     dependsOn(producer.task(":publishPluginMavenPublicationToIdeToolchainRepository"),
         producer.task(":publishKotlinWindowsToolkitPluginMarkerMavenPublicationToIdeToolchainRepository"))
     listOf("winrt-runtime:contracts", "winrt-runtime", "winrt-authoring").forEach { module ->
-        listOf("Jvm", "MingwX64", "KotlinMultiplatform").forEach { publication ->
-            dependsOn(producer.task(":$module:publish${publication}PublicationToIdeToolchainRepository"))
-        }
+        dependsOn(producer.task(":$module:publishAllPublicationsToIdeToolchainRepository"))
     }
     dependsOn(producer.task(":publishToolchainLibrariesToIdeToolchainRepository"))
     archiveFileName.set("toolchain.zip")
@@ -242,10 +243,13 @@ fun toolchainContentIdentity(archive: java.io.File): String {
 val verifyToolchainContentIdentity by tasks.registering {
     doLast {
         val directory = temporaryDir
-        fun archive(name: String, stamp: String, payload: String = "compiler", pom: String = "dependencies") =
+        fun archive(name: String, stamp: String, payload: String = "compiler", pom: String = "dependencies",
+                    kar: String = "native") =
             directory.resolve(name).also { file ->
                 ZipOutputStream(file.outputStream()).use { zip ->
                     mapOf("repository/a/1-SNAPSHOT/a-1-$stamp.jar" to payload,
+                        "repository/a/1-SNAPSHOT/a-1-$stamp.kar.xz" to kar,
+                        "repository/a/1-SNAPSHOT/a-1-$stamp.kar.xz.sha256" to stamp,
                         "repository/a/1-SNAPSHOT/a-1-$stamp.pom" to pom,
                         "repository/a/1-SNAPSHOT/maven-metadata.xml" to stamp,
                         "repository/a/1-SNAPSHOT/a-1-$stamp.jar.sha1" to stamp).forEach { (path, text) ->
@@ -256,6 +260,7 @@ val verifyToolchainContentIdentity by tasks.registering {
         val baseline = toolchainContentIdentity(archive("first.zip", "20261025.120000-1"))
         check(baseline == toolchainContentIdentity(archive("republished.zip", "20261026.130000-2")))
         check(baseline != toolchainContentIdentity(archive("compiler-changed.zip", "20261026.130000-2", payload = "new compiler")))
+        check(baseline != toolchainContentIdentity(archive("native-changed.zip", "20261026.130000-2", kar = "new native")))
         check(baseline != toolchainContentIdentity(archive("dependencies-changed.zip", "20261026.130000-2", pom = "new dependency")))
     }
 }

@@ -137,9 +137,10 @@ projectReviewPublicationModules.forEach { projectPath ->
             name = "projectReviewRemediation"
             url = projectReviewRemediationRepository.get().asFile.toURI()
         }
-        project(projectPath).tasks.matching { task -> task.name == projectReviewPublicationTaskName }.configureEach {
-            dependsOn(cleanProjectReviewRemediationRepository)
-        }
+        project(projectPath).tasks.withType(PublishToMavenRepository::class.java)
+            .matching { it.name.endsWith("ToProjectReviewRemediationRepository") }.configureEach {
+                dependsOn(cleanProjectReviewRemediationRepository)
+            }
     }
 }
 
@@ -188,6 +189,7 @@ val validatePublishedRuntimeOnlyConsumer by tasks.registering(Exec::class) {
         "--refresh-dependencies",
         "-Pkotlin.compiler.execution.strategy=in-process",
         "-PkotlinWinRT.test.repository=${publishedRuntimeBoundaryRepository.get().asFile.absolutePath}",
+        "-PkotlinWinRT.test.archive=${providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE"}",
         "-PkotlinWinRT.test.coordinate=io.github.compose-fluent:winrt-runtime:$winrtVersion",
     )
     environment("JAVA_HOME", buildJavaHome.get())
