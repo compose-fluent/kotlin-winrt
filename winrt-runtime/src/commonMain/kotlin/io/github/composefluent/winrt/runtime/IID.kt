@@ -15,9 +15,9 @@ object IID {
     val IAgileObject: Guid = guidOf("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90")
     val IAgileReference: Guid = guidOf("C03F6A43-65A4-9818-987E-E0B810D2A6F2")
     val IMarshal: Guid = guidOf("00000003-0000-0000-C000-000000000046")
-    val IBuffer: Guid = guidOf("905A0FE0-BC53-11DF-8C49-001E4FC686DA")
-    val IBufferByteAccess: Guid = guidOf("905A0FEF-BC53-11DF-8C49-001E4FC686DA")
-    val IMemoryBufferByteAccess: Guid = guidOf("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D")
+    val IBuffer: Guid get() = BufferIids.IBuffer
+    val IBufferByteAccess: Guid get() = BufferIids.IBufferByteAccess
+    val IMemoryBufferByteAccess: Guid get() = BufferIids.IMemoryBufferByteAccess
     val IContextCallback: Guid = guidOf("000001DA-0000-0000-C000-000000000046")
     val ICallbackWithNoReentrancyToApplicationSTA: Guid = guidOf("0A299774-3E4E-FC42-1D9D-72CEE105CA57")
     val IErrorInfo: Guid = guidOf("1CF2B120-547D-101B-8E65-08002B2BD119")
@@ -29,17 +29,17 @@ object IID {
     val WUX_INotifyPropertyChanged: Guid = guidOf("CF75D69C-F2F4-486B-B302-BB4C09BAEBFA")
     val MUX_INotifyCollectionChanged: Guid = guidOf("530155E1-28A5-5693-87CE-30724D95A06D")
     val WUX_INotifyCollectionChanged: Guid = guidOf("28B167D5-1A31-465B-9B25-D5C3AE686C40")
-    val MUX_INotifyCollectionChangedEventArgsFactory: Guid = guidOf("5108EBA4-4892-5A20-8374-A96815E0FD27")
-    val WUX_INotifyCollectionChangedEventArgsFactory: Guid = guidOf("B30C3E3A-DF8D-44A5-9A38-7AC0D08CE63D")
+    val MUX_INotifyCollectionChangedEventArgsFactory: Guid get() = EventArgsFactoryIids.MUX_INotifyCollectionChangedEventArgsFactory
+    val WUX_INotifyCollectionChangedEventArgsFactory: Guid get() = EventArgsFactoryIids.WUX_INotifyCollectionChangedEventArgsFactory
     val MUX_INotifyCollectionChangedEventArgs: Guid = guidOf("DA049FF2-D2E0-5FE8-8C7B-F87F26060B6F")
     val WUX_INotifyCollectionChangedEventArgs: Guid = guidOf("4CF68D33-E3F2-4964-B85E-945B4F7E2F21")
     val MUX_NotifyCollectionChangedEventHandler: Guid = guidOf("8B0909DC-2005-5D93-BF8A-725F017BAA8D")
     val WUX_NotifyCollectionChangedEventHandler: Guid = guidOf("CA10B37C-F382-4591-8557-5E24965279B0")
-    val MUX_PropertyChangedEventArgsRuntimeClassFactory: Guid = guidOf("7C0C27A8-0B41-5070-B160-FC9AE960A36C")
-    val WUX_PropertyChangedEventArgsRuntimeClassFactory: Guid = guidOf("6DCC9C03-E0C7-4EEE-8EA9-37E3406EEB1C")
+    val MUX_PropertyChangedEventArgsRuntimeClassFactory: Guid get() = EventArgsFactoryIids.MUX_PropertyChangedEventArgsRuntimeClassFactory
+    val WUX_PropertyChangedEventArgsRuntimeClassFactory: Guid get() = EventArgsFactoryIids.WUX_PropertyChangedEventArgsRuntimeClassFactory
     val MUX_PropertyChangedEventHandler: Guid = guidOf("E3DE52F6-1E32-5DA6-BB2D-B5B6096C962D")
     val WUX_PropertyChangedEventHandler: Guid = guidOf("50F19C16-0A22-4D8E-A089-1EA9951657D2")
-    val DataErrorsChangedEventArgsRuntimeClassFactory: Guid = guidOf("62D0BD1E-B85F-5FCC-842A-7CB0DDA37FE5")
+    val DataErrorsChangedEventArgsRuntimeClassFactory: Guid get() = EventArgsFactoryIids.DataErrorsChangedEventArgsRuntimeClassFactory
     val UriRuntimeClassFactory: Guid = guidOf("44A9796F-723E-4FDF-A218-033E75B0C084")
     val INotifyDataErrorInfo: Guid = guidOf("0EE6C2CC-273E-567D-BC0A-1DD87EE51EBA")
     val ICommand: Guid = guidOf("E5AF3542-CA67-4081-995B-709DD13792DF")
@@ -117,8 +117,32 @@ object IID {
     val NullableObject: Guid = guidOf("06DCCC90-A058-5C88-87B7-6F3360A2FC16")
     val NullableType: Guid = guidOf("3830AD99-D8DA-53F3-989B-FC92AD222778")
     val NullableException: Guid = guidOf("6FF27A1E-4B6A-59B7-B2C3-D1F2EE474593")
-    val NullableEventHandler: Guid = guidOf("25230F05-B49C-57EE-8961-5373D98E1AB1")
+    val NullableEventHandler: Guid get() = NullableEventHandlerIids.NullableEventHandler
     val NullableString: Guid = guidOf("FD416DFB-2A07-52EB-AAE3-DFCE14116C05")
+    val MUX_NullablePropertyChangedEventHandler: Guid get() = NullableEventHandlerIids.MUX_NullablePropertyChangedEventHandler
+    val WUX_NullablePropertyChangedEventHandler: Guid get() = NullableEventHandlerIids.WUX_NullablePropertyChangedEventHandler
+    val MUX_NullableNotifyCollectionChangedEventHandler: Guid get() = NullableEventHandlerIids.MUX_NullableNotifyCollectionChangedEventHandler
+    val WUX_NullableNotifyCollectionChangedEventHandler: Guid get() = NullableEventHandlerIids.WUX_NullableNotifyCollectionChangedEventHandler
+}
+
+// Keep optional SDK groups out of the shared IUnknown/activation initialization path.
+// A group is initialized once on first access and can be removed as a unit by DCE.
+private object BufferIids {
+    val IBuffer: Guid = guidOf("905A0FE0-BC53-11DF-8C49-001E4FC686DA")
+    val IBufferByteAccess: Guid = guidOf("905A0FEF-BC53-11DF-8C49-001E4FC686DA")
+    val IMemoryBufferByteAccess: Guid = guidOf("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D")
+}
+
+private object EventArgsFactoryIids {
+    val MUX_INotifyCollectionChangedEventArgsFactory: Guid = guidOf("5108EBA4-4892-5A20-8374-A96815E0FD27")
+    val WUX_INotifyCollectionChangedEventArgsFactory: Guid = guidOf("B30C3E3A-DF8D-44A5-9A38-7AC0D08CE63D")
+    val MUX_PropertyChangedEventArgsRuntimeClassFactory: Guid = guidOf("7C0C27A8-0B41-5070-B160-FC9AE960A36C")
+    val WUX_PropertyChangedEventArgsRuntimeClassFactory: Guid = guidOf("6DCC9C03-E0C7-4EEE-8EA9-37E3406EEB1C")
+    val DataErrorsChangedEventArgsRuntimeClassFactory: Guid = guidOf("62D0BD1E-B85F-5FCC-842A-7CB0DDA37FE5")
+}
+
+private object NullableEventHandlerIids {
+    val NullableEventHandler: Guid = guidOf("25230F05-B49C-57EE-8961-5373D98E1AB1")
     val MUX_NullablePropertyChangedEventHandler: Guid = guidOf("1EEAE0CB-8F57-5C37-A087-A55D46E2FE3F")
     val WUX_NullablePropertyChangedEventHandler: Guid = guidOf("B1A920A9-C2F2-5453-A53E-66B1294A8BFE")
     val MUX_NullableNotifyCollectionChangedEventHandler: Guid = guidOf("779D5A21-0E7D-5476-BB90-27FA3B4B8DE5")

@@ -147,6 +147,32 @@ internal class ProjectionUseCollector(
             (type as? IrSimpleType)?.arguments?.forEach { it.typeOrNull?.let(::factoryType) }
         }
 
+        // Projection-owned extensions are compiled separately from their callers.
+        // Publish the same v4 member and construction edges as their bodies would,
+        // including for callable references, without rooting unused SDK helpers.
+        fun dispatcherUse() {
+            instances += ProjectionMemberId("Windows.UI.Core.CoreDispatcher", "runAsync").encode()
+        }
+
+        private fun extensionUse(function: IrSimpleFunction) {
+            fun receiver() = function.parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
+                ?.type?.classOrNull?.owner?.fqNameWhenAvailable?.asString()
+            when (function.name.asString()) {
+                "asCoroutineDispatcher" -> if (receiver() == "windows.ui.core.CoreDispatcher" &&
+                    function.fqNameWhenAvailable?.asString() == "windows.ui.core.asCoroutineDispatcher") dispatcherUse()
+                "copyFrom", "copyTo", "toByteArray", "toWinRTBuffer" -> {
+                    if (function.fqNameWhenAvailable?.parent()?.asString() != "windows.storage.streams") return
+                    val create = function.name.asString() == "toWinRTBuffer"
+                    if (receiver() != (if (create) "kotlin.ByteArray" else "windows.storage.streams.IBuffer")) return
+                    val owner = "Windows.Storage.Streams.IBuffer"
+                    if (owner !in byName) return
+                    instances += ProjectionMemberId(owner, "capacity").encode()
+                    instances += ProjectionMemberId(owner, "length").encode()
+                    if (create) constructed += "Windows.Storage.Streams.Buffer"
+                }
+            }
+        }
+
         private fun reference(declaration: IrDeclaration) {
             if (!referenced.add(declaration)) return
             val member = when (declaration) {
@@ -155,6 +181,7 @@ internal class ProjectionUseCollector(
                 else -> declaration
             } as? IrDeclarationWithName ?: return
             val owner = member.parent as? IrClass
+            if (owner == null && member is IrSimpleFunction) extensionUse(member)
             if (declaration is IrConstructor) {
                 construct(owner)
                 return
@@ -240,6 +267,7 @@ internal class ProjectionUseCollector(
             val klass = type.classOrNull?.owner ?: return
             val name = klass.fqNameWhenAvailable?.asString() ?: return
             if (!seen.add(name)) return
+            if (name == "windows.ui.core.CoreDispatcherCoroutineDispatcher") demand?.dispatcherUse()
             byClass[name]?.let(selected::addAll)
             // Static calls can mention only Companion/Metadata rather than an instance
             // type. Their declaring projection remains an implementation dependency.

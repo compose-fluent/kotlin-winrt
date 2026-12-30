@@ -87,6 +87,8 @@ class NativeProjectionCompilationTest {
             publishing.repositories.maven { name = 'W9'; url = uri('$fixturePath/repository') }
         """)
         val businessSource = """
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
             package sample
             import windows.foundation.IStringable
             import windows.foundation.Uri
@@ -120,6 +122,8 @@ class NativeProjectionCompilationTest {
             }
         """)
         write("consumer/src/mingwX64Main/kotlin/sample/Main.kt", """
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
             package sample
             import io.github.composefluent.winrt.runtime.RuntimeScope
             import io.github.composefluent.winrt.runtime.ComWrappersSupport

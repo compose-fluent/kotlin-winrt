@@ -22,8 +22,12 @@ abstract class ProjectionConsumerRulesTask : DefaultTask() {
             when {
                 name.startsWith("WinRTProjectionSupportAnchor_") && name.endsWith("Kt") ->
                     "-keep class $pkg.$name { public static void *Initialize(); }"
-                name.startsWith("WinRTProjectionIndex_") || name.startsWith("WinRTModulePlatformAbiCall_") ->
+                name.startsWith("WinRTProjectionIndex_") ->
                     "-keep class $pkg.$name { *; }"
+                // The runtime protects named inbound entry points. Direct ABI calls
+                // must remain eligible for shrinking in prebuilt projections too.
+                name.startsWith("WinRTModulePlatformAbiCall_") ->
+                    "-keep,allowshrinking,allowoptimization class $pkg.$name { *; }"
                 else -> null
             }
         }

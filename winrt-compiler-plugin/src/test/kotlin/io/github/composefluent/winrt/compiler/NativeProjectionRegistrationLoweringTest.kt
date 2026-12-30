@@ -408,6 +408,27 @@ class NativeProjectionRegistrationLoweringTest {
             // Compile the producer separately. A consumer cannot emit an internal
             // default interface's class literal, even if its public owner is visible.
             val sdk = File(root, "sdk")
+            val streams = File(root, "Streams.kt").apply { writeText("""
+                package windows.storage.streams
+                interface IBuffer
+                class Buffer : IBuffer
+                fun ByteArray.toWinRTBuffer() = Buffer()
+                fun IBuffer.toByteArray() = byteArrayOf()
+            """.trimIndent()) }
+            val core = File(root, "Core.kt").apply { writeText("""
+                package windows.ui.core
+                class CoreDispatcher
+                class CoreDispatcherCoroutineDispatcher
+                fun CoreDispatcher.asCoroutineDispatcher() = CoreDispatcherCoroutineDispatcher()
+            """.trimIndent()) }
+            val consumer = File(root, "UseExtensions.kt").apply { writeText("""
+                package demand
+                import windows.storage.streams.*
+                import windows.ui.core.*
+                fun readBuffer(value: IBuffer) = value.toByteArray()
+                fun makeBuffer() = ByteArray::toWinRTBuffer
+                fun dispatch(value: CoreDispatcher) = value.asCoroutineDispatcher()
+            """.trimIndent()) }
             val producer = File(root, "Sdk.kt").apply { writeText("""
                 package sdk
                 object Published { var defaultType: kotlin.reflect.KClass<*>? = null }
@@ -420,14 +441,14 @@ class NativeProjectionRegistrationLoweringTest {
             """.trimIndent()) }
             val compiled = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-module-name", "producer", "-classpath", stdlib.absolutePath,
-                "-d", sdk.absolutePath, producer.absolutePath) }
+                "-d", sdk.absolutePath, producer.absolutePath, streams.absolutePath, core.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, compiled)
             val plugins = listOf(plugin.absolutePath, System.getProperty("winrt.test.fullPluginJar"))
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", listOf(stdlib, sdk).joinToString(File.pathSeparator),
                 "-Xplugin=${plugins.joinToString(",")}", "-d", output.absolutePath,
                 input.absolutePath, calls.absolutePath, runtime.absolutePath, support.absolutePath, identities.absolutePath,
-                sibling.absolutePath, deferred.absolutePath, eager.absolutePath, registrar.absolutePath) }
+                sibling.absolutePath, deferred.absolutePath, eager.absolutePath, registrar.absolutePath, consumer.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, exit)
             // Isolate the generated registry from the real runtime on the test classpath.
             fun isolated() = URLClassLoader(arrayOf(output.toURI().toURL(), sdk.toURI().toURL(), stdlib.toURI().toURL()),
@@ -580,6 +601,25 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check("external-object" in facts.openBoundaries) { facts }
                 val local = collector.nativeEvidence(moduleFragment)
                 fun source(name: String) = moduleFragment.files.single { it.fileEntry.name.endsWith(name) }
+                val extensions = ProjectionUseCollector(listOf(
+                    KotlinWinRTProjectionRegistrarEntry("windows.storage.streams.IBuffer",
+                        "Windows.Storage.Streams.IBuffer", "Interface", "", "", ""),
+                    KotlinWinRTProjectionRegistrarEntry("windows.ui.core.CoreDispatcher",
+                        "Windows.UI.Core.CoreDispatcher", "RuntimeClass", "", "", ""),
+                ))
+                fun uses(name: String): ProjectionUsage {
+                    val caller = source("UseExtensions.kt").declarations.filterIsInstance<IrSimpleFunction>()
+                        .single { it.name.asString() == name }
+                    return extensions.discover(caller, emptySet()).usage
+                }
+                val useBuffer = uses("readBuffer")
+                check(useBuffer.instanceMembers.containsAll(listOf(
+                    "Windows.Storage.Streams.IBuffer\tlength", "Windows.Storage.Streams.IBuffer\tcapacity",
+                )) && useBuffer.constructionTypes.isEmpty()) { useBuffer }
+                val make = uses("makeBuffer")
+                check("Windows.Storage.Streams.Buffer" in make.constructionTypes) { make }
+                val dispatch = uses("dispatch")
+                check("Windows.UI.Core.CoreDispatcher\trunAsync" in dispatch.instanceMembers) { dispatch }
                 check("Demand.NamedOnly" in collector.collectNameBasedTypes(source("Deferred.kt"), local))
                 collector.collectNameBasedTypes(source("Registrar.kt"), local)
                 val eager = collector.nativeEvidence(moduleFragment)
