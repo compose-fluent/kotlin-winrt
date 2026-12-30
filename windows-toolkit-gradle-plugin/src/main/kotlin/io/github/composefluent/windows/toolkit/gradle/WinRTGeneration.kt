@@ -334,6 +334,7 @@ internal fun configureWinRTGeneration(
             org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType.native)
         configuration.attributes.attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage::class.java, "kotlin-api"))
         configuration.attributes.attribute(org.gradle.api.attributes.Attribute.of("org.jetbrains.kotlin.native.target", String::class.java), "mingw_x64")
+        configuration.attributes.attribute(KAR_STATE, KAR_PLATFORM_ARTIFACTS)
         configuration.dependencies.add(project.dependencies.create(kotlinWinRTNativeLibraryDependency(project, ":winrt-runtime", "winrt-runtime")))
         configuration.dependencies.add(project.dependencies.create(kotlinWinRTNativeLibraryDependency(project, ":winrt-authoring", "winrt-authoring")))
     }

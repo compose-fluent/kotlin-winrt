@@ -392,7 +392,7 @@ abstract class BuildWinRTNativeDemandTask : WinRTNativeDemandTask() {
         val tool = NativeKlibContractReader(execOperations, launcher, compilerClasspath)
         val references = mutableMapOf<String, File>()
         val dependencies = mutableMapOf<String, List<String>>()
-        referenceLibraries.files.filter { it.isDirectory || (it.isFile && it.extension == "klib") }.forEach { file ->
+        referenceLibraries.files.filter { it.isNativeLibrary() }.forEach { file ->
             val manifest = tool.manifest(file)
             val name = requireNotNull(manifest.getProperty("unique_name")) { "Missing Native KLIB name in $file" }
             references[name] = file
@@ -552,8 +552,9 @@ internal fun configureNativeDemandVariant(
         }
     }
     project.pluginManager.withPlugin("maven-publish") {
+        val publicationName = project.nativePublicationName(target)
         project.extensions.getByType(org.gradle.api.publish.PublishingExtension::class.java).publications
-            .withType(org.gradle.api.publish.maven.MavenPublication::class.java).matching { it.name == target.name }
+            .withType(org.gradle.api.publish.maven.MavenPublication::class.java).matching { it.name == publicationName }
             .configureEach { publication ->
                 val recipeFile = recipe?.flatMap { it.outputFile }
                 recipeFile?.let { file -> publication.artifact(file) {
@@ -597,23 +598,25 @@ internal fun configureNativeDemandVariant(
 
 internal fun addNativeDemandMetadataVariant(metadata: File, artifacts: List<Pair<File, String>>, businessName: String?) {
     val document = Json.parseToJsonElement(metadata.readText()).jsonObject
-    val variants = document.getValue("variants").jsonArray
-    val original = variants.map { it.jsonObject }.single { variant ->
-        val attributes = variant["attributes"]?.jsonObject
-        attributes?.get("org.jetbrains.kotlin.platform.type")?.jsonPrimitive?.content == "native" &&
-            attributes["org.gradle.usage"]?.jsonPrimitive?.content == "kotlin-api" &&
-            WINRT_NATIVE_PROJECTION_ARTIFACT.name !in attributes && variant["files"] != null
+    val api = document.mingwApi()
+    // The ordinary API may have gained a projection header capability. The
+    // executable needs only the original dependencies and the business code.
+    val reference = document.getValue("variants").jsonArray.firstOrNull {
+        it.jsonObject.getValue("name").jsonPrimitive.content == api.getValue("name").jsonPrimitive.content + "-winrt-reference"
+    }?.jsonObject
+    val original = if (reference == null) api else JsonObject(api + ("dependencies" to
+        (reference["dependencies"] ?: JsonArray(emptyList()))))
+    val sidecars = artifacts.map { (file, fileName) -> nativeModuleArtifact(file, fileName) }
+    val variants = if (original.isKotlinArchive() && businessName != null) {
+        val demand = JsonObject(original + mapOf(
+            "name" to JsonPrimitive(original.getValue("name").jsonPrimitive.content + "-winrt-demand"),
+            "attributes" to JsonObject(original.getValue("attributes").jsonObject +
+                (WINRT_NATIVE_PROJECTION_ARTIFACT.name to JsonPrimitive("demand"))),
+        ))
+        document.archiveWithSupplement(demand, "demand", sidecars)
+    } else {
+        val business = original.getValue("files").jsonArray.filter { it.moduleFileName() == businessName }
+        listOf(original.withNativeFiles("demand", business + sidecars))
     }
-    val name = original.getValue("name").jsonPrimitive.content + "-winrt-demand"
-    val demand = JsonObject(original + mapOf(
-        "name" to JsonPrimitive(name),
-        "attributes" to JsonObject(original.getValue("attributes").jsonObject +
-            (WINRT_NATIVE_PROJECTION_ARTIFACT.name to JsonPrimitive("demand"))),
-        "files" to JsonArray(original.getValue("files").jsonArray.filter {
-            businessName != null &&
-                (it.jsonObject["url"]?.jsonPrimitive?.content ?: it.jsonObject.getValue("name").jsonPrimitive.content) == businessName
-        } + artifacts.map { (file, fileName) -> nativeModuleArtifact(file, fileName) }),
-    ))
-    metadata.writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), JsonObject(document +
-        ("variants" to JsonArray(variants.filterNot { it.jsonObject.getValue("name").jsonPrimitive.content == name } + demand)))) + "\n")
+    document.writeNativeVariants(metadata, variants)
 }

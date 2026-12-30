@@ -203,7 +203,14 @@ class NativeProjectionCompilationTest {
     }
 
     @Test
-    fun consumer_projection_compiles_against_types_owned_by_a_published_library() {
+    fun consumer_projection_compiles_against_types_owned_by_a_published_library() =
+        verifyPublishedLibrary(archive = false)
+
+    @Test
+    fun kotlin_archive_library_supplies_projections_resources_and_sliced_native_binaries() =
+        verifyPublishedLibrary(archive = true)
+
+    private fun verifyPublishedLibrary(archive: Boolean) {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"))
         val root = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
             .first { Files.exists(it.resolve("settings.gradle.kts")) && Files.isDirectory(it.resolve("winrt-runtime")) }
@@ -217,9 +224,10 @@ class NativeProjectionCompilationTest {
         write("fixture.init.gradle", """
             gradle.settingsEvaluated { settings ->
                 if (settings.rootProject.name == 'kotlin-winrt') {
-                    settings.include ':externalLibrary', ':externalConsumer'
+                    settings.include ':externalLibrary', ':externalConsumer', ':plainConsumer'
                     settings.project(':externalLibrary').projectDir = new File('$fixturePath/library')
                     settings.project(':externalConsumer').projectDir = new File('$fixturePath/consumer')
+                    settings.project(':plainConsumer').projectDir = new File('$fixturePath/plain')
                 }
             }
         """)
@@ -234,6 +242,32 @@ class NativeProjectionCompilationTest {
             kotlin { jvm(); mingwX64() }
             windows { packageReferences { windowsSdk(null, false, true); type 'Windows.Foundation.Uri' } }
             publishing.repositories.maven { name = 'External'; url = uri('$fixturePath/repository') }
+        """)
+        write("library/src/winuiMain/kotlin/sample/Library.kt", """
+            package sample
+            fun libraryUri() = windows.foundation.Uri("https://example.invalid/external")
+        """)
+        write("library/src/mingwX64Main/appxResources/Assets/Native.txt", "native")
+        write("library/src/jvmMain/appxResources/Assets/Jvm.txt", "jvm")
+        write("plain/build.gradle", """
+            plugins { id 'org.jetbrains.kotlin.multiplatform' }
+            repositories { maven { url = uri('$fixturePath/repository') }; mavenCentral() }
+            kotlin { jvm(); mingwX64() }
+            dependencies {
+                commonMainImplementation('test.winrt.external:externalLibrary:1.0') {
+                    exclude group: 'io.github.compose-fluent'
+                }
+            }
+            tasks.register('verifyNativeArtifacts') {
+                def libraries = configurations.mingwX64CompileKlibraries
+                inputs.files(libraries)
+                doLast {
+                    def owned = libraries.files.findAll { it.name.startsWith('externalLibrary') }
+                    assert owned.size() == 2
+                    assert owned.every { it.name.endsWith('.klib') }
+                    assert owned.count { it.name.endsWith('-winrt-projection-reference.klib') } == 1
+                }
+            }
         """)
         write("consumer/build.gradle", """
             plugins {
@@ -252,7 +286,19 @@ class NativeProjectionCompilationTest {
                 mingwX64 { binaries { executable { entryPoint = 'sample.main' } } }
                 sourceSets.commonMain.dependencies { implementation 'test.winrt.external:externalLibrary:1.0' }
             }
+            tasks.register('verifyPublishedResources') {
+                def archives = tasks.named('stageWinAppPackageMingwX64MainReleaseExecutable').get().appxResourceArchives
+                inputs.files(archives)
+                doLast {
+                    new java.util.zip.ZipFile(archives.singleFile).withCloseable { zip ->
+                        assert zip.getEntry('Assets/Native.txt') != null
+                        assert zip.getEntry('Assets/Jvm.txt') == null
+                    }
+                }
+            }
             windows {
+                // Select the staging variant but keep the executable's own console entry.
+                application { console = true }
                 packageReferences {
                     windowsSdk(null, false, true)
                     // ContactWebsite.Uri is a Windows.Foundation.Uri, which the library owns.
@@ -266,7 +312,7 @@ class NativeProjectionCompilationTest {
             import windows.foundation.Uri
             fun websiteUri(): String {
                 val website = ContactWebsite()
-                website.uri = Uri("https://example.invalid/external")
+                website.uri = libraryUri()
                 val uri: Uri? = website.uri
                 return uri?.absoluteUri.orEmpty()
             }
@@ -290,12 +336,30 @@ class NativeProjectionCompilationTest {
                     "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand", "--no-build-cache",
                 ).forwardStdOutput(output).forwardStdError(output).build()
             }
-        build("publish", ":externalLibrary:publishAllPublicationsToExternalRepository")
+        val format = if (archive) listOf("-Pkotlin.publicationFormat=KOTLIN_ARCHIVE") else emptyList()
+        build("publish", ":externalLibrary:publishAllPublicationsToExternalRepository", *format.toTypedArray())
+        val repository = fixture.resolve("repository/test/winrt/external")
+        val rootPublication = repository.resolve("externalLibrary/1.0")
+        val native = repository.resolve("externalLibrary-mingwx64/1.0")
+        assertTrue(Files.isRegularFile(repository.resolve("externalLibrary-jvm/1.0/externalLibrary-jvm-1.0.jar")))
+        assertEquals(!archive, Files.isDirectory(native))
+        assertEquals(archive, Files.isRegularFile(rootPublication.resolve("externalLibrary-1.0.kar.xz")))
+        val metadata = Files.readString(rootPublication.resolve("externalLibrary-1.0.module"))
+        assertTrue(metadata, "kotlinWinRTProjectionIdentityElements" in metadata)
+        assertTrue(metadata, "mingw_x64:main" in metadata && "jvm:main" in metadata)
+        val platform = if (archive) metadata else Files.readString(native.resolve("externalLibrary-mingwx64-1.0.module"))
+        for (suffix in listOf("winrt-recipe", "winrt-uses", "winrt-evidence", "winrt-projection-reference.klib")) {
+            assertTrue(platform, suffix in platform)
+        }
+        if (archive) assertTrue(platform, "org.jetbrains.kotlin.kar.compression.method" in platform)
 
         val consumer = build(
             "consumer",
+            ":plainConsumer:verifyNativeArtifacts",
             ":externalConsumer:compileKotlinJvm",
+            ":externalConsumer:verifyPublishedResources",
             ":externalConsumer:linkDebugExecutableMingwX64",
+            ":externalConsumer:linkReleaseExecutableMingwX64",
         )
 
         assertTrue(consumer.tasks.none { it.path.startsWith(":externalLibrary:") })
@@ -313,16 +377,18 @@ class NativeProjectionCompilationTest {
             TaskOutcome.SUCCESS,
             consumer.task(":externalConsumer:compileWinRTProjectionReferenceKotlinMingwX64")?.outcome,
         )
-        val runtimeLog = fixture.resolve("runtime.log").toFile()
-        val process = ProcessBuilder(
-            fixture.resolve("consumer/build/bin/mingwX64/debugExecutable/externalConsumer.exe").toString(),
-        ).redirectErrorStream(true).redirectOutput(runtimeLog).start()
-        if (!process.waitFor(60, TimeUnit.SECONDS)) {
-            process.destroyForcibly().waitFor()
-            error("Native fixture timed out")
+        for (mode in listOf("debug", "release")) {
+            val runtimeLog = fixture.resolve("$mode-runtime.log").toFile()
+            val process = ProcessBuilder(
+                fixture.resolve("consumer/build/bin/mingwX64/${mode}Executable/externalConsumer.exe").toString(),
+            ).redirectErrorStream(true).redirectOutput(runtimeLog).start()
+            if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor()
+                error("Native fixture timed out")
+            }
+            assertEquals(runtimeLog.readText(), 0, process.exitValue())
+            assertTrue(runtimeLog.readText(), runtimeLog.readText().contains("EXTERNAL_LIBRARY_OK"))
         }
-        assertEquals(runtimeLog.readText(), 0, process.exitValue())
-        assertTrue(runtimeLog.readText(), runtimeLog.readText().contains("EXTERNAL_LIBRARY_OK"))
     }
 
     @Test

@@ -701,7 +701,7 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
                 }
                 binary.linkTaskProvider.configure { task ->
                     task.libraries.setFrom(implementations.filter {
-                        it != localReference.get() && it.exists() && (it.isDirectory || it.extension == "klib")
+                        it != localReference.get() && it.isNativeLibrary()
                     }, localBusinessOutputs, compilerHome.map { File(it, "klib/common/stdlib") },
                         demand.map { it.outputDirectory.get().asFileTree.matching { pattern -> pattern.include("*.klib") } })
                     task.dependsOn(demand)

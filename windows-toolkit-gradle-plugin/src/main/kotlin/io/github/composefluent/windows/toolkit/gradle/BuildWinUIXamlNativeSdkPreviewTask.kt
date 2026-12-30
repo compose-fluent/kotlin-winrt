@@ -70,7 +70,10 @@ internal abstract class BuildWinUIXamlNativeSdkPreviewTask @Inject constructor(p
                 "-entry", "io.github.composefluent.winrt.generated.xaml.main", "-Xmulti-platform",
                 "-opt-in=kotlinx.cinterop.ExperimentalForeignApi", "-opt-in=kotlin.experimental.ExperimentalNativeApi",
                 "-Xcommon-sources=${sources.joinToString(",")}"))
-            runtimeLibraries.files.sortedBy { it.name }.forEach { addAll(listOf("-library", it.absolutePath)) }
+            runtimeLibraries.files.sortedBy { it.name }.forEach {
+                require(it.isNativeLibrary()) { "Expected a Kotlin/Native library, got $it" }
+                addAll(listOf("-library", it.absolutePath))
+            }
             add("-Xplugin=${compilerPluginClasspath.files.joinToString(",") { it.absolutePath }}")
             options.forEach { (key, value) -> addAll(listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$key=$value")) }
             addAll(sources.map(Path::toString)); add(entry.toString())
