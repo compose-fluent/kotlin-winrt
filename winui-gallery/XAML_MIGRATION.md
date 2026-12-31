@@ -1,7 +1,7 @@
 # Gallery XAML migration
 
 The reference is official WinUI Gallery `v2.9.3`, commit
-`14a4a1a2b8ddc527dc4a7d5f7e743d7c2bc97db7`. Windows App SDK remains **2.5.1**.
+`14a4a1a2b8ddc527dc4a7d5f7e743d7c2bc97db7`. Windows App SDK remains **2.7.2**.
 All 122 existing routes, including Home, have adjacent XAML and Kotlin files.
 The baseline example counts below remain unchanged.
 

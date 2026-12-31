@@ -37,7 +37,7 @@ class WinRTTemplateClassLoaderTest {
                     Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
                 ).newInstance(
                     "hello", "sample.hello", kindType.getField("WinUIApplication").get(null),
-                    "10.0.26100.0", "2.5.1", true, emptyList<String>(), "hello", ":winrt-projections", true,
+                    "10.0.26100.0", "2.7.2", true, emptyList<String>(), "hello", ":winrt-projections", true,
                     true, true,
                 )
                 val templatesType = plugin.loadClass("io.github.composefluent.winrt.ide.templates.WinRTTemplates")

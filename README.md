@@ -7,7 +7,7 @@
 
 **Build Windows apps with Kotlin, XAML and native WinUI 3 controls.**
 
-Kotlin/WinRT projects Windows Runtime APIs into Kotlin. Share application code and XAML between **Kotlin/Native `mingwX64` and Kotlin/JVM**, and use Gradle to generate API bindings, compile XAML and package your app. The project uses **Windows App SDK 2.5.1**.
+Kotlin/WinRT projects Windows Runtime APIs into Kotlin. Share application code and XAML between **Kotlin/Native `mingwX64` and Kotlin/JVM**, and use Gradle to generate API bindings, compile XAML and package your app. The project uses **Windows App SDK 2.7.2**.
 
 The source tree also includes a [UWP `Windows.UI.Xaml` application path](docs/UWP.md), with separate AppContainer hosting and Windows SDK XAML compilation. It uses a UWP-specific XAML compiler. Native UWP runs in AppContainer, where JVM startup remains blocked.
 
@@ -84,7 +84,7 @@ rootProject.name = "hello-winrt"
 include(":app", ":winrt-projections")
 ```
 
-Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.2.0** from Maven Central, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
+Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.2.0** from Maven Central, Windows App SDK **2.7.2**, and a shared `winuiMain` source set.
 
 Place `MainWindow.xaml` beside `MainWindow.kt` under `app/src/winuiMain/kotlin/sample/hello/`:
 

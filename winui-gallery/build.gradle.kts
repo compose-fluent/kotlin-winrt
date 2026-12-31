@@ -258,7 +258,7 @@ windows {
             listOf("SettingsCard", "SettingsExpander", "Segmented", "SegmentedItem").forEach { type("UWPPackage.$it") }
         } else {
         // Match the installed WinUI 3 Gallery's Windows App SDK 2.5 runtime.
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1")
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2")
         nugetPackage("Microsoft.Graphics.Win2D", "1.4.0")
         nugetPackage("WinUIEssential.WinUI3", "1.8.2")
         // Gallery covers the control families, including programmatic templates,

@@ -15,7 +15,7 @@ base {
 val projectionWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.projections.windowsSdkVersion")
     .orElse("10.0.26100.0")
 val projectionWindowsAppSdkAiVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkAiVersion")
-    .orElse("2.5.5")
+    .orElse("2.7.2")
 val projectionWindowsAppSdkAiArtifactVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkAiArtifactVersion")
     .orElse(providers.provider { projectionArtifactVersion(projectionWindowsAppSdkAiVersion.get(), rootProject.version.toString()) })
 

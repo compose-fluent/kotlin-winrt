@@ -513,13 +513,13 @@ windows {
 ```kotlin
 dependencies {
     implementation("io.github.compose-fluent:winrt-projections-windows-sdk:10.0.26100.0")
-    implementation("io.github.compose-fluent:winrt-projections-windows-app-sdk:2.5.1")
+    implementation("io.github.compose-fluent:winrt-projections-windows-app-sdk:2.7.2")
 }
 
 windows {
     packageReferences {
         windowsSdk(includeExtensions = true)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1") {
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2") {
             generateProjection = false
         }
     }
@@ -547,7 +547,7 @@ To generate a projection locally from a NuGet package, keep projection generatio
 windows {
     packageReferences {
         windowsSdk(includeExtensions = true, generateProjection = true)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1") {
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2") {
             generateProjection = true
         }
 
@@ -771,7 +771,7 @@ windows {
 
     packageReferences {
         windowsSdk(includeExtensions = true)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1")
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2")
     }
 }
 ```

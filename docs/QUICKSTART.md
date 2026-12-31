@@ -4,7 +4,7 @@ This guide selects WinUI 3 and the desktop application model. For the source-tre
 UWP AppContainer path, its local compiler requirement and current validation
 limits, use the [UWP guide](UWP.md).
 
-Create a Windows application with shared Kotlin/XAML sources for **mingwX64 + JVM**, using Windows App SDK **2.5.1**. Prepare the [Windows build tools and JDK](../README.md#requirements), and use the Gradle **9.4.0** wrapper.
+Create a Windows application with shared Kotlin/XAML sources for **mingwX64 + JVM**, using Windows App SDK **2.7.2**. Prepare the [Windows build tools and JDK](../README.md#requirements), and use the Gradle **9.4.0** wrapper.
 
 The project has this layout:
 
@@ -73,7 +73,7 @@ windows {
     xaml { exportLibrarySchema = false }
     packageReferences {
         windowsSdk("10.0.26100.0", includeExtensions = false, generateProjection = true)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1")
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2")
         namespace("Microsoft.UI.Xaml")
         namespace("Microsoft.UI.Xaml.Controls")
         type("Microsoft.UI.Xaml.Media.MicaBackdrop")
@@ -113,7 +113,7 @@ windows {
     }
     packageReferences {
         windowsSdk("10.0.26100.0", includeExtensions = false)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1") {
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2") {
             generateProjection = false
         }
         // The shared projection module owns SDK declarations and additions.

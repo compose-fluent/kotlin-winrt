@@ -15,7 +15,7 @@ internal class SettingsPage(private val root: FrameworkElement,private val theme
     val AboutTitle: String get() = "Kotlin WinUI Gallery ($galleryTargetName)"
     val Version: String get() = if (GalleryPreferences.packaged) checkNotNull(checkNotNull(Package.current).id).version.let { "${it.major}.${it.minor}.${it.build}.${it.revision}" } else ""
 // #if WINUI3
-    val WinAppSdkRuntimeDetails: String = "Windows App SDK 2.5.1"
+    val WinAppSdkRuntimeDetails: String = "Windows App SDK 2.7.2"
 // #else
     val WinAppSdkRuntimeDetails: String = "WinUI 2.8 / UWP"
 // #endif

@@ -241,7 +241,7 @@ val windowsSdkProjectionVersion = providers.gradleProperty("kotlinWinRT.projecti
 val windowsAppSdkProjectionVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkArtifactVersion")
     .orElse(
         providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkVersion")
-            .orElse("2.5.1")
+            .orElse("2.7.2")
             .map { metadataVersion -> projectionArtifactVersion(metadataVersion, winrtVersion) },
     )
 val webView2ProjectionVersion = providers.gradleProperty("kotlinWinRT.projections.webView2ArtifactVersion")

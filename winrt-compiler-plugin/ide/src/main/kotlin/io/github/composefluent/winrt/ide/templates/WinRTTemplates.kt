@@ -95,7 +95,7 @@ data class WinRTTemplateOptions(
     val packageName: String,
     val kind: WinRTTemplateKind,
     val sdkVersion: String = "10.0.26100.0",
-    val appSdkVersion: String = "2.5.1",
+    val appSdkVersion: String = "2.7.2",
     val packaged: Boolean = true,
     val dependencies: List<String> = emptyList(),
     val displayName: String = name,

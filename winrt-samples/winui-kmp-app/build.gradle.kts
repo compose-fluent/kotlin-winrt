@@ -5,7 +5,7 @@ plugins {
 }
 
 val sampleWindowsAppSdkVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkVersion")
-    .orElse("2.5.1")
+    .orElse("2.7.2")
 val sampleWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.projections.windowsSdkVersion")
     .orElse("10.0.26100.0")
 

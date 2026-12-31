@@ -171,8 +171,8 @@ internal class WinRTWizardStep(
     private val jdk = TextFieldState(PropertiesComponent.getInstance().getValue("kotlin.winrt.jdk",
         System.getenv("JAVA_HOME") ?: System.getProperty("java.home")))
     private val manifestCli = TextFieldState()
-    private val appSdk = TextFieldState("2.5.1")
-    private var appSdkVersions by mutableStateOf(listOf("2.5.1"))
+    private val appSdk = TextFieldState("2.7.2")
+    private var appSdkVersions by mutableStateOf(listOf("2.7.2"))
     private var appSdkLoading by mutableStateOf(false)
     private var appSdkError by mutableStateOf<String?>(null)
     private var sdkRefresh by mutableStateOf(0)
