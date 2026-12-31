@@ -25,7 +25,7 @@ val releaseTagRegex = Regex("v\\d+\\.\\d+\\.\\d+(-.*)?")
  */
 fun resolveVersion() = providers
     .gradleProperty("winrt.baseVersion")
-    .orElse("0.1.0")
+    .orElse("0.2.0")
     .zip(
         providers
             .gradleProperty("winrt.releaseTag")

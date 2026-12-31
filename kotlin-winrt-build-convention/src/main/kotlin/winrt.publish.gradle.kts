@@ -1,5 +1,6 @@
 import io.github.composefluent.winrt.build.alignKotlinArchiveCapabilities
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
+import java.util.Properties
 
 plugins {
     id("com.vanniktech.maven.publish")
@@ -9,7 +10,12 @@ val releaseTagRegex = Regex("v\\d+\\.\\d+\\.\\d+(-.*)?")
 
 fun resolveWinRTVersion() = providers
     .gradleProperty("winrt.baseVersion")
-    .orElse("0.1.0")
+    .orElse(
+        providers.fileContents(rootProject.layout.projectDirectory.file("../gradle.properties")).asText.map { text ->
+            Properties().apply { load(text.reader()) }.getProperty("winrt.baseVersion")
+        },
+    )
+    .orElse("0.2.0")
     .zip(
         providers
             .gradleProperty("winrt.releaseTag")
