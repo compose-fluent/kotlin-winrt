@@ -370,6 +370,7 @@ private class MetadataTables private constructor(
                             propertyRowId = propertyRowId,
                             rawProperties = rawProperties,
                             propertyAccessors = methodSemantics.propertyAccessorsByPropertyRowId,
+                            rawParams = rawParams,
                             rawMethods = rawMethods,
                             typeDefNames = typeDefNames,
                             typeRefNames = typeRefNames,
@@ -745,6 +746,7 @@ private class MetadataTables private constructor(
         propertyRowId: Int,
         rawProperties: List<RawProperty>,
         propertyAccessors: Array<PropertyAccessorRows?>,
+        rawParams: List<RawParam>,
         rawMethods: List<RawMethodDef>,
         typeDefNames: Array<String>,
         typeRefNames: Array<String>,
@@ -754,11 +756,21 @@ private class MetadataTables private constructor(
         val rawProperty = rawProperties.getOrNull(propertyRowId - 1) ?: return null
         val accessors = propertyAccessors.getOrNull(propertyRowId) ?: PropertyAccessorRows()
         val getter = accessors.getterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
-        val setter = accessors.setterMethodRowId?.let { rawMethods.getOrNull(it - 1) }
+        val setterRow = accessors.setterMethodRowId
+        val setter = setterRow?.let { rawMethods.getOrNull(it - 1) }
         val signature = readPropertySignature(rawProperty.signatureBlobIndex, typeDefNames, typeRefNames, typeSpecTypes)
         val attributes = customAttributes[TABLE_PROPERTY, propertyRowId]
+        // Accessors are removed from the method list. Preserve the value constraint on the projected property.
+        val setterRange = if (setterRow != null && setter != null && attributes.none { it.typeName == WINDOWS_FOUNDATION_METADATA_RANGE }) {
+            val end = rawMethods.getOrNull(setterRow)?.paramListStart ?: (rawParams.size + 1)
+            val valueRow = (setter.paramListStart.coerceAtLeast(1) until end.coerceAtMost(rawParams.size + 1))
+                .lastOrNull { rawParams[it - 1].sequence > 0 }
+            valueRow?.let { row ->
+                customAttributes[TABLE_PARAM, row].firstOrNull { it.typeName == WINDOWS_FOUNDATION_METADATA_RANGE }
+            }
+        } else null
         return WinRTPropertyDefinition(
-            customAttributes = attributes,
+            customAttributes = if (setterRange != null) attributes + setterRange else attributes,
             name = rawProperty.name,
             typeName = signature.type.typeName,
             isStatic = listOfNotNull(getter, setter).any { it.flags and METHOD_ATTRIBUTE_STATIC != 0 },
@@ -842,6 +854,7 @@ private class MetadataTables private constructor(
                 hasConstant = field.flags and FIELD_ATTRIBUTE_HAS_DEFAULT != 0 || constant != null,
                 constantValueBits = constant?.valueBits,
                 constantElementType = constant?.type,
+                constantStringValue = constant?.text,
                 abiSize = abiLayout.size,
                 abiAlignment = abiLayout.alignment,
                 isBlittable = abiLayout.isBlittable,
@@ -1424,10 +1437,11 @@ private class MetadataTables private constructor(
             0x07, 0x03 -> bytes.toLittleEndianShort()?.toUShort()?.toULong() ?: 0uL
             0x08 -> bytes.toLittleEndianInt()?.toLong()?.toULong() ?: 0uL
             0x09 -> bytes.toLittleEndianInt()?.toUInt()?.toULong() ?: 0uL
-            0x0A, 0x0B -> bytes.toLittleEndianLong()?.toULong() ?: 0uL
+            0x0C -> bytes.toLittleEndianInt()?.toUInt()?.toULong() ?: 0uL
+            0x0A, 0x0B, 0x0D -> bytes.toLittleEndianLong()?.toULong() ?: 0uL
             else -> 0uL
         }
-        return DecodedFieldConstant(type = type, valueBits = valueBits)
+        return DecodedFieldConstant(type, valueBits, if (type == 0x0E) bytes.toString(Charsets.UTF_16LE) else null)
     }
 
     private fun extractGuid(attributes: List<DecodedCustomAttribute>): Guid? {
@@ -2135,6 +2149,7 @@ private class DecodedCustomAttributeConstructor(
 private data class DecodedFieldConstant(
     val type: Int,
     val valueBits: ULong,
+    val text: String?,
 )
 
 private data class ComputedAbiLayout(

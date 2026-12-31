@@ -46,7 +46,7 @@ internal fun FirClassLikeSymbol<*>.metadataName(session: FirSession) =
 internal fun FirClassLikeSymbol<*>.projectedOwner(): FirClassLikeSymbol<*> =
     if (isCompanion) getContainingClassSymbol() ?: this else this
 
-internal class WindowsPlatformCheckers(session: FirSession, private val minimum: WindowsVersion) :
+internal class WindowsPlatformCheckers(session: FirSession, private val minimum: WindowsVersion?, private val uwp: Boolean) :
     FirAdditionalCheckersExtension(session) {
     override val expressionCheckers = object : ExpressionCheckers() {
         // A single dispatch point for calls, reads, writes, enum entries and callable references.
@@ -66,6 +66,13 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
                     val write = context.containingElements.any { it is FirVariableAssignment && it.lValue === expression }
                     if (write) member.setterSymbol else member.getterSymbol
                 } else null
+                if (expression is FirFunctionCall) {
+                    checkArguments(expression, member, owner, source)
+                } else if (member is FirPropertySymbol && accessor != null && accessor == member.setterSymbol) {
+                    val assignment = context.containingElements.filterIsInstance<FirVariableAssignment>()
+                        .firstOrNull { it.lValue === expression } ?: return
+                    checkRange(assignment.rValue, member, accessor, accessor.valueParameterSymbols.firstOrNull())
+                }
                 checkUse(source, owner, member, accessor)
             }
         })
@@ -103,6 +110,8 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
     ) {
         val type = owner?.projectedOwner()
         val outer = type?.takeUnless { it === owner }
+        checkMetadata(source, type, member, accessor, uwp)
+        val minimum = minimum ?: return
         // Most Kotlin uses have no platform annotation. Only gather contract information for a potential warning.
         val required = maxOf(
             member?.platform(session) ?: minimum, accessor?.platform(session) ?: minimum,

@@ -97,6 +97,9 @@ class WinRTMetadataLoaderTest {
         )
 
         val widget = sampleNamespace.types.first { it.name == "Widget" }
+        assertEquals("Windows Ω", widget.fields.single { it.name == "Caption" }.constantStringValue)
+        assertEquals((-1.5f).toBits().toUInt().toULong(), widget.fields.single { it.name == "Scale" }.constantValueBits)
+        assertEquals(0.25.toBits().toULong(), widget.fields.single { it.name == "Offset" }.constantValueBits)
         assertEquals(Guid("33333333-3333-3333-3333-333333333333"), widget.iid)
         assertEquals("System.Object", widget.baseTypeName)
         assertFalse(widget.isProjectionInternal)
@@ -503,6 +506,7 @@ class WinRTMetadataLoaderTest {
         assertEquals(-3..42, update.parameters[2].range)
         assertEquals(1, iface.methods.single { it.name == "UpdateArrays" }.parameters.first().lengthIs)
         assertTrue(iface.properties.single { it.name == "Value" }.isExperimental)
+        assertEquals(-2..7, iface.properties.single { it.name == "Value" }.range)
         assertTrue(iface.events.single().isRemoved)
         assertEquals(2L, iface.events.single().featureStage)
         assertTrue(types.getValue("Sample.Foundation.Point").fields.first().isDualApiPartition)
@@ -1659,7 +1663,7 @@ class WinRTMetadataLoaderTest {
                 {
                     string Name { get; }
                     [Windows.Foundation.Metadata.NoException, Windows.Foundation.Metadata.Experimental]
-                    int Value { get; set; }
+                    int Value { get; [param: Windows.Foundation.Metadata.Range(-2, 7)] set; }
                     [Windows.Foundation.Metadata.Deprecated("New event", Windows.Foundation.Metadata.DeprecationType.Remove, 1, "Old")]
                     [Windows.Foundation.Metadata.Feature(Windows.Foundation.Metadata.FeatureStage.EnabledByDefault, true)]
                     event WidgetHandler Changed;
@@ -1761,6 +1765,9 @@ class WinRTMetadataLoaderTest {
                 [AttributeProbe("widget", typeof(IWidget), AttributeMode.Important, new int[] { 1, 2, 3 }, new byte[] { 4, 5 }, Enabled = true, Code = 'Z', Weight = 1.5f, Tags = new string[] { "alpha", "beta" })]
                 public class Widget<T> : IWidget
                 {
+                    public const string Caption = "Windows Ω";
+                    public const float Scale = -1.5f;
+                    public const double Offset = 0.25;
                     public string Name => "widget";
                     public int Value { get; set; }
                     public event WidgetHandler Changed;

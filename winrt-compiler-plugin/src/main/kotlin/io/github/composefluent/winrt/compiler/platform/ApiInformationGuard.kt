@@ -20,7 +20,7 @@ import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
-private val contractId = runtimeAnnotation("WinRTContractVersion")
+internal val contractId = runtimeAnnotation("WinRTContractVersion")
 private val enumConstantId = runtimeAnnotation("WinRTEnumConstant")
 private const val API_INFORMATION = "Windows.Foundation.Metadata.ApiInformation"
 private val eventId = runtimeAnnotation("WinRTEvent")

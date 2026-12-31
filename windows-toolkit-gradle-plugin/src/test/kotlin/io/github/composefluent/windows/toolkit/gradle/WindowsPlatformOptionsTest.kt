@@ -27,6 +27,7 @@ class WindowsPlatformOptionsTest {
             val jvmArgs = tasks.named<KotlinJvmCompile>("compileKotlinWinuiJvm").get().compilerOptions.freeCompilerArgs
             val nativeArgs = tasks.named<KotlinNativeCompile>("compileKotlinMingwX64").get().compilerOptions.freeCompilerArgs
             windows {
+                application.applicationModel = io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel.UWP
                 xaml.minimumWindowsVersion = "10.0.20348.0"
                 application.minWindowsVersion = providers.gradleProperty("appMinimum")
             }
@@ -35,6 +36,7 @@ class WindowsPlatformOptionsTest {
                 @get:Input abstract val nativeOptions: ListProperty<String>
                 @TaskAction fun run() {
                     for (options in listOf(jvmOptions, nativeOptions)) {
+                        check("plugin:io.github.composefluent.winrt.compiler:applicationModel=UWP" in options.get())
                         val minimum = options.get().single { it.startsWith("plugin:io.github.composefluent.winrt.compiler:minWindowsVersion=") }
                         println("checked " + minimum.substringAfterLast('='))
                     }

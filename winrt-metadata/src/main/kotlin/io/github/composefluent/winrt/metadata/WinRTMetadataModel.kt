@@ -117,6 +117,7 @@ data class WinRTFieldDefinition(
     val isBlittable: Boolean = false,
     val typeSignature: WinRTTypeRef? = null,
     override val customAttributes: List<WinRTCustomAttributeDefinition> = emptyList(),
+    val constantStringValue: String? = null,
 ) : WinRTAttributedDefinition {
     val type: WinRTTypeRef
         get() = typeSignature ?: WinRTTypeRef.fromDisplayName(typeName)

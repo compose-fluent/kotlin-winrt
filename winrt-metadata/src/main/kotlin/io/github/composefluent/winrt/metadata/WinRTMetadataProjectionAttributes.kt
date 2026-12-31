@@ -16,11 +16,12 @@ class WinRTMetadataProjectionAttributeResolver {
     fun resolve(
         definition: WinRTAttributedDefinition,
         enablePlatformAttributes: Boolean = true,
-    ): List<WinRTProjectedAttributeDescriptor> = resolve(
-        definition.customAttributes,
-        enablePlatformAttributes,
-        (definition as? WinRTTypeDefinition)?.availability?.contractVersion?.platformVersion,
-    )
+    ): List<WinRTProjectedAttributeDescriptor> {
+        val migrated = definition.previousContractVersions.isNotEmpty()
+        val platform = if (migrated) definition.introductionContracts.singleOrNull()?.platformVersion
+            else (definition as? WinRTTypeDefinition)?.availability?.contractVersion?.platformVersion
+        return resolve(definition.customAttributes, enablePlatformAttributes && (!migrated || platform != null), platform)
+    }
 
     fun resolve(
         attributes: List<WinRTCustomAttributeDefinition>,

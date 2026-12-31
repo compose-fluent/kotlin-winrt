@@ -123,6 +123,7 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
     override val pluginId: String = PLUGIN_ID
     override val pluginOptions: Collection<AbstractCliOption> = XamlSemanticOptions.options + XamlLibraryOptions.options + listOf(
         WindowsPlatformOptions.minimum,
+        WindowsPlatformOptions.applicationModel,
         CliOption("compilationSources", "<path>", "Live Kotlin source inventory for incremental compilation", false),
         CliOption(
             optionName = "metadataIndex",
@@ -247,6 +248,8 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             configuration.put(COMPILER_SUPPORT_MANIFEST_KEY, value)
         } else if (option.optionName == "compilerSupportClassOutputDirectory") {
             configuration.put(COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY, value)
+        } else if (option.optionName == WindowsPlatformOptions.applicationModel.optionName) {
+            WindowsPlatformOptions.setApplicationModel(configuration, value)
         } else if (option.optionName == WindowsPlatformOptions.minimum.optionName) {
             WindowsPlatformOptions.setMinimum(configuration, value)
         } else if (option.optionName == "isolatedProjection") {

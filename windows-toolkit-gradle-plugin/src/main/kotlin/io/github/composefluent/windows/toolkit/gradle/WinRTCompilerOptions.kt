@@ -163,7 +163,10 @@ internal fun addWinRTCompilerPluginOptions(
                     "projectionSupportMode=external",
                 )
             }
-            authoringOptions + projectionSupportOptions
+            val modelOptions = if (!taskNameOwnsStaticProjectionSupport(taskName) &&
+                windows.application.applicationModel.get() == WindowsApplicationModel.UWP
+            ) listOf("applicationModel=UWP") else emptyList()
+            authoringOptions + projectionSupportOptions + modelOptions
     }.zip(platformOption) { entries, platform -> entries + platform }
     if (pluginOptions == null) {
         freeCompilerArgs.addAll(options.map { entries -> entries.flatMap { option ->

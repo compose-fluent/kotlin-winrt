@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.metadata
 
+internal const val WINDOWS_FOUNDATION_METADATA_RANGE = "Windows.Foundation.Metadata.RangeAttribute"
 internal const val WINDOWS_FOUNDATION_METADATA_CONTRACT_VERSION = "Windows.Foundation.Metadata.ContractVersionAttribute"
 internal const val WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION = "Windows.Foundation.Metadata.PreviousContractVersionAttribute"
 internal const val WINDOWS_FOUNDATION_METADATA_VERSION = "Windows.Foundation.Metadata.VersionAttribute"
@@ -63,7 +64,7 @@ val WinRTAttributedDefinition.isExperimental: Boolean
     get() = attribute("Windows.Foundation.Metadata.ExperimentalAttribute") != null
 
 val WinRTAttributedDefinition.featureStage: Long?
-    get() = attribute("Windows.Foundation.Metadata.FeatureAttribute")?.fixedArguments?.enumOrIntegralAt(0)
+    get() = attribute("Windows.Foundation.Metadata.FeatureAttribute")?.fixedArguments?.firstNotNullOfOrNull { it.enumOrIntegralValue() }
 
 val WinRTAttributedDefinition.isDualApiPartition: Boolean
     get() = attribute("Windows.Foundation.Metadata.DualApiPartitionAttribute") != null
@@ -81,8 +82,11 @@ val WinRTParameterDefinition.lengthIs: Int?
     get() = attribute("Windows.Foundation.Metadata.LengthIsAttribute")?.fixedArguments?.integralAt(0)?.toInt()
 
 val WinRTParameterDefinition.range: IntRange?
+    get() = (this as WinRTAttributedDefinition).range
+
+val WinRTAttributedDefinition.range: IntRange?
     get() {
-        val args = attribute("Windows.Foundation.Metadata.RangeAttribute")?.fixedArguments ?: return null
+        val args = attribute(WINDOWS_FOUNDATION_METADATA_RANGE)?.fixedArguments ?: return null
         val min = args.integralAt(0)?.toInt() ?: return null
         val max = args.integralAt(1)?.toInt() ?: return null
         return min..max
@@ -100,6 +104,62 @@ val WinRTAttributedDefinition.contractVersions: List<WinRTContractVersionMetadat
 val WinRTAttributedDefinition.previousContractVersions: List<WinRTContractVersionMetadata>
     get() = (this as? WinRTTypeDefinition)?.availability?.previousContractVersions.orEmpty().ifEmpty {
         customAttributes.contractMetadata(WINDOWS_FOUNDATION_METADATA_PREVIOUS_CONTRACT_VERSION)
+    }
+
+/** Contract migrations describe alternative introductions, independent of explicit OS requirements. */
+val WinRTAttributedDefinition.introductionContracts: List<WinRTContractVersionMetadata>
+    get() {
+        val precise = (this as? WinRTTypeDefinition)?.availability?.contractVersion
+        val current = contractVersions.map { entry ->
+            precise?.takeIf { it.contractName == entry.contractName && it.version == entry.version } ?: entry
+        }
+        val previous = previousContractVersions
+        if (previous.isEmpty()) return current
+        val alternatives = (current + previous).map { entry ->
+            val platform = entry.platformVersion ?: entry.contractName?.let { getContractPlatform(it, entry.majorVersion) }
+                ?: return emptyList() // An unmapped alternative cannot establish a minimum.
+            entry.copy(platformVersion = platform)
+        }
+        return listOf(alternatives.minBy { entry ->
+            entry.platformVersion!!.split('.').fold(0L) { acc, part ->
+                (acc shl 16) + (part.toUShortOrNull()?.toLong() ?: return emptyList())
+            }
+        })
+    }
+
+val WinRTAttributedDefinition.featureName: String?
+    get() = attribute("Windows.Foundation.Metadata.FeatureAttribute")?.let { feature ->
+        feature.fixedArguments.filterIsInstance<WinRTCustomAttributeValue.StringValue>().firstOrNull()?.stringValue
+            ?: feature.namedArguments.firstOrNull { it.name == "Name" }?.value?.stringValue
+    }
+
+val WinRTAttributedDefinition.dualApiVersion: Long?
+    get() = attribute("Windows.Foundation.Metadata.DualApiPartitionAttribute")?.fixedArguments?.enumOrIntegralAt(0)
+
+val WinRTTypeDefinition.threadingName: String?
+    get() = when (availability.threadingModel ?: attribute("Windows.Foundation.Metadata.ThreadingAttribute")
+        ?.fixedArguments?.enumOrIntegralAt(0)) {
+        1L -> "STA"
+        2L -> "MTA"
+        3L -> "Both"
+        else -> null
+    }
+
+val WinRTTypeDefinition.pressureName: String?
+    get() {
+        val pressure = attribute("Windows.Foundation.Metadata.GCPressureAttribute")
+        return when (pressure?.namedArguments?.firstOrNull()?.value?.enumOrIntegralValue()
+            ?: pressure?.fixedArguments?.enumOrIntegralAt(0)) {
+            0L -> "Low"
+            1L -> "Medium"
+            2L -> "High"
+            else -> when (gcPressureAmount) {
+                12_000 -> "Low"
+                120_000 -> "Medium"
+                1_200_000 -> "High"
+                else -> null
+            }
+        }
     }
 
 enum class WinRTMetadataParameterCategory {

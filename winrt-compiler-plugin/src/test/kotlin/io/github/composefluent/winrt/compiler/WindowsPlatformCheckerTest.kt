@@ -48,6 +48,81 @@ class WindowsPlatformCheckerTest {
         return text
     }
 
+    @Test fun direct_mta_activation_checks_the_resolved_scope_and_nearest_lambda() {
+        val output = compile("""
+            package io.github.composefluent.winrt.runtime
+            class RuntimeScope {
+                companion object { fun initializeMultiThreaded(block: () -> Unit) = block() }
+            }
+            object Other { fun initializeMultiThreaded(block: () -> Unit) = block() }
+            @WinRTThreading("STA") class View
+            fun run() {
+                RuntimeScope.initializeMultiThreaded {
+                    View()
+                    Other.initializeMultiThreaded { View() }
+                }
+                Other.initializeMultiThreaded { View() }
+            }
+        """, emptyList())
+        assertEquals(output, 1, output.lines().count { "[WINRT_STA_ACTIVATION]" in it })
+    }
+
+    @Test fun binary_winmd_semantics_are_checked_without_requiring_a_minimum() {
+        val library = temp.newFolder()
+        compile("""
+            package sample
+            import io.github.composefluent.winrt.runtime.*
+            @WinRTThreading("STA") class Window
+            @WinRTThreading("Both") class Agile
+            @WinRTContractVersion("Windows.Foundation.DesktopApiContract", 65536L) class Desktop
+            @WinRTContractVersion("Windows.Foundation.DesktopApiContract", 65536L)
+            @WinRTDualApiPartition class Dual
+            @WinRTContractVersion("Windows.Foundation.UniversalApiContract", 983040L)
+            @WinRTContractVersion("Windows.Foundation.FoundationContract", 65536L)
+            @WinRTSupportedOSPlatform("Windows10.0.10240.0")
+            class Migrated {
+                @WinRTRange(-1, 4) var level = 0
+                @WinRTFeature("Preview", "DisabledByDefault") fun preview() {}
+                fun set(@WinRTRange(1, 5) count: Int) {}
+            }
+            @WinRTFeature("Retired", "AlwaysDisabled") class Retired
+        """, output = library)
+        val use = """
+            import sample.*
+            import io.github.composefluent.winrt.runtime.RuntimeScope
+            const val LIMIT = 5
+            fun run(dynamic: Int) {
+                val item = Migrated()
+                item.set(count = LIMIT + 1)
+                item.set(1)
+                item.set(dynamic)
+                item.level = LIMIT
+                item.level = -1
+                item.preview()
+                Retired()
+                Desktop()
+                Dual()
+                Window()
+                RuntimeScope.initializeMultithreaded().use {
+                    Window()
+                    Agile()
+                    listOf(1).forEach { Window() }
+                }
+            }
+        """
+        val output = compile(use, listOf("applicationModel=UWP"), library)
+        fun count(id: String) = output.lines().count { "[$id]" in it }
+        assertEquals(output, 2, count("WINRT_OUT_OF_RANGE"))
+        assertEquals(output, 2, count("WINRT_DISABLED_FEATURE"))
+        assertTrue(output, "Preview is DisabledByDefault" in output)
+        assertTrue(output, "Retired is AlwaysDisabled" in output)
+        assertEquals(output, 1, count("WINRT_STA_ACTIVATION"))
+        assertEquals(output, 1, count("WINRT_DESKTOP_ONLY"))
+        val desktop = compile(use, library = library)
+        assertWarnings(desktop)
+        assertFalse(desktop, "WINRT_DESKTOP_ONLY" in desktop)
+    }
+
     private fun assertWarnings(text: String, vararg expected: String) {
         val warnings = text.lineSequence().filter { "[$diagnostic]" in it }.toList()
         assertEquals(text, expected.size, warnings.size)

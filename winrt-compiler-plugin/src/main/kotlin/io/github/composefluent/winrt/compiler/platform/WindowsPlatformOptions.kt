@@ -32,6 +32,14 @@ internal data class WindowsVersion(val major: Int, val minor: Int, val build: In
 internal object WindowsPlatformOptions {
     val minimum = CliOption("minWindowsVersion", "<major.minor.build.revision>",
         "Minimum Windows version for WinRT API availability checks", required = false)
+    val applicationModel = CliOption("applicationModel", "<UWP|Desktop>", "Windows application model", required = false)
+    private val uwpKey = CompilerConfigurationKey<Boolean>("kotlin-winrt UWP application")
+
+    fun setApplicationModel(configuration: CompilerConfiguration, value: String) {
+        if (value != "UWP" && value != "Desktop") throw CliOptionProcessingException("Invalid applicationModel '$value'")
+        configuration.put(uwpKey, value == "UWP")
+    }
+
     val isolated = CompilerConfigurationKey<Boolean>("kotlin-winrt isolated projection")
     private val minimumKey = CompilerConfigurationKey<WindowsVersion>("kotlin-winrt minimum Windows version")
 
@@ -44,12 +52,11 @@ internal object WindowsPlatformOptions {
     fun registrar(configuration: CompilerConfiguration): FirExtensionRegistrar? {
         if (configuration[isolated] == true) return null
         val version = configuration[minimumKey]
+        val uwp = configuration[uwpKey] == true
         return object : FirExtensionRegistrar() {
             override fun ExtensionRegistrarContext.configurePlugin() {
                 +FirAdditionalCheckersExtension.Factory { ProjectionCastCheckers(it) }
-                if (version != null) {
-                    +FirAdditionalCheckersExtension.Factory { WindowsPlatformCheckers(it, version) }
-                }
+                +FirAdditionalCheckersExtension.Factory { WindowsPlatformCheckers(it, version, uwp) }
             }
         }
     }

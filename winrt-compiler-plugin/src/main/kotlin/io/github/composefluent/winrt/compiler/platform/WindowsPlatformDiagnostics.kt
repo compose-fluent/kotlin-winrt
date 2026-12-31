@@ -4,6 +4,8 @@ import org.jetbrains.kotlin.diagnostics.KtDiagnosticFactoryToRendererMap
 import org.jetbrains.kotlin.diagnostics.KtDiagnosticsContainer
 import org.jetbrains.kotlin.diagnostics.rendering.BaseDiagnosticRendererFactory
 import org.jetbrains.kotlin.diagnostics.rendering.CommonRenderers
+import org.jetbrains.kotlin.diagnostics.warning1
+import org.jetbrains.kotlin.diagnostics.warning2
 import org.jetbrains.kotlin.diagnostics.warning3
 import org.jetbrains.kotlin.diagnostics.warning4
 import org.jetbrains.kotlin.psi.KtElement
@@ -14,6 +16,12 @@ internal object WindowsPlatformDiagnostics : KtDiagnosticsContainer() {
 
     private object Messages : BaseDiagnosticRendererFactory() {
         override val MAP by KtDiagnosticFactoryToRendererMap("WinRT") {
+            it.put(WINRT_DISABLED_FEATURE, "Windows feature {0} is {1}. Check feature availability before use.",
+                CommonRenderers.STRING, CommonRenderers.STRING)
+            it.put(WINRT_OUT_OF_RANGE, "WinRT argument {0} is outside the allowed range {1}.",
+                CommonRenderers.STRING, CommonRenderers.STRING)
+            it.put(WINRT_STA_ACTIVATION, "Activate {0} on an STA thread outside this MTA scope.", CommonRenderers.STRING)
+            it.put(WINRT_DESKTOP_ONLY, "Desktop-only WinRT type {0} is unavailable to UWP applications.", CommonRenderers.STRING)
             it.put(WINRT_UNSAFE_PROJECTION_CAST,
                 "WinRT cast to {0} using ''{1}'' is not projection-safe; use WinRT projection cast helpers instead.",
                 CommonRenderers.STRING, CommonRenderers.STRING, CommonRenderers.EMPTY)
@@ -25,6 +33,10 @@ internal object WindowsPlatformDiagnostics : KtDiagnosticsContainer() {
     }
 
     // Use only Analysis API portable parameters across the IDE compiler plugin classloader.
+    val WINRT_DISABLED_FEATURE by warning2<KtElement, String, String>()
+    val WINRT_OUT_OF_RANGE by warning2<KtElement, String, String>()
+    val WINRT_STA_ACTIVATION by warning1<KtElement, String>()
+    val WINRT_DESKTOP_ONLY by warning1<KtElement, String>()
     val WINRT_UNSAFE_PROJECTION_CAST by warning3<KtElement, String, String, Boolean>()
     val WINRT_API_REQUIRES_HIGHER_WINDOWS_VERSION by warning4<KtElement, String, String, String, List<String>>()
 }

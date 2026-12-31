@@ -113,7 +113,7 @@ object WinRTMetadataModelCodec {
 
     fun cacheKey(files: List<Path>): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v2|ordered-content-v1".toByteArray(Charsets.UTF_8))
+        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v3|ordered-content-v1".toByteArray(Charsets.UTF_8))
         val fileDigest = MessageDigest.getInstance("SHA-256")
         // Match loadDiscoveredFiles' merge order and delimit inputs with fixed-width hashes.
         for (file in files) {
