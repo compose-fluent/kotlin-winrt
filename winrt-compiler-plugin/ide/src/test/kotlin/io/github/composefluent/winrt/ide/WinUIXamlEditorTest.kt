@@ -26,6 +26,29 @@ import java.nio.file.Path
 /** Uses the real XML completion/PSI pipeline and the existing WinMD writer/loader. */
 @OptIn(KaAllowAnalysisOnEdt::class)
 class WinUIXamlEditorTest : BasePlatformTestCase() {
+    fun testUidResourcesAcrossLanguages() {
+        val resources = listOf("en-US", "fr-FR").map { language ->
+            myFixture.addFileToProject("Strings/$language/Labels.resw",
+                """<root><data name="Foo.Text"/><data name="Foo.ToolTip"/><data name="Food.Text"/></root>""")
+        }
+        myFixture.configureByText("Complete.xaml",
+            """<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Uid="Fo<caret>"/>""")
+        val variants = allowAnalysisOnEdt { myFixture.completeBasic().orEmpty().map { it.lookupString } }
+        assertTrue(variants.toString(), variants.containsAll(listOf("Foo", "Food")))
+        val file = myFixture.configureByText("Uid.xaml",
+            """<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Uid="Foo"/>""") as XmlFile
+        val uid = file.rootTag!!.getAttribute("x:Uid")!!.valueElement!!
+        val refs = io.github.composefluent.winrt.ide.resources.WinRTResourceReferences
+        assertEquals(4, refs.reference(uid)!!.multiResolve(false).size)
+        assertEquals(setOf("Foo", "Food"), refs.uidEntries(file).map { it.value.substringBefore('.') }.toSet())
+        allowAnalysisOnEdt { RenameProcessor(project, uid, "Heading", false, false).run() }
+        assertTrue(file.text.contains("Heading"))
+        for (resource in resources) {
+            assertTrue(resource.text, resource.text.contains("Heading.Text") && resource.text.contains("Heading.ToolTip"))
+            assertTrue(resource.text.contains("Food.Text"))
+        }
+    }
+
     private var root: Path? = null
 
     fun testSdkNamesAreNotRejectedBeforeMetadataButUnknownNamesRemainErrorsAfterLoading() {

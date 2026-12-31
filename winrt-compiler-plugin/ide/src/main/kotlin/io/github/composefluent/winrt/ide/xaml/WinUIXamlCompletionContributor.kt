@@ -25,6 +25,12 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                 }
                 val attribute = value.parent as? XmlAttribute ?: return
                 val tag = attribute.parent
+                if (WinUIXamlSymbols.isDirective(attribute, "Uid")) {
+                    io.github.composefluent.winrt.ide.resources.WinRTResourceReferences.uidEntries(file)
+                        .map { it.value.substringBefore('.') }.distinct().filter(String::isNotBlank)
+                        .forEach { result.addElement(LookupElementBuilder.create(it)) }
+                    return
+                }
                 val binding = WinUIXamlBindingAnalysis.forValue(value)
                 if (binding != null) {
                     val offset = parameters.offset - value.textRange.startOffset

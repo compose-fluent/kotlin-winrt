@@ -136,7 +136,7 @@ private class WinUIXamlAttributeDescriptor(private val tag: XmlTag, private val 
     override fun init(element: PsiElement?) = Unit
     override fun getDeclaration(): PsiElement? = WinUIXamlAttributeAnalysis.forName(tag, attributeName)?.targets?.firstOrNull()
         ?: tag.getAttribute(attributeName)?.takeIf {
-            member != null || !attributeName.contains(':') && tag.namespace.substringBefore('?') in sdkXamlNamespaces &&
+            WinUIXamlSymbols.isDirective(it, "Uid") || member != null || !attributeName.contains(':') && tag.namespace.substringBefore('?') in sdkXamlNamespaces &&
                 WinUIXamlSymbols.catalog(tag.containingFile) == null
         }
     override fun isRequired() = false
