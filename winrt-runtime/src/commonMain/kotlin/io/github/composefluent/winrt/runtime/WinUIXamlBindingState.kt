@@ -2,6 +2,28 @@
 
 package io.github.composefluent.winrt.runtime
 
+/** Controls compiled bindings on a XAML page. Use on the page's UI thread. */
+interface WinUIXamlBindings {
+    /** Evaluate all bindings and start tracking, including after [stopTracking]. */
+    fun initialize()
+    /** Re-evaluate even OneTime bindings and resume tracking. */
+    fun update()
+    /** Detach change listeners without disconnecting the page or its event handlers. */
+    fun stopTracking()
+    /** Page paths are statically rooted at the page. Any [root], including null, requests
+     * a refresh without replacing the page, its DataContext or template data items. */
+    fun setDataRoot(root: Any?)
+}
+
+@InternalWinRTApi
+fun winUIXamlPageBindings(state: WinUIXamlBindingState, evaluate: (Boolean) -> Unit): WinUIXamlBindings =
+    object : WinUIXamlBindings {
+        override fun initialize() = update()
+        override fun update() = state.updateAll(evaluate)
+        override fun stopTracking() = state.stopTracking()
+        override fun setDataRoot(root: Any?) = update()
+    }
+
 /**
  * Per-instance tracking owned by generated compiled bindings. XamlCompiler's
  * CSharpPagePass2 Initialize/Update/StopTracking owns the same lifecycle;

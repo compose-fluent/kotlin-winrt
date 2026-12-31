@@ -138,6 +138,18 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             if (page.hasCompiledBindings()) {
+                properties[xamlHandleName.asString()]?.getter?.takeIf {
+                    it.returnType.classOrNull == pluginContext.referenceClass(xamlHandleId)
+                }?.let { handle ->
+                    handle.body = DeclarationIrBuilder(pluginContext, handle.symbol).irBlockBody {
+                        val receiver = requireNotNull(handle.dispatchReceiverParameter)
+                        +irReturn(irCall(runtime("winUIXamlPageBindings")).apply {
+                            arguments[0] = irCall(requireNotNull(properties.getValue(xamlBindingStateName.asString()).getter).symbol)
+                                .apply { dispatchReceiver = irGet(receiver) }
+                            arguments[1] = xamlFunctionReference(pluginContext, function(xamlUpdateBindingsName), irGet(receiver))
+                        })
+                    }
+                }
                 val bindingProperty = properties.getValue(xamlBindingStateName.asString())
                 val bindingField = requireNotNull(bindingProperty.backingField)
                 val bindingClass = requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner

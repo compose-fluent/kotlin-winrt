@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.fir.toFirResolvedTypeRef
 import org.jetbrains.kotlin.fir.plugin.*
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.symbols.impl.*
+import org.jetbrains.kotlin.fir.scopes.getProperties
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.*
 
@@ -40,6 +41,8 @@ internal val xamlBindingsLoadingName = Name.identifier("_kotlinXamlBindingsLoadi
 internal val xamlBindingsUnloadedName = Name.identifier("_kotlinXamlBindingsUnloaded")
 internal val xamlDesignBindingsName = Name.identifier("updateDesignBindings")
 internal val xamlStopDesignBindingsName = Name.identifier("stopDesignBindings")
+internal val xamlHandleName = Name.identifier("bindings")
+internal val xamlHandleId = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinUIXamlBindings"))
 internal val xamlRefreshBindingsName = Name.identifier("updateBindings")
 internal val xamlBindingScopeId = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinUIXamlBindingScope"))
 internal val xamlBindingScopeOwnerId = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinUIXamlBindingScopeOwner"))
@@ -84,7 +87,10 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
     FirDeclarationGenerationExtension(session) {
     override fun getCallableNamesForClass(classSymbol: FirClassSymbol<*>, context: MemberGenerationContext): Set<Name> {
         val page = pages[classSymbol.classId] ?: return emptySet()
-        return page.connections.mapNotNull { it.storageName()?.let(Name::identifier) }.toSet() +
+        val exposeHandle = page.hasCompiledBindings() &&
+            context.declaredScope?.getProperties(xamlHandleName).isNullOrEmpty()
+        return (if (exposeHandle) setOf(xamlHandleName) else emptySet()) +
+            page.connections.mapNotNull { it.storageName()?.let(Name::identifier) }.toSet() +
             page.properties.map { Name.identifier(it.name) } +
             page.properties.filterNot { it.isReadOnly }.map { it.eventStorageName() } +
             page.properties.flatMap { it.eventFunctions() } +
@@ -112,6 +118,10 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
             }.symbol)
         }
         val element = page.connections.singleOrNull { it.storageName() == name.asString() }
+        if (element == null && name == xamlHandleName && page.hasCompiledBindings()) {
+            return listOf(createMemberProperty(owner, XamlDeclarationKey, name,
+                xamlHandleId.createConeType(session), hasBackingField = false).symbol)
+        }
         val state = name == xamlStateName
         val type = if (state) xamlStateId else if (name == xamlBindingStateName) xamlBindingStateId
             else if (name == xamlConnectionStateName) xamlConnectionStateId

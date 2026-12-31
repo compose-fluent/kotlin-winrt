@@ -137,7 +137,11 @@ class XamlSemanticExportTest {
                     WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child",
                         scopeId = 1, bindings = listOf(binding, boundEvent))))
             val schema = WinUIXamlDeclarations.SCHEMA_VERSION
-            val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema, listOf(page), emptyList()))
+            fun collision(name: String, field: String) = page.copy(className = "probe.$name", resourcePath = "$name.xaml",
+                connections = listOf(WinUIXamlConnectionDeclaration(1, control, field, location, emptyList(),
+                    elementName = field, scopeId = 1, bindings = listOf(binding))))
+            val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema,
+                listOf(page, collision("UserPage", "child"), collision("NamedPage", "bindings")), emptyList()))
             val input = File(root, "declarations.json").apply { writeText(declarations) }
             val plan = File(root, "final.json").apply {
                 writeText(buildJsonObject {
@@ -193,6 +197,10 @@ class XamlSemanticExportTest {
                 @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package probe
                 import microsoft.ui.xaml.controls.Page
+                class UserPage : Page() { val bindings = "user"; val title = "test" }
+                class NamedPage : Page() { val title = "test" }
+                fun verifyUser(page: UserPage): String = page.bindings
+                fun verifyName(page: NamedPage): Page = page.bindings
                 class MainPage : Page() {
                     var title = "normal"
                     var starts = 0
@@ -213,6 +221,14 @@ class XamlSemanticExportTest {
                     val staleBinding = original.activated!!
                     staleBinding.invoke(original, null)
                     check(page.activations == 1)
+                    page.bindings.initialize()
+                    check(original.text == "normal")
+                    page.bindings.stopTracking()
+                    page.title = "refresh"
+                    page.bindings.update()
+                    check(original.text == "refresh")
+                    page.title = "normal"
+                    page.bindings.setDataRoot(null)
                     page.updateBindings()
                     check(original.text == "normal")
                     val stale = original.callback!!

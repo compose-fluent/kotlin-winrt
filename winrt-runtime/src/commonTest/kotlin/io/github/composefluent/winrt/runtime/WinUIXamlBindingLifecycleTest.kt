@@ -14,6 +14,39 @@ import kotlin.test.assertTrue
 class WinUIXamlBindingLifecycleTest {
     @OptIn(InternalWinRTApi::class)
     @Test
+    fun page_handle_pauses_and_restarts_change_notifications() {
+        val state = WinUIXamlBindingState()
+        val listeners = mutableSetOf<() -> Unit>()
+        var updates = 0
+        var token = 0L
+        fun evaluate(initial: Boolean) {
+            updates++
+            val listener = { state.update(::evaluate) }
+            listeners += listener
+            state.trackEvent(this, listener) { _, handler -> listeners.remove(handler) }
+            state.trackProperty(this, "Text", ++token) { _, _, id -> assertEquals(token, id) }
+        }
+        val handle = winUIXamlPageBindings(state, ::evaluate)
+        handle.initialize()
+        listeners.single()()
+        assertEquals(2, updates)
+        handle.stopTracking()
+        assertTrue(listeners.isEmpty())
+        handle.update()
+        listeners.single()()
+        assertEquals(4, updates)
+        handle.stopTracking()
+        handle.initialize()
+        handle.setDataRoot(null)
+        assertEquals(6, updates)
+        state.close()
+        handle.update()
+        assertTrue(listeners.isEmpty())
+        assertEquals(6, updates)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
     fun delayed_updates_and_deferred_assignments_belong_to_the_original_mount() {
         val mounted = WinRTLifetime()
         val other = WinRTLifetime()
