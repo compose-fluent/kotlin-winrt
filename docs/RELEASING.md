@@ -46,7 +46,9 @@ Run this separate check only for a planned publication of prebuilt bindings. Ins
 ./.github/scripts/publish-release.ps1 -Tag v0.2.0 -Mode Verify -Artifacts Prebuilt
 ```
 
-The tag workflow leaves this matrix out. `-Artifacts Prebuilt` selects only the SDK, Windows.UI.Xaml, WebView2 and Windows App SDK projections. Their versions follow the metadata baselines in [gradle.properties](../gradle.properties). Check for existing coordinates before using `-Mode Publish`. A newer core tag can still select an already published projection version.
+The tag workflow leaves this matrix out. `-Artifacts Prebuilt` selects the Windows SDK, Windows.UI.Xaml, WebView2 and Windows App SDK projections. The `windows-app-sdk` aggregate depends on `windows-webview2` and seven separately published `windows-app-sdk-*` modules (`interactive-experiences`, `foundation`, `widgets`, `ai`, `ml`, `search` and `winui`).
+
+Projection versions follow the metadata baselines in [gradle.properties](../gradle.properties). Check for existing coordinates before using `-Mode Publish`. A newer core tag can still select an already published projection version.
 
 ## Kotlin Archive publications
 

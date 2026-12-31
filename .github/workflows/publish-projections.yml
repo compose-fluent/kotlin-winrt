@@ -20,7 +20,7 @@ on:
           - 'snapshot'
           - 'release'
       releaseTag:
-        description: 'kotlin-winrt release tag used for release projection dependencies, for example v0.1.0; required when publicationKind is release'
+        description: 'kotlin-winrt release tag used for release projection dependencies, for example v0.2.0; required when publicationKind is release'
         required: false
         default: ''
       windowsAppSdkVersion:
@@ -44,6 +44,17 @@ jobs:
     name: Publish Prebuilt Projections
     runs-on: windows-2022
     timeout-minutes: 360
+    env:
+      DESKTOP_PROJECTIONS: >-
+        :winrt-projections:windows-webview2
+        :winrt-projections:windows-app-sdk-interactive-experiences
+        :winrt-projections:windows-app-sdk-foundation
+        :winrt-projections:windows-app-sdk-widgets
+        :winrt-projections:windows-app-sdk-ai
+        :winrt-projections:windows-app-sdk-ml
+        :winrt-projections:windows-app-sdk-search
+        :winrt-projections:windows-app-sdk-winui
+        :winrt-projections:windows-app-sdk
 
     steps:
       - name: Checkout
@@ -139,8 +150,10 @@ jobs:
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}"
             "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}"
           ) + $releaseArgs
-          Invoke-ProjectionCompile ":winrt-projections:windows-app-sdk:compileKotlinJvm" $windowsAppSdkArgs
-          Invoke-ProjectionCompile ":winrt-projections:windows-app-sdk:compileKotlinMingwX64" $windowsAppSdkArgs
+          foreach ($module in ($env:DESKTOP_PROJECTIONS -split '\s+')) {
+            Invoke-ProjectionCompile "${module}:compileKotlinJvm" $windowsAppSdkArgs
+            Invoke-ProjectionCompile "${module}:compileKotlinMingwX64" $windowsAppSdkArgs
+          }
 
       - name: Verify Projection Publications Locally
         shell: pwsh
@@ -167,8 +180,9 @@ jobs:
               --no-configuration-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $desktopTasks = $env:DESKTOP_PROJECTIONS -split '\s+' | ForEach-Object { "${_}:publishToMavenLocal" }
           .\gradlew.bat `
-            :winrt-projections:windows-app-sdk:publishToMavenLocal `
+            @desktopTasks `
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}" `
             "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}" `
             $releaseArgs `
@@ -227,8 +241,9 @@ jobs:
               --no-configuration-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $desktopTasks = $env:DESKTOP_PROJECTIONS -split '\s+' | ForEach-Object { "${_}:publishAllPublicationsToMavenCentralRepository" }
           .\gradlew.bat `
-            :winrt-projections:windows-app-sdk:publishAllPublicationsToMavenCentralRepository `
+            @desktopTasks `
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}" `
             "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}" `
             $releaseArgs `

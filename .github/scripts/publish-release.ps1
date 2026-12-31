@@ -37,7 +37,15 @@ try {
     # Check the dependent desktop projections before the full SDK matrix so
     # missing compile references fail as soon as the default SDK is available.
     $desktopProjectionTasks = @(
-        ":winrt-projections:windows-webview2:$task", ":winrt-projections:windows-app-sdk:$task"
+        ":winrt-projections:windows-webview2:$task"
+        ":winrt-projections:windows-app-sdk-interactive-experiences:$task"
+        ":winrt-projections:windows-app-sdk-foundation:$task"
+        ":winrt-projections:windows-app-sdk-widgets:$task"
+        ":winrt-projections:windows-app-sdk-ai:$task"
+        ":winrt-projections:windows-app-sdk-ml:$task"
+        ":winrt-projections:windows-app-sdk-search:$task"
+        ":winrt-projections:windows-app-sdk-winui:$task"
+        ":winrt-projections:windows-app-sdk:$task"
     )
     if ($Mode -eq 'Verify') {
         Invoke-ReleaseGradle $desktopProjectionTasks
@@ -52,7 +60,7 @@ try {
             "-PkotlinWinRT.projections.windowsSdkVersion=$($sdk.Trim())"
         )
     }
-    # WebView2 is a public dependency of the App SDK artifact and must be published too.
+    # Publish desktop projections after their SDK dependencies.
     if ($Mode -eq 'Publish') {
         Invoke-ReleaseGradle $desktopProjectionTasks
     }
