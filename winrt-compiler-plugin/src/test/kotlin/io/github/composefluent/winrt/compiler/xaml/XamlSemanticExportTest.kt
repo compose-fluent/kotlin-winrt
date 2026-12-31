@@ -495,6 +495,10 @@ class XamlSemanticExportTest {
                     class Nested
                 }
                 @Deprecated("removed", level = DeprecationLevel.ERROR) class Removed
+                class LabelExtension : microsoft.ui.xaml.markup.MarkupExtension() {
+                    var label = "default"
+                    override fun provideValue(): Any? = label
+                }
                 @Deprecated("legacy") class Legacy { var text = "legacy" }
                 class NoActivation @Deprecated("removed", level = DeprecationLevel.ERROR) constructor()
                 enum class Choice { Current, @Deprecated("removed", level = DeprecationLevel.HIDDEN) Removed }
@@ -520,11 +524,23 @@ class XamlSemanticExportTest {
                     }
                 }
             """.trimIndent()) }
-            val metadata = File(root, "metadata.tsv").apply { writeText("") }
+            val projection = File(root, "Markup.kt").apply { writeText("""
+                package microsoft.ui.xaml.markup
+                open class MarkupExtension {
+                    protected open fun provideValue(): Any? = null
+                    fun __winrtAuthoringInvokeProvideValue(): Any? = provideValue()
+                }
+            """.trimIndent()) }
+            val authoring = File(root, "Authoring.kt").apply { writeText("""
+                package io.github.composefluent.winrt.projections.support
+                internal object WinRTAuthoringTypeDetailsRegistrar { fun register() {} }
+            """.trimIndent()) }
+            val extensionBase = "Microsoft.UI.Xaml.Markup.MarkupExtension"
+            val metadata = File(root, "metadata.tsv").apply { writeText("$extensionBase\tRuntimeClass\t\tSystem.Object\n") }
             val attributes = File(root, "Attributes.winmd").toPath()
             // Only declaring-assembly identity is needed from this metadata fixture.
             WinRTPortableExecutableMetadataWriter.writeXamlSchemaWinmd("Attributes", listOf(
-                "Windows.Foundation.Metadata.CreateFromStringAttribute", "Windows.Foundation.IReference`1",
+                extensionBase, "Windows.Foundation.Metadata.CreateFromStringAttribute", "Windows.Foundation.IReference`1",
                 "Windows.Foundation.Collections.IVector`1", "Windows.Foundation.Collections.IMap`2"
             ).map { WinUIXamlApplicationTypeDescriptor(it, isActivatable = false) }, emptyMap(), attributes, emptyMap())
             val references = File(root, "references.txt").apply { writeText(attributes.toString()) }
@@ -536,7 +552,7 @@ class XamlSemanticExportTest {
                     "xamlLibraryReferences" to references.absolutePath,
                     "xamlLibraryCompile" to combined.toString()) else emptyMap()
                 val arguments = listOf("-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
-                    "-d", File(root, destination).absolutePath) + sources.map { it.absolutePath } +
+                    "-d", File(root, destination).absolutePath) + (sources + projection + authoring).map { it.absolutePath } +
                     (if (export) listOf("-Xplugin=${System.getProperty("winrt.test.fullPluginJar")}") else emptyList()) +
                     options.flatMap { (key, value) -> listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$key=$value") }
                 val diagnostics = ByteArrayOutputStream()
@@ -547,8 +563,9 @@ class XamlSemanticExportTest {
             assertFalse("Schema-only compilation must not emit library bytecode",
                 File(root, "export").walkTopDown().any { it.isFile && it.extension == "class" })
             val types = WinRTMetadataLoader.load(File(schema, "KotlinXaml.winmd").toPath()).namespaces.flatMap { it.types }
-            assertEquals(setOf("probe.Legacy", "probe.Model", "probe.NoActivation", "probe.Choice"),
+            assertEquals(setOf("probe.LabelExtension", "probe.Legacy", "probe.Model", "probe.NoActivation", "probe.Choice"),
                 types.map { it.qualifiedName }.toSet())
+            assertEquals(extensionBase, types.single { it.name == "LabelExtension" }.baseTypeName)
             val model = types.single { it.name == "Model" }
             assertEquals(setOf("current", "readOnly", "optional", "values", "mapping", "numbers"), model.properties.map { it.name }.toSet())
             assertTrue(model.properties.single { it.name == "readOnly" }.isReadOnly)
@@ -577,6 +594,11 @@ class XamlSemanticExportTest {
                 val registry = Class.forName("io.github.composefluent.winrt.runtime.WinUIAuthoredTypeMetadata")
                 val definitions = registry.getDeclaredField("definitions").apply { isAccessible = true }.get(null)
                 val get = definitions.javaClass.getMethod("get", Any::class.java)
+                val extension = get.invoke(definitions, "probe.LabelExtension") as io.github.composefluent.winrt.runtime.WinUIXamlTypeDefinition
+                assertEquals(extensionBase, extension.baseName)
+                val label = requireNotNull(extension.activate).invoke()
+                requireNotNull(extension.members.getValue("label").set).invoke(label, "custom")
+                assertEquals("custom", label.javaClass.superclass.getMethod("__winrtAuthoringInvokeProvideValue").invoke(label))
                 val definition = get.invoke(definitions, "probe.Model") as io.github.composefluent.winrt.runtime.WinUIXamlTypeDefinition
                 val instance = requireNotNull(definition.activate).invoke()
                 val current = definition.members.getValue("current")

@@ -8,6 +8,43 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WinUIAuthoredTypeMetadataTest {
+    private open class ExtensionBase {
+        open fun provideValue(): Any? = null
+    }
+    private class Extension : ExtensionBase() {
+        override fun provideValue() = "provided"
+    }
+
+    @Test
+    fun markup_extensions_activate_even_without_sdk_metadata() {
+        for (framework in listOf("Microsoft.UI.Xaml", "Windows.UI.Xaml")) {
+            try {
+                registerWinUIXamlTypeDefinition(WinUIXamlTypeDefinition(
+                    Extension::class, "Test.Extension", "$framework.Markup.MarkupExtension",
+                    baseType = ExtensionBase::class, activate = { Extension() }, isWinRTComponent = false,
+                ))
+                val pointer = WinUIAuthoredTypeMetadata.tryCreate("Test.Extension") { PlatformAbi.nullPointer }
+                IUnknownReference(pointer.asRawComPtr(), WinUIXamlInterfaceIds.IXamlType).use { type ->
+                    PlatformAbi.confinedScope().use { scope ->
+                        val result = PlatformAbi.allocatePointerSlot(scope)
+                        for (slot in listOf(11, 13)) {
+                            PlatformAbi.writeInt8(result, 0)
+                            HResult(ComVtableInvoker.invokeArgs(type.pointer, slot, result)).requireSuccess()
+                            assertEquals(1, PlatformAbi.readInt8(result).toInt())
+                        }
+                        HResult(ComVtableInvoker.invokeArgs(type.pointer, 19, result)).requireSuccess()
+                        IUnknownReference(PlatformAbi.readPointer(result).asRawComPtr()).use { instance ->
+                            val extension = WinRTObjectMarshaller.fromAbi(instance.pointer.asRawAddress()) as ExtensionBase
+                            assertEquals("provided", extension.provideValue())
+                        }
+                    }
+                }
+            } finally {
+                WinUIAuthoredTypeMetadata.clearForTests()
+            }
+        }
+    }
+
     private class DerivedControl
     private open class Model(var title: String = "initial") { val readOnly: String get() = "fixed" }
     private class DerivedModel : Model()
