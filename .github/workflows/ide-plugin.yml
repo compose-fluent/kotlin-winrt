@@ -193,7 +193,7 @@ jobs:
           | as-canary-263 | Android Studio Stingray 2 Canary 2 / 2026.3.2.2 |
 
           Install the matching ZIP through Settings > Plugins > Install Plugin from Disk.
-          Each package includes the project toolchain and default application icons.
+          Each package includes the Gradle Wrapper and default application icons. The wizard resolves Kotlin WinRT from Maven Central and falls back to the built-in version if lookup fails.
           Includes editable XAML Preview and Hot Reload for JVM and Kotlin/Native development runs.
           Native code changes rebuild and restart with recoverable UI state; production artifacts disable development transports.
 

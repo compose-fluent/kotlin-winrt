@@ -2,7 +2,45 @@
 
 ## Unreleased
 
-- Kotlin 2.5.0 is the default for the Gradle build and IDE project wizard. Kotlin 2.4.0 and 2.4.20 have matching compiler plugin and bootstrap lowering artifacts.
+## [0.2.0]
+
+### Kotlin APIs and compatibility
+
+- Kotlin 2.5.0 is the default for Gradle builds and new IDE projects. Kotlin 2.4.0 and 2.4.20 each have matching compiler plugin and call-site lowering artifacts. Published Native libraries retain the Kotlin/Native 2.4.0 ABI.
+- Generated APIs now expose non-null collections, event arguments and async operations where supported. Callers can drop redundant `!!` checks, and the compiler can fuse direct `.await()` calls on non-null operations.
+- Register a `DependencyProperty` with reified types and dispatch work with `DispatcherQueue.enqueueAsync`. Projected structs gain operators and presets, and flags support Kotlin's `in` operator through `contains`.
+- Convert between `IBuffer` and byte arrays on JVM and Native. New stream and XAML extensions simplify common I/O and UI code.
+
+### WinMD and K2 diagnostics
+
+- Projections carry deprecation information from `Deprecated`. K2 FIR uses `ContractVersion` and `PreviousContractVersion` to warn about APIs newer than the project's `minWindowsVersion` in Gradle and the IDE.
+- Metadata analysis now covers `Feature`, `Range`, `Threading`, `DualApiPartition`, `GCPressure`, `MarshalingBehavior` and `Variant`/`HasVariant`. Diagnostics flag cases such as out-of-range constants and unsafe WinRT casts. The IDE offers quick-fixes for unsafe casts.
+- XAML tooling reads control contracts, `MUXPropertyDefaultValue` for designer defaults and `IndependentlyAnimatable` for animation checks. Companion WinMD XML documentation feeds generated KDoc and IDE Quick Documentation.
+
+### Runtime and build tools
+
+- `RuntimeScope` manages runtime lifetime and the unified `WinAppHostScope` manages WinUI hosting. JVM foreign function calls capture `GetLastError` at the call boundary. Hosting fixes cover packaged and self-contained Windows App SDK deployments.
+- Narrower R8 keep rules allow more unused value types and flags to shrink. The runtime defers optional interface IDs, Native demand slicing includes less unused code, and `Color` formatting no longer pulls in `HexFormat`.
+- Kotlin Gradle Plugin 2.5.0 supports opt-in Kotlin Archive (KAR) publication and consumption. The release keeps the legacy multiplatform format for Kotlin 2.4.x consumers. A Kotlin Toolchain 0.15.0 plugin and sample generate WinMD bindings for JVM and `mingwX64`.
+- The toolkit upgrades WinApp CLI to 0.9.0, adds Azure Trusted Signing and supports newer Windows SDK and Windows App SDK selections with a matching `GenXbf`.
+
+### IDE plugins
+
+- Separate ZIPs target IntelliJ IDEA 2026.3, Android Studio Rabbit 3 (2026.2) and Stingray 2 Canary 2 (2026.3). The plugin leaves `until-build` open. Later IDE builds may still require compatibility updates.
+- Redesigned Jewel panels include the XAML workspace and Toolbox. Packaged XAML Preview now passes the host environment through correctly and cleans up idle sessions. Hot Reload adds an explicit application reload that resets state.
+- The New Project Wizard adds UWP/Native and UWP Control Library templates and a Gradle or Kotlin Toolchain choice. It looks up stable Kotlin WinRT versions on Maven Central with 0.2.0 as the minimum and fallback. ZIPs include the Gradle Wrapper and default icons in place of a bundled project toolchain (about 10.9 MiB for a local build). Gradle still needs access to the selected artifacts.
+
+### Downloads and requirements
+
+- The three signed x64 Gallery packages are WinUI 3 for JVM and Native and UWP for Native. Install one WinUI 3 variant at a time because they share an application identity. UWP has a separate identity. Framework-dependent WinUI 3 packages require the matching Windows App Runtime.
+- Downloads also include three IDE ZIPs, `winui-gallery-signing.cer` and `SHA256SUMS.txt`. Verify the checksums and signer before installation.
+- Use version `0.2.0` for core libraries and the Windows toolkit on Maven Central. Prebuilt projections retain their metadata versions. Source builds require Windows x64, JDK 25, the Windows SDK and MSVC C++ tools.
+
+### Release boundaries
+
+WinRT support covers the implemented JVM and `mingwX64` APIs. WinUI Preview and Hot Reload are development features. Unsupported edits can require a rebuild and restart. UWP source builds use a UWP-specific XAML compiler. The UWP Gallery targets Native only. JVM startup in AppContainer remains blocked.
+
+[Source and setup instructions](https://github.com/compose-fluent/kotlin-winrt/tree/v0.2.0).
 
 ## [0.1.0]
 

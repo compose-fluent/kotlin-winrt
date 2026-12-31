@@ -153,7 +153,7 @@ mapping rules; they are not independently generated projection owners.
 
 Every published identity must include the complete schema, projection shape, runtime ABI
 and compiler protocol version tuple. Unversioned or partially versioned identities require
-rebuilding with the current toolkit; there is no 0.1.0 migration path. A projection
+rebuilding with the current toolkit. A projection
 compilation also reads ABI constants from the resolved contracts and runtime implementation
 libraries, rejecting missing or incompatible markers. Overriding the runtime dependency
 therefore cannot bypass validation by keeping a newer toolkit installed.
@@ -374,13 +374,13 @@ source offsets. Packed and unpacked headers are supported. Compiler, runtime ABI
 protocol and projection-shape versions participate in the contract; the producer release version
 is recorded separately. WinMD versions and generator implementation fingerprints remain distinct.
 
-Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.1.0-SNAPSHOT`.
+Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.2.0-SNAPSHOT`.
 
 The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Only projects using the runtime directly need to declare it themselves.
 
 ```kotlin
 dependencies {
-    implementation("io.github.compose-fluent:winrt-runtime-jvm:0.1.0")
+    implementation("io.github.compose-fluent:winrt-runtime-jvm:0.2.0")
 }
 ```
 
@@ -393,7 +393,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.compose-fluent:winrt-runtime:0.1.0")
+            implementation("io.github.compose-fluent:winrt-runtime:0.2.0")
         }
     }
 }
@@ -408,7 +408,7 @@ The following example targets both `mingwX64` and JVM.
 ```kotlin
 plugins {
     kotlin("multiplatform")
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.2.0"
 }
 
 kotlin {
@@ -433,7 +433,7 @@ For a JVM-only project:
 ```kotlin
 plugins {
     kotlin("jvm")
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.2.0"
 }
 
 windows {
@@ -535,7 +535,7 @@ dependencies {
 }
 ```
 
-Projection artifact versions follow their metadata baseline. Snapshot projection builds append the kotlin-winrt snapshot suffix, for example `10.0.26100.0-kotlin-winrt-0.1.0-SNAPSHOT`.
+Projection artifact versions follow their metadata baseline. Snapshot projection builds append the kotlin-winrt snapshot suffix, for example `10.0.26100.0-kotlin-winrt-0.2.0-SNAPSHOT`.
 
 The WebView2 Core projection is a separate artifact, matching the `Microsoft.Web.WebView2` NuGet boundary. The Windows App SDK projection depends on it publicly and owns the WinUI `Microsoft.UI.Xaml.Controls.WebView2` control, so applications using the App SDK coordinate receive both surfaces without duplicate generated classes.
 
@@ -749,7 +749,7 @@ Enable the application model only in the final executable app module:
 ```kotlin
 plugins {
     kotlin("multiplatform")
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.2.0"
 }
 
 kotlin {

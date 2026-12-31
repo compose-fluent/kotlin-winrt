@@ -125,11 +125,11 @@ to `.cswinrt`; IDE UI and analysis adapters do not own ABI behavior.
 
 ## CI and GitHub releases
 
-Project tags such as `v0.1.0` call this workflow as part of the combined
-[project release](../../.github/workflows/release.yml). Those ZIPs bundle and select
-the matching stable Maven toolchain (`0.1.0`) and are attached alongside the Gallery
-packages. The standalone `ide-v*` path below retains its independent snapshot
-toolchain.
+Project tags such as `v0.2.0` call this workflow as part of the combined
+[project release](../../.github/workflows/release.yml). The ZIPs include the Gradle Wrapper
+and default application icons. The wizard looks up stable Kotlin WinRT releases
+on Maven Central and uses the project release version as its minimum and fallback.
+Standalone `ide-v*` builds use the built-in default instead.
 
 The [IDE Plugin workflow](../../.github/workflows/ide-plugin.yml) builds on Windows with JDK 25. Pull requests and
 `master` commits run the platform/editor/FIR tests, verify plugin structure and
@@ -149,7 +149,7 @@ adapter compile against the same downloaded SDK. To download another validated
 SDK locally, pass `-PkotlinWinRT.ide.sdkVersion=<version>` together with the
 variant/cache options. `-PkotlinWinRT.ide.path` still overrides downloads.
 
-Push a tag such as `ide-v0.1.0` or `ide-v0.1.0-beta.1` to build and publish a
+Push a tag such as `ide-v0.2.0` or `ide-v0.2.0-beta.1` to build and publish a
 GitHub Release after all three variants pass. Alternatively run **IDE Plugin**
 manually with an existing release tag; leaving `release_tag` empty only uploads
 snapshot artifacts. Prerelease tags create prereleases. The workflow uses the
@@ -158,9 +158,7 @@ signing or Marketplace credentials are needed. Existing releases are not
 overwritten.
 
 Release assets are named `kotlin-winrt-ide-<version>-<variant>.zip` alongside
-`SHA256SUMS.txt`. The plugin descriptor carries that release version; the
-portable project toolchain retains its separately versioned bundled snapshot
-publications. Install the ZIP matching your IDE through **Settings > Plugins >
+`SHA256SUMS.txt`. The plugin descriptor carries that release version. Install the ZIP matching your IDE through **Settings > Plugins >
 Install Plugin from Disk**.
 
 From the repository root, run the same checks against installed SDKs in sequence.
@@ -169,13 +167,13 @@ CI, omit `-LocalIdePath` and use the corresponding downloaded version above.
 
 ```powershell
 ./.github/scripts/build-ide-plugin.ps1 -Variant idea-263 `
-  -SdkVersion 2026.3.1 -Version 0.1.0-SNAPSHOT `
+  -SdkVersion 2026.3.1 -Version 0.2.0-SNAPSHOT `
   -LocalIdePath 'D:/Program Files/JetBrains IDEA'
 ./.github/scripts/build-ide-plugin.ps1 -Variant as-262 `
-  -SdkVersion 2026.2.2 -Version 0.1.0-SNAPSHOT `
+  -SdkVersion 2026.2.2 -Version 0.2.0-SNAPSHOT `
   -LocalIdePath 'D:/Program Files/Android Studio'
 ./.github/scripts/build-ide-plugin.ps1 -Variant as-canary-263 `
-  -SdkVersion 2026.3.1.5 -Version 0.1.0-SNAPSHOT `
+  -SdkVersion 2026.3.1.5 -Version 0.2.0-SNAPSHOT `
   -LocalIdePath 'D:/Program Files/Android Studio Canary'
 ```
 
@@ -367,8 +365,7 @@ the shared projection ownership in `.cswinrt/src/Projections`. Both project and
 module wizards select JVM and mingwX64 by default and require at least one target.
 Selecting mingwX64 produces a Kotlin Multiplatform module with shared Kotlin,
 XAML and AppX resources in `src/winuiMain`; JVM-only modules retain `src/main`.
-The shared SDK module uses the same targets as the new project. The bundled
-toolchain includes both JVM and mingwX64 runtime and authoring publications.
+The shared SDK module uses the same targets as the new project.
 WinUI applications include `App.xaml` with `XamlControlsResources` merged into
 the application dictionary. `MainWindow.xaml` uses the project's display name
 as its title and declares `MicaBackdrop` through `Window.SystemBackdrop`.
