@@ -36,6 +36,14 @@ data class WinUIXamlPageDeclaration(
 )
 
 @Serializable
+data class WinUIXamlApiInformation(
+    @SerialName("MemberName") val memberName: String,
+    @SerialName("UniqueName") val uniqueName: String,
+    @SerialName("Inverted") val inverted: Boolean = false,
+    @SerialName("Parameters") val parameters: List<String> = emptyList(),
+)
+
+@Serializable
 data class WinUIXamlPropertyDeclaration(
     @SerialName("Name") val name: String,
     @SerialName("TypeName") val typeName: String,
@@ -48,6 +56,7 @@ data class WinUIXamlPropertyDeclaration(
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class WinUIXamlConnectionDeclaration(
     @SerialName("Id") val id: Int,
     @SerialName("TypeName") val typeName: String,
@@ -64,9 +73,14 @@ data class WinUIXamlConnectionDeclaration(
     @SerialName("IsUnloadableRoot") val isUnloadableRoot: Boolean = false,
     @SerialName("Children") val children: List<Int> = emptyList(),
     @SerialName("Bindings") val bindings: List<WinUIXamlBindingDeclaration> = emptyList(),
+    @SerialName("FieldModifier") @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fieldModifier: String? = null,
+    @SerialName("ApiInformation") @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val apiInformation: WinUIXamlApiInformation? = null,
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class WinUIXamlBindingDeclaration(
     @SerialName("Name") val name: String,
     @SerialName("DeclaringTypeName") val declaringTypeName: String,
@@ -85,6 +99,8 @@ data class WinUIXamlBindingDeclaration(
     @SerialName("FallbackValue") val fallbackValue: WinUIXamlBindingExpression? = null,
     @SerialName("TargetNullValue") val targetNullValue: WinUIXamlBindingExpression? = null,
     @SerialName("UpdateSourceTrigger") val updateSourceTrigger: String? = null,
+    @SerialName("ApiInformation") @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val apiInformation: WinUIXamlApiInformation? = null,
 )
 
 /** Syntax exported by XamlCompiler's BindingPath parser; it is never interpreted at runtime. */
@@ -99,12 +115,15 @@ data class WinUIXamlBindingExpression(
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class WinUIXamlEventDeclaration(
     @SerialName("Name") val name: String,
     @SerialName("HandlerName") val handlerName: String,
     @SerialName("DeclaringTypeName") val declaringTypeName: String,
     @SerialName("DelegateTypeName") val delegateTypeName: String,
     @SerialName("Location") val location: WinUIXamlSourceLocation,
+    @SerialName("ApiInformation") @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val apiInformation: WinUIXamlApiInformation? = null,
 )
 
 @Serializable
@@ -124,9 +143,9 @@ object WinUIXamlDeclarations {
         return sourceFingerprint(contract(Json.encodeToJsonElement(connection)).toString())
     }
 
-    const val SCHEMA_VERSION = 3
+    const val SCHEMA_VERSION = 4
     private val json = Json { encodeDefaults = true }
-    private val supportedFeatures = setOf("named-elements", "events", "compiled-bindings", "templates", "phased-bindings", "deferred-elements", "properties")
+    private val supportedFeatures = setOf("named-elements", "events", "compiled-bindings", "templates", "phased-bindings", "deferred-elements", "properties", "field-modifier", "conditionals")
 
     data class CompilerOutput(val document: JsonObject, val index: WinUIXamlDeclarationIndex)
 
@@ -186,7 +205,25 @@ object WinUIXamlDeclarations {
         val paths = index.resources + index.pages.map { it.resourcePath }
         paths.forEach(::validateResourcePath)
         require(paths.map { it.lowercase(java.util.Locale.ROOT) }.distinct().size == paths.size) { "Duplicate XAML resource path." }
+        val queries = mutableMapOf<String, WinUIXamlApiInformation>()
         for (page in index.pages) {
+            fun validateQuery(query: WinUIXamlApiInformation?) {
+                if (query == null) return
+                require(index.schemaVersion >= 4 && "conditionals" in page.features) { "Missing XAML conditionals feature." }
+                val args = query.parameters
+                require(query.uniqueName.isNotBlank() && args.none { it.isBlank() } && when (query.memberName) {
+                    "IsTypePresent" -> args.size == 1
+                    "IsMethodPresent" -> args.size == 2 || args.size == 3 && args.last().toUIntOrNull() != null
+                    "IsApiContractPresent" -> args.size in 2..3 && args.drop(1).all { it.toUShortOrNull() != null }
+                    "IsPropertyPresent", "IsReadOnlyPropertyPresent", "IsWriteablePropertyPresent",
+                    "IsEventPresent", "IsEnumNamedValuePresent" -> args.size == 2
+                    else -> false
+                }) { "Invalid XAML API query: $query" }
+                val positive = query.copy(inverted = false)
+                require(queries.putIfAbsent(query.uniqueName, positive)?.let { it == positive } != false) {
+                    "Conflicting XAML API queries for ${query.uniqueName}."
+                }
+            }
             require(page.className.isNotBlank() && page.baseTypeName.isNotBlank()) { "Missing XAML class or base type." }
             require(page.sourceHash.isEmpty() || Regex("[0-9a-f]{64}").matches(page.sourceHash)) { "Invalid XAML source fingerprint in ${page.resourcePath}." }
             require(page.features.all { it in supportedFeatures }) { "Unsupported Kotlin XAML features: ${page.features - supportedFeatures}" }
@@ -216,10 +253,18 @@ object WinUIXamlDeclarations {
                 require(!connection.canBeInstantiatedLater || "deferred-elements" in page.features) { "Missing deferred-elements feature." }
                 require(connection.children.distinct().size == connection.children.size &&
                     connection.children.all { child -> child != connection.id && page.connections.any { it.id == child } }) { "Invalid deferred child connection." }
+                connection.fieldModifier?.let {
+                    require(index.schemaVersion >= 4 && "field-modifier" in page.features &&
+                        connection.fieldName != null && it in setOf("public", "internal", "private", "protected")) {
+                        "Invalid XAML field modifier '$it' in ${page.resourcePath}."
+                    }
+                }
+                validateQuery(connection.apiInformation)
                 validateLocation(connection.location)
                 require(connection.events.map { it.name }.distinct().size == connection.events.size) { "Duplicate XAML event." }
                 for (event in connection.events) {
                     require(listOf(event.name, event.handlerName, event.declaringTypeName, event.delegateTypeName).all(String::isNotBlank)) { "Incomplete XAML event in ${page.resourcePath}." }
+                    validateQuery(event.apiInformation)
                     validateLocation(event.location)
                 }
                 require(connection.bindings.map { it.name }.distinct().size == connection.bindings.size) { "Duplicate compiled binding." }
@@ -231,6 +276,7 @@ object WinUIXamlDeclarations {
                     require(!binding.isLoad || connection.isUnloadableRoot) { "x:Load binding has no unloadable element." }
                     validateExpression(binding.expression)
                     listOfNotNull(binding.bindBack, binding.fallbackValue, binding.targetNullValue).forEach(::validateExpression)
+                    validateQuery(binding.apiInformation)
                     validateLocation(binding.location)
                 }
             }
