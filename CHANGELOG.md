@@ -4,43 +4,44 @@
 
 ## [0.2.0]
 
-### Kotlin APIs and compatibility
+### Breaking Changes
 
-- Kotlin 2.5.0 is the default for Gradle builds and new IDE projects. Kotlin 2.4.0 and 2.4.20 each have matching compiler plugin and call-site lowering artifacts. Published Native libraries retain the Kotlin/Native 2.4.0 ABI.
-- Generated APIs now expose non-null collections, event arguments and async operations where supported. Callers can drop redundant `!!` checks, and the compiler can fuse direct `.await()` calls on non-null operations.
-- Register a `DependencyProperty` with reified types and dispatch work with `DispatcherQueue.enqueueAsync`. Projected structs gain operators and presets, and flags support Kotlin's `in` operator through `contains`.
-- Convert between `IBuffer` and byte arrays on JVM and Native. New stream and XAML extensions simplify common I/O and UI code.
+- **Runtime and hosting.** Use `RuntimeScope.singleThreaded { … }` or `RuntimeScope.multiThreaded { … }` for the current thread and `WinAppHostScope.run { … }` for application hosting. Initialization now fails if COM reports an incompatible apartment mode (`RPC_E_CHANGED_MODE`). `WindowsAppSdkBootstrap` and `WindowsAppSdkLauncherSupport` were removed. The JVM helper `WinAppLauncherSupport` is marked `@InternalWinRTApi`.
+- **WinUI and UWP names.** Update references to the 0.1.0 Gradle types `WinRTXamlConfiguration` and `CompileWinRTXamlTask` to `WinUIXamlConfiguration` and `CompileWinUIXamlTask`. The task name `generateWinRTXamlApplicationHeader` is unchanged. Code using interim `WinUi` or `Uwp` spellings should use `XamlFramework.WinUI`, `XamlFramework.UWP` and `WindowsApplicationModel.UWP`. The Gallery moved its UWP sources and manifest from `src/winui2Main` to `src/uwpMain`.
+- **Generated declarations.** Review overrides and callbacks after regenerating bindings. Selected collections, event arguments, async operations, `CompositionObject.compositor` and compositor factory results are now non-null. Other WinRT references, including collection elements that can contain null, now preserve nullability. Eligible WinMD constant fields are emitted as Kotlin `const val` declarations.
+- **Kotlin versions.** Builds and new IDE projects default to Kotlin 2.5.0. Kotlin 2.4.0 and 2.4.20 remain supported through version-specific compiler plugin and call-site lowering artifacts. Match both artifacts to your compiler if you select them manually.
+- **IDE templates.** New projects resolve Kotlin/WinRT from Maven Central. IDE ZIPs no longer bundle `.kotlin-winrt/toolchain/repository`. For locally published builds, enable `mavenLocal()` under Advanced in the project wizard.
+- **Compiler diagnostics.** WinMD `Deprecated` now produces Kotlin deprecation warnings. K2 FIR compares `ContractVersion` and `PreviousContractVersion` with `minWindowsVersion` and warns about unsafe WinRT casts, unsupported `Variant` arguments, constants outside the declared `Range` and thread crossings prohibited by `MarshalingBehavior`. Previously unchecked calls can fail builds that treat warnings as errors.
 
-### WinMD and K2 diagnostics
+### New Features
 
-- Projections carry deprecation information from `Deprecated`. K2 FIR uses `ContractVersion` and `PreviousContractVersion` to warn about APIs newer than the project's `minWindowsVersion` in Gradle and the IDE.
-- Metadata analysis now covers `Feature`, `Range`, `Threading`, `DualApiPartition`, `GCPressure`, `MarshalingBehavior` and `Variant`/`HasVariant`. Diagnostics flag cases such as out-of-range constants and unsafe WinRT casts. The IDE offers quick-fixes for unsafe casts.
-- XAML tooling reads control contracts, `MUXPropertyDefaultValue` for designer defaults and `IndependentlyAnimatable` for animation checks. Companion WinMD XML documentation feeds generated KDoc and IDE Quick Documentation.
+- Build and package native UWP apps with `Windows.UI.Xaml` and WinUI 2 controls. The project wizard includes UWP/Native and UWP Control Library templates. The UWP Gallery demonstrates activation, notifications and background tasks.
+- Register dependency properties with reified types, dispatch work with `DispatcherQueue.enqueueAsync` and test flags with Kotlin’s `in` operator. Projected structs gain operators and presets.
+- Convert between `IBuffer` and byte arrays on JVM and Native. New stream and XAML extensions simplify I/O and UI code.
+- Publish and consume Kotlin Archives (KAR) with Kotlin Gradle Plugin 2.5.0 on an opt-in basis. A Kotlin Toolchain 0.15.0 plugin and sample generate WinMD bindings for JVM and `mingwX64`.
+- The Windows toolkit adds Azure Trusted Signing. The IDE adds unsafe-cast quick-fixes and an explicit Hot Reload action that restarts the application with fresh state.
 
-### Runtime and build tools
+### Improvements
 
-- `RuntimeScope` manages runtime lifetime and the unified `WinAppHostScope` manages WinUI hosting. JVM foreign function calls capture `GetLastError` at the call boundary. Hosting fixes cover packaged and self-contained Windows App SDK deployments.
-- Narrower R8 keep rules allow more unused value types and flags to shrink. The runtime defers optional interface IDs, Native demand slicing includes less unused code, and `Color` formatting no longer pulls in `HexFormat`.
-- Kotlin Gradle Plugin 2.5.0 supports opt-in Kotlin Archive (KAR) publication and consumption. The release keeps the legacy multiplatform format for Kotlin 2.4.x consumers. A Kotlin Toolchain 0.15.0 plugin and sample generate WinMD bindings for JVM and `mingwX64`.
-- The toolkit upgrades WinApp CLI to 0.9.0, adds Azure Trusted Signing and supports newer Windows SDK and Windows App SDK selections with a matching `GenXbf`.
+- The compiler can fuse direct `.await()` calls on non-null WinRT operations. The runtime defers optional interface IDs, Native builds include less unused projection code and narrower R8 rules allow more unused value types and flags to be removed.
+- Companion WinMD XML documentation feeds generated KDoc and IDE Quick Documentation. The IDE refreshes the XAML workspace and Toolbox and uses metadata for designer defaults and animation checks.
+- The toolkit upgrades WinApp CLI to 0.9.0 and supports newer Windows SDK and Windows App SDK versions with a matching `GenXbf`.
 
-### IDE plugins
+### Bug and Issue Fixes
 
-- Separate ZIPs target IntelliJ IDEA 2026.3, Android Studio Rabbit 3 (2026.2) and Stingray 2 Canary 2 (2026.3). The plugin leaves `until-build` open. Later IDE builds may still require compatibility updates.
-- Redesigned Jewel panels include the XAML workspace and Toolbox. Packaged XAML Preview now passes the host environment through correctly and cleans up idle sessions. Hot Reload adds an explicit application reload that resets state.
-- The New Project Wizard adds UWP/Native and UWP Control Library templates and a Gradle or Kotlin Toolchain choice. It looks up stable Kotlin WinRT versions on Maven Central with 0.2.0 as the minimum and fallback. ZIPs include the Gradle Wrapper and default icons in place of a bundled project toolchain (about 10.9 MiB for a local build). Gradle still needs access to the selected artifacts.
+- [#33](https://github.com/compose-fluent/kotlin-winrt/issues/33) — Concurrent first WinRT calls could corrupt `WinRTTypeRegistry`. Registry and projection bootstrap now synchronize registration, and a case-folded name/IID index provides average O(1) lookup ([#35](https://github.com/compose-fluent/kotlin-winrt/pull/35), [#37](https://github.com/compose-fluent/kotlin-winrt/pull/37)).
+- [#31](https://github.com/compose-fluent/kotlin-winrt/issues/31) — `IVector<ChainValidationResult>.add` on `HttpBaseProtocolFilter.ignorableServerCertificateErrors` no longer fails with `E_INVALIDARG`. Enum `valueType` adapters pass raw ABI integer values ([#34](https://github.com/compose-fluent/kotlin-winrt/pull/34), [#37](https://github.com/compose-fluent/kotlin-winrt/pull/37)).
+- [#26](https://github.com/compose-fluent/kotlin-winrt/issues/26) — `generateWinRTXamlApplicationHeader` now passes WinMD paths in a response file via `--reference-list`, avoiding the Windows command-line limit caused by one `--reference` argument per file ([#28](https://github.com/compose-fluent/kotlin-winrt/pull/28)).
+- Fixed Windows App SDK staging for self-contained deployments and corrected host environment propagation and idle session cleanup in packaged XAML Preview.
 
-### Downloads and requirements
+### Downloads and Requirements
 
-- The three signed x64 Gallery packages are WinUI 3 for JVM and Native and UWP for Native. Install one WinUI 3 variant at a time because they share an application identity. UWP has a separate identity. Framework-dependent WinUI 3 packages require the matching Windows App Runtime.
-- Downloads also include three IDE ZIPs, `winui-gallery-signing.cer` and `SHA256SUMS.txt`. Verify the checksums and signer before installation.
-- Use version `0.2.0` for core libraries and the Windows toolkit on Maven Central. Prebuilt projections retain their metadata versions. Source builds require Windows x64, JDK 25, the Windows SDK and MSVC C++ tools.
+- Download the signed x64 WinUI 3 Gallery (JVM or Native), UWP Gallery (Native), matching IDE ZIP, signing certificate and `SHA256SUMS.txt`. The WinUI 3 packages share an identity, so install one at a time. Framework-dependent packages need the matching Windows App Runtime.
+- Use `0.2.0` for core libraries and the Windows toolkit on Maven Central. Prebuilt projections retain their metadata versions. Source builds require Windows x64, JDK 25, the Windows SDK and MSVC C++ tools.
 
-### Release boundaries
+### Release Boundaries
 
-WinRT support covers the implemented JVM and `mingwX64` APIs. WinUI Preview and Hot Reload are development features. Unsupported edits can require a rebuild and restart. UWP source builds use a UWP-specific XAML compiler. The UWP Gallery targets Native only. JVM startup in AppContainer remains blocked.
-
-[Source and setup instructions](https://github.com/compose-fluent/kotlin-winrt/tree/v0.2.0).
+WinRT support covers the implemented JVM and `mingwX64` APIs. UWP uses a dedicated XAML compiler and targets Native because JVM startup remains blocked in AppContainer. XAML Preview and Hot Reload are development tools. Some edits require a rebuild and restart.
 
 ## [0.1.0]
 
