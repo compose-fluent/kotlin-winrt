@@ -24,6 +24,7 @@ import io.github.composefluent.winrt.ide.model.WinRTPreparedLaunch
 import io.github.composefluent.winrt.ide.debug.WinRTNativeDebugOwnership
 import io.github.composefluent.winrt.ide.debug.WinRTNativeDebugRestarter
 import io.github.composefluent.winrt.ide.project.*
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlCatalogService
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
 import io.github.composefluent.winrt.runtime.*

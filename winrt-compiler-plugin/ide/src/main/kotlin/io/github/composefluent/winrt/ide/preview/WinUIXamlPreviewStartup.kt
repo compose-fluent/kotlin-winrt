@@ -12,6 +12,8 @@ import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlHotReloadLaunchData
 import io.github.composefluent.winrt.ide.hotreload.WinRTStaticPreviewService
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import java.nio.file.Path
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,9 +31,7 @@ import io.github.composefluent.winrt.ide.hotreload.WinUIXamlHotReloadState
 import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol
 
 internal fun previewSourceModule(path: String, modules: List<WinRTModuleData>): WinRTModuleData? =
-    modules.filter { candidate -> runCatching {
-        Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(candidate.projectDirectory).toAbsolutePath().normalize())
-    }.getOrDefault(false) }.maxByOrNull { it.projectDirectory.length }
+    modules.filter { candidate -> withinSourceRoot(path, candidate.projectDirectory) }.maxByOrNull { it.projectDirectory.length }
 
 internal fun previewProjectLaunches(module: WinRTModuleData?, inherited: WinUIXamlHotReloadLaunchData?, static: Boolean) =
     (inherited?.let(::listOf) ?: module?.hotReloadLaunches.orEmpty())
@@ -96,9 +96,9 @@ internal class WinUIXamlPreviewStartup(private val project: Project, private val
  * tab or code-only editor calls this. The normal effect shares its session.
  */
 internal fun prepareSelectedXamlPreview(project: Project, path: String) {
-    val source = Path.of(path).toAbsolutePath().normalize()
+    val source = winRTSourcePath(Path.of(path))
     if (FileEditorManager.getInstance(project).selectedFiles.none {
-            Path.of(it.path).toAbsolutePath().normalize() == source }) return
+            winRTSourcePath(Path.of(it.path)) == source }) return
     val modules = project.service<WinRTProjectService>().modules.value
     val module = previewSourceModule(path, modules) ?: return
     val preferences = PropertiesComponent.getInstance(project)

@@ -6,6 +6,7 @@ import io.github.composefluent.windows.toolkit.gradle.toSafeRelativePath
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.gradle.WinRTPackageLayoutData
 import io.github.composefluent.winrt.ide.gradle.WinRTSourceSetData
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -30,15 +31,15 @@ object WinRTResourceCatalog {
         return runCatching {
             val root = JsonParser.parseString(Files.readString(report)).asJsonObject
             require(root["schemaVersion"].asInt == 1 && root["packageRootRelative"].asBoolean) { "Unsupported resource resolution report." }
+            val owners = modules.map { winRTSourcePath(Path.of(it.projectDirectory)) to it.projectPath }
             val entries = root["entries"].asJsonArray.map { value ->
                 val item = value.asJsonObject
                 val target = item["target"].asString.toSafeRelativePath("Resource report target").toString().replace('\\', '/')
                 val source = item["source"].asString
                 val archive = item["sourceArchive"]?.asString
-                val owner = modules.filter { candidate ->
-                    val path = Path.of(archive ?: source).toAbsolutePath().normalize()
-                    path.startsWith(Path.of(candidate.projectDirectory).toAbsolutePath().normalize())
-                }.maxByOrNull { it.projectDirectory.length }?.projectPath ?: item["origin"].asString
+                val path = winRTSourcePath(Path.of(archive ?: source))
+                val owner = owners.filter { path.startsWith(it.first) }.maxByOrNull { it.first.nameCount }?.second
+                    ?: item["origin"].asString
                 val overrides = item["overriddenSources"]?.asJsonArray?.map { it.asString }
                     ?: listOfNotNull(item["overriddenSource"]?.asString)
                 WinRTResourceEntry(target, source, owner, overrides, archive)

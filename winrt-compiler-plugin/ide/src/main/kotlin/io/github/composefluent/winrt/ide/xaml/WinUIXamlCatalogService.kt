@@ -13,6 +13,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
@@ -53,17 +54,13 @@ class WinUIXamlCatalogService(private val project: Project, private val scope: C
     }
 
     fun forFile(path: String): WinUIXamlCatalog? = compilations().firstNotNullOfOrNull { compilation ->
-        if (compilation.sourceRoots.any { root -> runCatching {
-                Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(root).toAbsolutePath().normalize())
-            }.getOrDefault(false) }) catalogs[compilation.inputFile] else null
-    } ?: project.service<WinRTProjectService>().modules.value.filter { module -> runCatching {
-        Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(module.projectDirectory).toAbsolutePath().normalize())
-    }.getOrDefault(false) }.maxByOrNull { it.projectDirectory.length }?.staticPreview?.let { catalogs[it.metadataReferencesFile] }
+        if (compilation.sourceRoots.any { root -> withinSourceRoot(path, root) }) catalogs[compilation.inputFile] else null
+    } ?: project.service<WinRTProjectService>().modules.value.filter { module ->
+        withinSourceRoot(path, module.projectDirectory)
+    }.maxByOrNull { it.projectDirectory.length }?.staticPreview?.let { catalogs[it.metadataReferencesFile] }
 
     internal fun eventsForFile(path: String): WinUIXamlPreviewEvents? = compilations().firstNotNullOfOrNull { compilation ->
-        if (compilation.sourceRoots.any { root -> runCatching {
-            Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(root).toAbsolutePath().normalize())
-        }.getOrDefault(false) }) previewEvents[compilation.inputFile] else null
+        if (compilation.sourceRoots.any { root -> withinSourceRoot(path, root) }) previewEvents[compilation.inputFile] else null
     }
 
     fun refresh() { loading?.cancel(); loading = scope.launch(Dispatchers.IO) { load() } }

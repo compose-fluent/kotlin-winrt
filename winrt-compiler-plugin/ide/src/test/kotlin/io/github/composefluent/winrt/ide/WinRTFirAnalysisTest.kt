@@ -22,6 +22,7 @@ import io.github.composefluent.winrt.ide.gradle.WinRTSourceSetData
 import io.github.composefluent.winrt.ide.gradle.WinRTTargetData
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlGeneratedNavigation
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlNameRenameHandler
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
@@ -161,6 +162,21 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         assertEquals(1, fixtureFacet!!.configuration.settings.compilerArguments!!.pluginClasspaths!!.size)
     }
 
+    fun testXamlSnapshotMatchesCanonicalEditorPathsEvenForMissingOutputs() {
+        // On Windows the imported temp root may contain an 8.3 user directory.
+        val imported = Files.createTempDirectory("winrt-ide-fir-").also { fixtureDirectory = it }
+        val markup = Files.createFile(imported.resolve("Shell.xaml"))
+        val editor = markup.toRealPath()
+        assertTrue(withinSourceRoot(editor.toString(), imported.toString()))
+        assertEquals(WinUIXamlSnapshotService.key(editor.toString()), WinUIXamlSnapshotService.key(markup.toString()))
+        Files.delete(markup)
+        assertTrue(withinSourceRoot(editor.toString(), imported.toString()))
+        val output = "build/xaml/declarations.json"
+        assertEquals(WinUIXamlSnapshotService.key(editor.parent.resolve(output).toString()),
+            WinUIXamlSnapshotService.key(imported.resolve(output).toString()))
+        assertFalse(withinSourceRoot(editor.resolveSibling("other.xaml").toString(), imported.resolve("src").toString()))
+    }
+
     fun testGeneratedNamesAndSupertypesUpdateAfterDeclarationSnapshotChanges() {
         val root = Files.createTempDirectory("winrt-ide-fir-").also { fixtureDirectory = it }
         val declarations = root.resolve("declarations.json")
@@ -237,6 +253,7 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         val renamedMarkup = PsiManager.getInstance(project).findFile(markupFile)!!
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("x:Name=\"Run\""))
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("ElementName=Run"))
+        snapshots.refresh() // A saved-index refresh must not discard the pending rename.
         // Rename queues a document harvest. This fixture has no XAMLC input, so
         // wait for its empty result before publishing the next compiler snapshot.
         val key = WinUIXamlSnapshotService.key(declarations.toString())

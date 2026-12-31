@@ -10,6 +10,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.limits.FileSizeLimit
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -52,7 +53,7 @@ class WinRTResourceIndex(private val project: Project, scope: CoroutineScope) : 
 
     internal fun forFile(path: String): WinRTResourceLookup? = lookups.filter { lookup ->
         val roots = listOf(lookup.module.projectDirectory) + lookup.module.xamlCompilations.flatMap { it.sourceRoots }
-        roots.any { runCatching { Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(it).toAbsolutePath().normalize()) }.getOrDefault(false) }
+        roots.any { withinSourceRoot(path, it) }
     }.maxByOrNull { it.module.projectDirectory.length }
 
     internal fun publish(next: List<WinRTResourceLookup>) {

@@ -27,6 +27,7 @@ import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTGradleTasks
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import io.github.composefluent.winrt.ide.ui.*
 import org.jetbrains.jewel.bridge.compose
 import org.jetbrains.jewel.ui.Orientation
@@ -77,21 +78,21 @@ internal object WinUIXamlFileCreation {
 
     fun context(project: Project, directory: PsiDirectory, kind: WinUIXamlFileKind): Context? {
         if (!directory.isValid || !directory.virtualFile.isWritable) return null
-        val path = Path.of(directory.virtualFile.path).toAbsolutePath().normalize()
+        val path = winRTSourcePath(Path.of(directory.virtualFile.path))
         val modules = project.service<WinRTProjectService>().modules.value
-        if (modules.any { path.startsWith(Path.of(it.buildDirectory).toAbsolutePath().normalize()) }) return null
+        if (modules.any { path.startsWith(winRTSourcePath(Path.of(it.buildDirectory))) }) return null
         return modules.sortedByDescending { it.projectDirectory.length }.firstNotNullOfOrNull { module ->
-            val kotlinRoot = module.sourceSets.flatMap { it.kotlinRoots }.map { Path.of(it).toAbsolutePath().normalize() }
+            val kotlinRoot = module.sourceSets.flatMap { it.kotlinRoots }.map { winRTSourcePath(Path.of(it)) }
                 .filter { path.startsWith(it) }.maxByOrNull { it.nameCount }
             val resourceRoot = kind.kotlinBase == null && module.sourceSets.flatMap { it.appxResourceRoots }
-                .any { path.startsWith(Path.of(it).toAbsolutePath().normalize()) }
+                .any { path.startsWith(winRTSourcePath(Path.of(it))) }
             if (kotlinRoot != null || resourceRoot) Context(module, kotlinRoot) else null
         }
     }
 
     fun packageName(directory: PsiDirectory, context: Context): String {
         val declared = directory.files.filterIsInstance<KtFile>().map { it.packageFqName.asString() }.distinct().singleOrNull()
-        return declared?.takeIf { it.isNotBlank() } ?: context.kotlinRoot?.relativize(Path.of(directory.virtualFile.path).toAbsolutePath().normalize())
+        return declared?.takeIf { it.isNotBlank() } ?: context.kotlinRoot?.relativize(winRTSourcePath(Path.of(directory.virtualFile.path)))
             ?.joinToString(".").orEmpty()
     }
 

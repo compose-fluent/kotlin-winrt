@@ -7,6 +7,7 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootManager
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import org.jetbrains.kotlin.cli.common.arguments.copyBean
 import org.jetbrains.kotlin.idea.compiler.configuration.KotlinCompilerSettingsListener
 import org.jetbrains.kotlin.idea.facet.KotlinFacet
@@ -69,6 +70,6 @@ internal object WinRTFirModuleConfiguration {
     }
 
     private fun sameRoot(left: String, right: String) = runCatching {
-        Path.of(left).toAbsolutePath().normalize() == Path.of(right).toAbsolutePath().normalize()
+        winRTSourcePath(Path.of(left)) == winRTSourcePath(Path.of(right))
     }.getOrDefault(false)
 }
