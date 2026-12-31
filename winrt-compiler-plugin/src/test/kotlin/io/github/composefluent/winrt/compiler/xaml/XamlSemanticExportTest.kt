@@ -126,6 +126,7 @@ class XamlSemanticExportTest {
         try {
             val location = WinUIXamlSourceLocation(1, 1)
             val control = "Microsoft.UI.Xaml.Controls.Page"
+            val present = WinUIXamlApiInformation("IsTypePresent", "uri", parameters = listOf("Windows.Foundation.Uri"))
             val event = WinUIXamlEventDeclaration("Changed", "onChanged", control, "Microsoft.UI.Xaml.Handler", location)
             val binding = WinUIXamlBindingDeclaration("Text", control, "String", "OneTime",
                 WinUIXamlBindingExpression("member", "title", receiver = WinUIXamlBindingExpression("root")), location)
@@ -133,13 +134,15 @@ class XamlSemanticExportTest {
                 WinUIXamlBindingExpression("member", "onActivated", receiver = WinUIXamlBindingExpression("root")),
                 location, isEvent = true)
             val page = WinUIXamlPageDeclaration("probe.MainPage", "MainPage.xaml", control, false,
-                listOf("events", "named-elements", "compiled-bindings"), listOf(
-                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child",
-                        scopeId = 1, bindings = listOf(binding, boundEvent))))
+                listOf("events", "named-elements", "compiled-bindings", "field-modifier", "conditionals"), listOf(
+                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event.copy(apiInformation = present)), elementName = "child",
+                        scopeId = 1, fieldModifier = "internal", apiInformation = present,
+                        bindings = listOf(binding.copy(apiInformation = present), boundEvent.copy(apiInformation = present)))))
             val schema = WinUIXamlDeclarations.SCHEMA_VERSION
             fun collision(name: String, field: String) = page.copy(className = "probe.$name", resourcePath = "$name.xaml",
                 connections = listOf(WinUIXamlConnectionDeclaration(1, control, field, location, emptyList(),
-                    elementName = field, scopeId = 1, bindings = listOf(binding))))
+                    elementName = field, scopeId = 1, fieldModifier = if (name == "UserPage") "private" else null,
+                    bindings = listOf(binding.copy(apiInformation = present.copy(inverted = true))))))
             val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema,
                 listOf(page, collision("UserPage", "child"), collision("NamedPage", "bindings")), emptyList()))
             val input = File(root, "declarations.json").apply { writeText(declarations) }
@@ -197,7 +200,11 @@ class XamlSemanticExportTest {
                 @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package probe
                 import microsoft.ui.xaml.controls.Page
-                class UserPage : Page() { val bindings = "user"; val title = "test" }
+                class UserPage : Page() {
+                    val bindings = "user"
+                    val title = "test"
+                    fun checkSkipped() { updateBindings(); check(child.text.isEmpty()) }
+                }
                 class NamedPage : Page() { val title = "test" }
                 fun verifyUser(page: UserPage): String = page.bindings
                 fun verifyName(page: NamedPage): Page = page.bindings
@@ -207,11 +214,13 @@ class XamlSemanticExportTest {
                     var calls = 0
                     var activations = 0
                     override fun initializeComponent() { starts++; super.initializeComponent(); super.initializeComponent() }
-                    private fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
-                    private fun onActivated() { activations++ }
+                    private fun onChanged(sender: Any?, args: String) { error("wrong overload") }
+                    private suspend fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
+                    private suspend fun onActivated() { activations++ }
                 }
                 fun exercise() {
                     val lifetime = io.github.composefluent.winrt.runtime.WinRTLifetime()
+                    lifetime.capture { UserPage() }.checkSkipped()
                     val page = lifetime.capture { MainPage() }
                     page._kotlinXamlCompleteConstruction()
                     check(page.starts == 1)
@@ -275,7 +284,9 @@ class XamlSemanticExportTest {
             val result = PrintStream(diagnostics).use { K2JVMCompiler().exec(it, *args.toTypedArray()) }
             assertEquals(diagnostics.toString(), ExitCode.OK, result)
             URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
-                loader.loadClass("probe.MainPageKt").getMethod("exercise").invoke(null)
+                io.github.composefluent.winrt.runtime.RuntimeScope.multiThreaded {
+                    loader.loadClass("probe.MainPageKt").getMethod("exercise").invoke(null)
+                }
             }
         } finally {
             root.deleteRecursively()
@@ -330,6 +341,31 @@ class XamlSemanticExportTest {
             assertTrue(diagnostics.toString(), diagnostics.toString().contains("nullable arguments"))
             assertTrue(diagnostics.toString(), diagnostics.toString().contains("MainPage.xaml:3:9"))
             assertFalse(symbols.exists())
+
+            // Keep the incompatible overload in the sidecar so XAMLC sees the entire method group.
+            val reference = root.toPath().resolve("Controls.winmd")
+            WinRTPortableExecutableMetadataWriter.writeXamlSchemaWinmd("Controls",
+                (declarations.framework.xamlComponentInterfaceNames + "Microsoft.UI.Xaml.Controls.Page")
+                    .map { WinUIXamlApplicationTypeDescriptor(it) }, emptyMap(), reference, emptyMap())
+            references.writeText(reference.toString())
+            index.writeText("Microsoft.UI.Xaml.Controls.Page\tRuntimeClass\t\tSystem.Object\n")
+            File(root, "MainPage.kt").writeText("""
+                package probe
+                class MainPage : microsoft.ui.xaml.controls.Page() {
+                    private fun onChanged(sender: String) {}
+                    private suspend fun onChanged(sender: Any?, args: Any?) {}
+                }
+            """.trimIndent())
+            diagnostics.reset()
+            val success = PrintStream(diagnostics).use { K2JVMCompiler().exec(it, *arguments.toTypedArray()) }
+            assertEquals(diagnostics.toString(), ExitCode.OK, success)
+            val handlers = Json.parseToJsonElement(symbols.readText()).jsonObject.getValue("Pages")
+                .jsonArray.single().jsonObject.getValue("Handlers").jsonArray.map { it.jsonObject }
+            assertEquals(2, handlers.size)
+            val suspended = handlers.single { it["IsSuspend"]?.jsonPrimitive?.boolean == true }
+            assertEquals("System.Void", suspended.getValue("ReturnTypeName").jsonPrimitive.content)
+            assertEquals(listOf("System.Object", "System.Object"),
+                suspended.getValue("ParameterTypeNames").jsonArray.map { it.jsonPrimitive.content })
         } finally {
             root.deleteRecursively()
         }
@@ -1018,13 +1054,20 @@ class XamlSemanticExportTest {
                     return requireNotNull(result)
                 }
                 assertEquals(1, control.javaClass.getMethod("getSubscriptionCount").invoke(control))
-                retarget("onClick", "onAlternate").let { assertEquals(it.message, 0, it.status) }
-                control.javaClass.getMethod("raise").invoke(control)
-                assertEquals("alternate", control.javaClass.getMethod("getText").invoke(control))
-                assertEquals(1, retarget("onAlternate", "onWrong").status)
-                retarget("onAlternate", "").let { assertEquals(it.message, 0, it.status) }
-                control.javaClass.getMethod("raise").invoke(control)
-                assertEquals("alternate", control.javaClass.getMethod("getText").invoke(control))
+                if (io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()) {
+                    retarget("onClick", "onAlternate").let { assertEquals(it.message, 0, it.status) }
+                    control.javaClass.getMethod("raise").invoke(control)
+                    assertEquals("alternate", control.javaClass.getMethod("getText").invoke(control))
+                    assertEquals(1, retarget("onAlternate", "onWrong").status)
+                    retarget("onAlternate", "").let { assertEquals(it.message, 0, it.status) }
+                    control.javaClass.getMethod("raise").invoke(control)
+                    assertEquals("alternate", control.javaClass.getMethod("getText").invoke(control))
+                } else {
+                    // Production runtime JARs ignore even an installed transport registry.
+                    assertTrue(snapshot().roots.isEmpty())
+                    control.javaClass.getMethod("raise").invoke(control)
+                    assertEquals("clicked", control.javaClass.getMethod("getText").invoke(control))
+                }
                 assertEquals(1, control.javaClass.getMethod("getSubscriptionCount").invoke(control))
                 assertTrue(java.lang.reflect.Modifier.isPrivate(pageClass.getDeclaredMethod("onAlternate",
                     Any::class.java, loader.loadClass("microsoft.ui.xaml.RoutedEventArgs")).modifiers))
@@ -1086,8 +1129,17 @@ class XamlSemanticExportTest {
         source.writeText(validSource + "\nfun invalid( =\n")
         assertNotEquals("Frontend errors must fail semantic compilation", ExitCode.OK, compile().first)
         assertFalse("Frontend failure must invalidate a previous sidecar", symbols.exists())
-        source.writeText(validSource.replace("private fun onClick", "private suspend fun onClick"))
-        assertNotEquals("suspend handlers must fail semantic export", ExitCode.OK, compile().first)
-        assertFalse("Failed semantic compilation must not leave a stale sidecar", symbols.exists())
+        source.writeText(validSource.replace("private fun onClick", """
+            private fun onClick(unrelated: Any?) {}
+            private suspend fun onClick
+        """.trimIndent()))
+        val suspended = compile()
+        assertEquals(suspended.second, ExitCode.OK, suspended.first)
+        val overloads = Json.parseToJsonElement(symbols.readText()).jsonObject.getValue("Pages")
+            .jsonArray.single().jsonObject.getValue("Handlers").jsonArray
+        assertEquals(2, overloads.size)
+        val async = overloads.single { it.jsonObject["IsSuspend"]?.jsonPrimitive?.content == "true" }.jsonObject
+        assertEquals("System.Void", async.getValue("ReturnTypeName").jsonPrimitive.content)
+        assertEquals(handler.getValue("ParameterTypeNames"), async.getValue("ParameterTypeNames"))
     }
 }

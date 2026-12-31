@@ -127,7 +127,15 @@ private class XamlDeclarations(session: FirSession, private val pages: Map<Class
             else if (name == xamlConnectionStateName) xamlConnectionStateId
             else element?.typeName?.let(::xamlProjectionClassId) ?: return emptyList()
         return listOf(createMemberProperty(owner, XamlDeclarationKey, name, type.createConeType(session)) {
-            if (state || name == xamlBindingStateName || element?.fieldName == null) visibility = Visibilities.Private
+            visibility = when {
+                state || name == xamlBindingStateName || element?.fieldName == null -> Visibilities.Private
+                else -> when (element.fieldModifier) {
+                    "internal" -> Visibilities.Internal
+                    "private" -> Visibilities.Private
+                    "protected" -> Visibilities.Protected
+                    else -> Visibilities.Public
+                }
+            }
         }.symbol)
     }
 

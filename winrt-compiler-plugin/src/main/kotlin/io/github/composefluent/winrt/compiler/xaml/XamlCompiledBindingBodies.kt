@@ -84,7 +84,7 @@ internal class XamlCompiledBindingBodies(
         +irBlock {
             val element = irTemporary(current())
             +irIfThen(pluginContext.irBuiltIns.unitType, irNotEquals(irGet(element), irNull(element.type)), irBlock {
-                for (binding in bindings) {
+                for (binding in bindings) +guardXaml(pluginContext, binding.apiInformation, irBlock {
                     val setter = targetAccessor(binding, true)
                     val value = irTemporary(targetValue(this, binding, irGet(element)))
                     +irCall(requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner.functions.single {
@@ -95,7 +95,7 @@ internal class XamlCompiledBindingBodies(
                             targetAssignment(nested, binding, setter, target(nested), nested.irGet(value))
                         }
                     }
-                }
+                })
             })
         }
     }
@@ -233,7 +233,8 @@ internal class XamlCompiledBindingBodies(
         }).apply { dispatchReceiver = state(); arguments[1] = irInt(connection.id); arguments[2] = irString(binding.name) }
         val shouldAssign = irIfThenElse(pluginContext.irBuiltIns.booleanType, xamlDevelopmentBuild(pluginContext),
             enabled, irBoolean(true))
-        +irIfThen(pluginContext.irBuiltIns.unitType, shouldAssign,
+        +irIfThen(pluginContext.irBuiltIns.unitType,
+            xamlCondition(pluginContext, xamlCondition(pluginContext, shouldAssign, connection.apiInformation), binding.apiInformation),
             if (binding.mode == "OneTime") irIfThen(pluginContext.irBuiltIns.unitType, initial, body) else body)
     }
 
@@ -354,7 +355,7 @@ internal class XamlCompiledBindingBodies(
                 })
             +irWhen(pluginContext.irBuiltIns.unitType, mutableListOf()).apply {
                 for (connections in groups.values) for (connection in connections.filter { it.bindings.any { it.isEvent } }) {
-                    branches += irBranch(irEquals(irGet(parameters[1]), irInt(connection.id)), irBlock {
+                    branches += irBranch(xamlCondition(pluginContext, irEquals(irGet(parameters[1]), irInt(connection.id)), connection.apiInformation), irBlock {
                         for (binding in connection.bindings.filter { it.isEvent }) {
                             +eventSubscription(this, klass, binding, irGet(requireNotNull(connect.dispatchReceiverParameter)),
                                 target(parameters[0], connection), irGet(parameters[0]),
@@ -633,7 +634,7 @@ internal class XamlCompiledBindingBodies(
         val remove = projection(binding.declaringTypeName).functions.single { it.name.asString() == "remove${binding.name}" }
         val delegateType = add.parameters.single { it.kind == IrParameterKind.Regular }.type
         val callbackClass = if (scope == null) klass else requireNotNull(pluginContext.referenceClass(xamlBindingScopeId)).owner
-        irBlock {
+        guardXaml(pluginContext, binding.apiInformation, irBlock {
             val eventSource = irTemporary(target)
             +xamlEventSubscription(pluginContext, eventConnections(this, bindingState), connectionId, eventSource,
                 scope ?: receiver, false, true, add, remove
@@ -648,18 +649,24 @@ internal class XamlCompiledBindingBodies(
                         }, requireNotNull(dataType).makeNullable(), body, binding.name)
                     })
                     val functions = functions(requireNotNull(source.type.classOrNull).owner, requireNotNull(path.name))
-                    val handler = functions.singleOrNull { it.parameters.count { p -> p.kind == IrParameterKind.Regular } == parameters.size }
-                        ?: functions.singleOrNull { it.parameters.none { p -> p.kind == IrParameterKind.Regular } }
+                    val matches = functions.filter { xamlEventHandlerMatches(it, delegateType) }
+                    val handler = (if (matches.isEmpty()) functions.singleOrNull {
+                        it.parameters.none { p -> p.kind == IrParameterKind.Regular } && it.returnType == pluginContext.irBuiltIns.unitType
+                    } else matches.singleOrNull())
                         ?: error("Compiled event ${binding.name}: missing or ambiguous method ${path.name}")
-                    nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue -> body.irCall(handler.symbol).apply {
-                        dispatchReceiver = objectValue
-                        handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
-                            arguments[index + 1] = convert(body.irGet(parameters[index]), parameter.type, body, binding.name)
+                    nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue ->
+                        body.xamlHandlerCall(pluginContext, edge, handler) {
+                            irCall(handler.symbol).apply {
+                                dispatchReceiver = objectValue
+                                handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
+                                    arguments[index + 1] = convert(body.irGet(parameters[index]), parameter.type, body, binding.name)
+                                }
+                            }
                         }
-                    } }
+                    }
                 }
             }
-        }
+        })
     }
 
     private fun eventConnections(builder: IrBuilderWithScope, bindingState: IrExpression): IrExpression = with(builder) {

@@ -99,10 +99,12 @@ internal fun xamlReloadableEvent(context: IrPluginContext, builder: IrBuilderWit
     edge: IrValueParameter): IrExpression = with(builder) {
     fun runtime(name: String) = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier(name))).single()
     fun IrBuilderWithScope.call(candidate: IrSimpleFunction, active: IrVariable, parameters: List<IrValueParameter>) =
-        irCall(candidate.symbol).apply {
-            dispatchReceiver = irGet(active)
-            candidate.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
-                arguments[parameter.indexInParameters] = irImplicitCast(irGet(parameters[index]), parameter.type)
+        xamlHandlerCall(context, edge, candidate) {
+            irCall(candidate.symbol).apply {
+                dispatchReceiver = irGet(active)
+                candidate.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
+                    arguments[parameter.indexInParameters] = irImplicitCast(irGet(parameters[index]), parameter.type)
+                }
             }
         }
     val original = xamlEventDelegate(context, edge, delegateType, klass.defaultType) { body, active, parameters ->
@@ -141,4 +143,25 @@ internal fun xamlReloadableEvent(context: IrPluginContext, builder: IrBuilderWit
             }
         }
     }, original)
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+internal fun IrBuilderWithScope.xamlHandlerCall(
+    context: IrPluginContext, edge: IrValueParameter, handler: IrSimpleFunction,
+    call: IrBuilderWithScope.() -> IrExpression,
+): IrExpression {
+    if (!handler.isSuspend) return call()
+    val launch = requireNotNull(edge.type.classOrNull).owner.functions.single { it.name.asString() == "launchHandler" }
+    val block = context.irFactory.buildFun {
+        name = SpecialNames.ANONYMOUS
+        visibility = DescriptorVisibilities.LOCAL
+        returnType = context.irBuiltIns.unitType
+        isSuspend = true
+        origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+    }.apply { parent = scope.getLocalDeclarationParent() }
+    block.body = DeclarationIrBuilder(context, block.symbol).irBlockBody { +call() }
+    return irCall(launch.symbol).apply {
+        dispatchReceiver = irGet(edge)
+        arguments[1] = IrFunctionExpressionImpl(startOffset, endOffset, launch.parameters.last().type, block, IrStatementOrigin.LAMBDA)
+    }
 }
