@@ -45,6 +45,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 360
     env:
+      WINDOWS_APP_SDK_VERSION: ${{ inputs.windowsAppSdkVersion }}
       DESKTOP_PROJECTIONS: >-
         :winrt-projections:windows-webview2
         :winrt-projections:windows-app-sdk-interactive-experiences
@@ -118,6 +119,12 @@ jobs:
             exit 1
           }
 
+      - name: Resolve Windows App SDK dependencies
+        shell: pwsh
+        run: |
+          $components = ./.github/scripts/resolve-windows-app-sdk-components.ps1 -Version $env:WINDOWS_APP_SDK_VERSION
+          "WINDOWS_APP_SDK_COMPONENTS=$($components -join ' ')" >> $env:GITHUB_ENV
+
       - name: Compile Projection Artifacts
         shell: pwsh
         run: |
@@ -148,8 +155,8 @@ jobs:
           }
           $windowsAppSdkArgs = @(
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}"
-            "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}"
-          ) + $releaseArgs
+            "-PkotlinWinRT.projections.windowsAppSdkVersion=$env:WINDOWS_APP_SDK_VERSION"
+          ) + ($env:WINDOWS_APP_SDK_COMPONENTS -split ' ') + $releaseArgs
           foreach ($module in ($env:DESKTOP_PROJECTIONS -split '\s+')) {
             Invoke-ProjectionCompile "${module}:compileKotlinJvm" $windowsAppSdkArgs
             Invoke-ProjectionCompile "${module}:compileKotlinMingwX64" $windowsAppSdkArgs
@@ -184,7 +191,8 @@ jobs:
           .\gradlew.bat `
             @desktopTasks `
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}" `
-            "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}" `
+            "-PkotlinWinRT.projections.windowsAppSdkVersion=$env:WINDOWS_APP_SDK_VERSION" `
+            ($env:WINDOWS_APP_SDK_COMPONENTS -split ' ') `
             $releaseArgs `
             --no-configuration-cache
 
@@ -245,6 +253,7 @@ jobs:
           .\gradlew.bat `
             @desktopTasks `
             "-PkotlinWinRT.projections.windowsSdkVersion=${{ inputs.windowsAppSdkWindowsSdkVersion }}" `
-            "-PkotlinWinRT.projections.windowsAppSdkVersion=${{ inputs.windowsAppSdkVersion }}" `
+            "-PkotlinWinRT.projections.windowsAppSdkVersion=$env:WINDOWS_APP_SDK_VERSION" `
+            ($env:WINDOWS_APP_SDK_COMPONENTS -split ' ') `
             $releaseArgs `
             --no-configuration-cache
