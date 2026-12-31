@@ -17,7 +17,14 @@ internal data class WinRTRestartStateCapture(
 internal suspend fun captureWinRTRestartState(
     roots: () -> List<WinUIXamlHotReloadRoot>,
     capture: (WinUIXamlStateRequest) -> WinUIXamlHotReloadReply,
+) = captureWinRTRestartState(roots, capture, resetState = false)
+
+internal suspend fun captureWinRTRestartState(
+    roots: () -> List<WinUIXamlHotReloadRoot>,
+    capture: (WinUIXamlStateRequest) -> WinUIXamlHotReloadReply,
+    resetState: Boolean,
 ): WinRTRestartStateCapture = withTimeout(15_000) {
+    if (resetState) return@withTimeout WinRTRestartStateCapture(emptyList(), emptyList())
     fun plan() = restartStatePlan(roots().filterNot { it.className == WinUIXamlHotReloadProtocol.PREVIEW_CLASS })
     fun same(first: WinRTRestartStatePlan, second: WinRTRestartStatePlan) =
         first.requests.toSet() == second.requests.toSet() && first.skippedComponents.toSet() == second.skippedComponents.toSet()

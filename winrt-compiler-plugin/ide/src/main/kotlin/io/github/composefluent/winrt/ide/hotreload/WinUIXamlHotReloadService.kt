@@ -49,7 +49,8 @@ internal data class WinUIXamlHotReloadState(val message: String = "Run an applic
     val startupMillis: Long? = null, val renderMillis: Long? = null, val reusedBuild: Boolean = false,
     val inspectionPath: List<Int>? = null, val animationError: String? = null, val inspectionPropertiesRead: Boolean = false, val inspectionTreeRead: Boolean = false,
     val projectCodeChanged: Boolean = false, val rebuildingCode: Boolean = false,
-    val inspectionDocument: WinUIXamlInspectionRequest? = null, val restartOutcome: String? = null)
+    val inspectionDocument: WinUIXamlInspectionRequest? = null, val restartOutcome: String? = null,
+    val reloadSuggested: Boolean = false)
 
 /** Workspace metadata only: authentication remains in the runtime's session file. */
 internal data class WinUIXamlHotReloadLaunchState(var moduleDirectory: String = "", var taskName: String = "", var sessionDirectory: String = "",
@@ -305,16 +306,16 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
         if (enabled) { apply(); scheduleCodeRebuild() }
     }
 
-    fun rebuild(module: WinRTModuleData, launch: WinUIXamlHotReloadLaunchData) {
+    fun rebuild(module: WinRTModuleData, launch: WinUIXamlHotReloadLaunchData, resetState: Boolean = false) {
         if (display.value.connected && usesLaunch(module, launch) && !launch.developmentBuildTask.isNullOrBlank()) {
             if (codeRebuild?.isActive == true) return
             display.value = display.value.copy(projectCodeChanged = true)
             codeRevision.incrementAndGet()
-            scheduleCodeRebuild(force = true)
+            scheduleCodeRebuild(force = true, resetState = resetState)
         } else start(module, launch, restart = true)
     }
 
-    private fun scheduleCodeRebuild(force: Boolean = false) {
+    private fun scheduleCodeRebuild(force: Boolean = false, resetState: Boolean = false) {
         if ((!automaticBuildEnabled && !force) || disposed ||
             !display.value.projectCodeChanged || !display.value.connected || codeRebuild?.isActive == true) return
         val module = selectedModule ?: return
@@ -385,8 +386,8 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
                     val connection = client ?: return@launch
                     // A designer re-renders its source after replacement; it must not
                     // replay the synthetic artboard's control state into application roots.
-                    withCurrent(request) { display.value = display.value.copy(message = "Build complete; saving current UI state…") }
-                    val statePlan = captureWinRTRestartState({ connection.request().roots }, connection::transferState)
+                    withCurrent(request) { display.value = display.value.copy(message = if (resetState) "Reloading application without restoring UI state…" else "Build complete; saving current UI state…") }
+                    val statePlan = captureWinRTRestartState({ connection.request().roots }, connection::transferState, resetState)
                     val states = statePlan.requests.filter { !it.restore.isNullOrEmpty() }
                     val debugRestart = WinRTNativeDebugOwnership.restarter(connection.process.pid(), connection.started)
                     debugRestart?.detachForRestart()?.let { future -> runInterruptible { future.get(25, TimeUnit.SECONDS) } }
@@ -410,7 +411,7 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
                 if (isCurrent(request)) {
                     codeRebuild = null
                     display.value = display.value.copy(rebuildingCode = false)
-                    if (codeRevision.get() != lastAttempted) scheduleCodeRebuild(force)
+                    if (codeRevision.get() != lastAttempted) scheduleCodeRebuild(force, resetState)
                 }
             }
         }
@@ -1097,6 +1098,7 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
                             if (requestAutomaticRebuild("XAML change requires rebuilding: ${error.message}")) return@withLock
+                            withCurrent(request) { display.value = display.value.copy(reloadSuggested = true) }
                             throw error
                         }
                         val count = patch.changes.size + patch.resources.size + patch.children.size + patch.events.size
@@ -1110,7 +1112,9 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
                             withCurrent(request) {
                                 uncertain = reply.status == WinUIXamlHotReloadProtocol.UNAVAILABLE
                                 display.value = display.value.copy(message = reply.message, busy = uncertain,
-                                    connected = reply.status == WinUIXamlHotReloadProtocol.REJECTED, roots = reply.roots)
+                                    reloadSuggested = reply.status == WinUIXamlHotReloadProtocol.RESTART_REQUIRED,
+                                    connected = reply.status == WinUIXamlHotReloadProtocol.REJECTED ||
+                                        reply.status == WinUIXamlHotReloadProtocol.RESTART_REQUIRED, roots = reply.roots)
                             }
                             return@withLock
                         }
@@ -1123,7 +1127,7 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
                     val missing = display.value.roots.count { baselines[it.className to it.resourcePath]?.markup?.hash != it.sourceHash }
                     withCurrent(request) { display.value = display.value.copy(message = if (missing != 0) "$updated updates applied; $missing classes have no matching source. Rebuild to update them."
                         else if (updated == 0) "XAML matches the running components." else "$updated XAML updates applied.",
-                        busy = false, values = results.distinct()) }
+                        busy = false, reloadSuggested = false, values = results.distinct()) }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     if (!isCurrent(request) || client !== connection) return@withLock

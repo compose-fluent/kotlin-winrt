@@ -35,6 +35,19 @@ import java.util.concurrent.atomic.AtomicReference
 class WinUIXamlHotReloadServiceTest : BasePlatformTestCase() {
     private val markup = """<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="probe.Window"><TextBlock x:Name="Greeting" Text="Hello"/></Window>"""
 
+    fun testResetActionRequiresMatchingIdleConnectionAndSkipsStateRequests() {
+        val ready = WinUIXamlHotReloadState(connected = true)
+        assertTrue(ready.canResetApplication(true))
+        assertFalse(ready.canResetApplication(false))
+        assertFalse(ready.copy(busy = true).canResetApplication(true))
+        assertFalse(ready.copy(connected = false).canResetApplication(true))
+        assertFalse(ready.copy(rebuildingCode = true).canResetApplication(true))
+        val result = runBlocking {
+            captureWinRTRestartState({ error("No roots expected") }, { error("No capture expected") }, resetState = true)
+        }
+        assertTrue(result.requests.isEmpty() && result.skippedComponents.isEmpty())
+    }
+
     fun testRestartStateNeverUsesProcessLocalInstanceOrdinals() {
         val first = WinUIXamlHotReloadRoot("First", "First.xaml", "hash", 0, emptyList())
         val second = first.copy(className = "Second", resourcePath = "Second.xaml")

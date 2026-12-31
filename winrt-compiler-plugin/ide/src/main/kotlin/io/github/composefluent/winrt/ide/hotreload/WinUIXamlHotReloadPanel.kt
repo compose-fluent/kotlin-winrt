@@ -13,6 +13,9 @@ import io.github.composefluent.winrt.ide.ui.*
 import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadStep
 import org.jetbrains.jewel.ui.component.*
 
+internal fun WinUIXamlHotReloadState.canResetApplication(matchesLaunch: Boolean) =
+    matchesLaunch && connected && !busy && !rebuildingCode
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WinUIXamlHotReloadPanel(project: Project) {
@@ -33,6 +36,8 @@ internal fun WinUIXamlHotReloadPanel(project: Project) {
                     it.taskName }, launch?.taskName) { task = it }
             }
             Text(state.message)
+            if (state.connected && state.reloadSuggested)
+                Text("This edit needs a rebuild. Reload Application restarts the whole app and resets local page state.")
             if (state.projectCodeChanged && state.pid != null) Text("The application is running the previous compiled code. Source changes are not loaded yet.")
         }
         item {
@@ -42,6 +47,12 @@ internal fun WinUIXamlHotReloadPanel(project: Project) {
                 else DefaultButton(enabled = !state.busy, onClick = service::apply) { Text("Apply changes") }
                 DefaultButton(enabled = launch != null && !state.busy && !state.rebuildingCode,
                     onClick = { service.rebuild(module!!, launch!!) }) { Text("Rebuild and restart") }
+                if (state.connected && module != null && launch != null) {
+                    DefaultButton(enabled = state.canResetApplication(service.usesLaunch(module, launch)),
+                        onClick = { service.rebuild(module, launch, resetState = true) }) {
+                        Text("Reload Application (Resets State)")
+                    }
+                }
                 if (state.pid != null) DefaultButton(onClick = service::stop) { Text("Stop") }
             }
             CheckboxRow("Apply changes automatically (rebuild when needed)", automatic, service::setAutomatic)
