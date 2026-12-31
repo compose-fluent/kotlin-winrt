@@ -131,7 +131,7 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val references = inputReferenceFiles.files
         val genXbf = inputGenXbfDirectory.get()
         validateXamlCompilerFramework(compilerManifest, xamlFramework.get(), references,
-            genXbf, windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion())
+            genXbf, windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion(), logger)
         val roots = sourceRoots.files.filter { it.isDirectory }.sortedBy { it.absolutePath }
         val sources = linkedMapOf<String, File>()
         roots.forEach { root -> root.walkTopDown().filter { it.isFile && it.extension.equals("xaml", true) }.forEach { file ->
