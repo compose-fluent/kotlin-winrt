@@ -49,7 +49,7 @@ internal object WinUIXamlAttributeAnalysis {
         val owner = if (attached) WinUIXamlSymbols.tagClass(tag, name.substringBefore('.'))
             else metadata?.owner?.let { WinUIXamlSymbols.kotlinClass(tag.containingFile, it) } ?: WinUIXamlSymbols.tagClass(tag)
         owner ?: return null
-        val property = name.substringAfter('.')
+        val property = if (!attached && metadata != null) metadata.name else name.substringAfter('.')
         if (property.contains(':')) return null
         return analyze(owner) {
             val symbol = owner.classSymbol as? KaNamedClassSymbol ?: return@analyze null

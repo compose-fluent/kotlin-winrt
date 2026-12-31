@@ -36,7 +36,13 @@
         <xml.schemaProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlSchemaProvider"/>
         <completion.contributor language="XML" order="first" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlCompletionContributor"/>
         <psi.referenceContributor language="XML" implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlReferenceContributor"/>
+        <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlVersionAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlEventAnnotator"/>
+        <localInspection language="kotlin" shortName="WinRTModernization" displayName="Modernize WinRT projection calls" groupName="Kotlin WinRT"
+                         enabledByDefault="true" level="WARNING" implementationClass="io.github.composefluent.winrt.ide.analysis.WinRTModernizationInspection"/>
+        <localInspection language="kotlin" shortName="WinRTUnclosedResource" displayName="Discarded WinRT resource" groupName="Kotlin WinRT"
+                         enabledByDefault="true" level="WARNING" implementationClass="io.github.composefluent.winrt.ide.analysis.WinRTUnclosedResourceInspection"/>
+        <defaultLiveTemplates file="liveTemplates/KotlinWinRT.xml"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlBindingAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlMarkupAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlAttributeAnnotator"/>

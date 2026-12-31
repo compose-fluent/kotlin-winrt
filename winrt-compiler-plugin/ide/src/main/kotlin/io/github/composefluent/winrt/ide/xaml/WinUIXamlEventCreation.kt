@@ -74,3 +74,21 @@ internal class WinUIXamlCreateEventHandler(value: XmlAttributeValue, private val
         created?.let(WinUIXamlEventCreation::navigate)
     }
 }
+
+internal class WinUIXamlNormalizeHandler(type: org.jetbrains.kotlin.psi.KtTypeReference) : IntentionAction {
+    private val pointer = SmartPointerManager.createPointer(type)
+    private val original = type.text
+    override fun getText() = "Make event arguments non-null"
+    override fun getFamilyName() = text
+    override fun startInWriteAction() = false
+    override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?) = pointer.element?.text == original
+
+    override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
+        val type = pointer.element ?: return
+        if (!FileModificationService.getInstance().preparePsiElementForWrite(type)) return
+        WriteCommandAction.writeCommandAction(project, type.containingFile).withName(text).run<RuntimeException> {
+            if (type.isValid && type.text == original)
+                type.replace(KtPsiFactory(project).createType(original.dropLast(1)))
+        }
+    }
+}

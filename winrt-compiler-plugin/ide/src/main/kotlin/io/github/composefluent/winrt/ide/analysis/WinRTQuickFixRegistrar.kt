@@ -73,7 +73,7 @@ class WinRTQuickFixRegistrar : KotlinQuickFixRegistrar() {
 }
 
 /** Extension calls require an import even when the receiver is fully qualified. */
-private fun KtFile.importName(path: String): String {
+internal fun KtFile.importName(path: String): String {
     val fqName = FqName(path)
     findAliasByFqName(fqName)?.name?.let { return Name.identifier(it).render() }
     val short = fqName.shortName()
