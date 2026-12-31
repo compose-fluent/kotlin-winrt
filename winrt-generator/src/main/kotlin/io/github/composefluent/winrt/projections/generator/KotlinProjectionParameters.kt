@@ -6,6 +6,7 @@ import com.squareup.kotlinpoet.TypeName
 import io.github.composefluent.winrt.metadata.WinRTFundamentalType
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
+import io.github.composefluent.winrt.metadata.isVariant
 import io.github.composefluent.winrt.metadata.range
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 
@@ -16,6 +17,7 @@ internal fun KotlinProjectionRenderer.methodParameters(method: WinRTMethodDefini
 
 internal fun WinRTParameterDefinition.projectedParameter(type: TypeName, override: Boolean): ParameterSpec.Builder =
     ParameterSpec.builder(name, type).apply {
+        if (isVariant) addAnnotation(semanticAnnotation("WinRTVariant").build())
         range?.let { addAnnotation(rangeAnnotation(it)) }
         if (!override && hasDefaultValue) defaultLiteral(type)?.let(::defaultValue)
     }

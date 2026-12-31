@@ -16,6 +16,23 @@ class KotlinProjectionSemanticsTest {
     private fun attribute(name: String, vararg args: WinRTCustomAttributeValue) =
         WinRTCustomAttributeDefinition("$metadata.${name}Attribute", args.toList())
 
+    @Test fun semanticNotesWithoutXml() {
+        val variant = attribute("Variant")
+        val method = WinRTMethodDefinition("SetCount", "Unit", listOf(count.copy(customAttributes = listOf(variant))))
+        val iface = sampleWidgetInterface().copy(methods = listOf(method), customAttributes = listOf(attribute("HasVariant")),
+            properties = listOf(WinRTPropertyDefinition("Level", "Int", getterMethodName = "get_Level",
+                setterMethodName = "put_Level", customAttributes = listOf(variant, WinRTCustomAttributeDefinition(
+                    "Microsoft.UI.Xaml.CustomAttributes.MUXPropertyDefaultValueAttribute", listOf(text("1.0f")))))))
+        val widget = sampleWidget().copy(methods = listOf(method), properties = iface.properties,
+            availability = WinRTAvailabilityMetadata(marshalingBehavior = 1L))
+        val files = KotlinProjectionGenerator().generate(modelIn(namespace, iface, widget))
+        val api = files.single { it.relativePath.endsWith("/IWidget.kt") }.contents
+        assertEquals(api, 3, Regex("@WinRTVariant").findAll(api).count())
+        api.assertContainsAll("Default value: `1.0`.", "PropertyValue-boxable", "`count`")
+        files.single { it.relativePath.endsWith("/Widget.kt") }.contents.assertContainsAll(
+            "@WinRTMarshalingBehavior(\"None\")", "MarshalingBehavior.None")
+    }
+
     private fun version(major: Long) = attribute("ContractVersion", text(contract), number(major shl 16))
     @Test fun migrated_and_gated_declarations_preserve_winmd_semantics() {
         val previous = attribute("PreviousContractVersion", text("Windows.Foundation.FoundationContract"), number(65536))

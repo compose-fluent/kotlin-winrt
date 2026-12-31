@@ -98,9 +98,17 @@ internal fun KotlinProjectionRenderer.declarationAnnotations(
         if (type.kind == WinRTTypeKind.RuntimeClass) type.threadingName?.let {
             result += semanticAnnotation("WinRTThreading").addMember("%S", it).build()
         }
+        // Agile is the common case and carries no restriction for consumers.
+        type.marshalingBehavior?.takeUnless { it == WinRTMarshalingBehavior.Agile }?.let {
+            result += semanticAnnotation("WinRTMarshalingBehavior").addMember("%S", it.name).build()
+        }
+        if (type.hasVariant) result += semanticAnnotation("WinRTVariant").build()
         if (type.isDualApiPartition) result += semanticAnnotation("WinRTDualApiPartition")
             .apply { type.dualApiVersion?.let { addMember("%LL", it) } }.build()
         type.pressureName?.let { result += semanticAnnotation("WinRTGCPressure").addMember("%S", it).build() }
+    }
+    if (member is WinRTPropertyDefinition && definitions.any { it.isVariant }) {
+        result += semanticAnnotation("WinRTVariant").build()
     }
     if (type != null || member is WinRTPropertyDefinition || member is WinRTFieldDefinition) {
         definitions.firstNotNullOfOrNull { it.range }?.let { result += rangeAnnotation(it) }
@@ -169,7 +177,7 @@ private val builtinAttributes = setOf(
     "${METADATA}ContractVersion", "${METADATA}Experimental", "${METADATA}Overload", "${METADATA}DefaultOverload",
 )
 
-private fun semanticAnnotation(name: String) =
+internal fun semanticAnnotation(name: String) =
     AnnotationSpec.builder(ClassName("io.github.composefluent.winrt.runtime", name))
 
 internal fun rangeAnnotation(range: IntRange) =
