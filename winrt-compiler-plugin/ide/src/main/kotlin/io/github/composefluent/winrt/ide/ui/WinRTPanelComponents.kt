@@ -130,8 +130,8 @@ internal object WinRTUiTokens {
     fun accent(kind: WinRTStatusKind): Color = when (kind) {
         WinRTStatusKind.Info -> JewelTheme.globalColors.outlines.focused
         WinRTStatusKind.Success -> Color(JBColor.namedColor("Component.successFocusColor", JBColor.GREEN).rgb)
-        WinRTStatusKind.Warning -> JewelTheme.globalColors.outlines.warning
-        WinRTStatusKind.Error -> JewelTheme.globalColors.outlines.error
+        WinRTStatusKind.Warning -> if (JewelTheme.isDark) Color(0xFFF5B942) else JewelTheme.globalColors.outlines.warning
+        WinRTStatusKind.Error -> if (JewelTheme.isDark) Color(0xFFFF6B68) else JewelTheme.globalColors.outlines.error
         WinRTStatusKind.Neutral -> secondaryTextColor
     }
 }

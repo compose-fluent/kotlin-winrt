@@ -23,12 +23,39 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.ui.UIUtil
 import io.github.composefluent.winrt.ide.hotreload.WinUIXamlHotReloadService
 import io.github.composefluent.winrt.ide.hotreload.WinRTStaticPreviewService
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.jdom.Element
 import org.jetbrains.jewel.bridge.theme.SwingBridgeTheme
 
 /** Editor integration follows the platform's TextEditorWithPreview contract;
  * the actual WinUI renderer is exercised separately by WinRTPreviewRuntimeTest. */
 class WinUIXamlPreviewEditorTest : BasePlatformTestCase() {
+    fun testLastHiddenPreviewSchedulesStopAndReopeningCancelsIt() = runBlocking {
+        var stops = 0
+        val visibility = PreviewVisibility(this, graceMillis = 0) { stops++ }
+        visibility.changed(true)
+        visibility.changed(true)
+        visibility.changed(false)
+        yield()
+        assertEquals(0, stops)
+        visibility.changed(false)
+        visibility.changed(true)
+        yield()
+        assertEquals(0, stops)
+        visibility.changed(false)
+        yield()
+        assertEquals(1, stops)
+    }
+
+    fun testWindowBackdropNoteForPropertyAndAttribute() {
+        val window = """<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation""""
+        for (body in listOf("><Window.SystemBackdrop><MicaBackdrop/></Window.SystemBackdrop>", """ SystemBackdrop="{StaticResource Glass}">""", ">")) {
+            val document = WinUIXamlDesignDocument.prepare("$window$body<Grid/></Window>")
+            assertEquals(body != ">", document.notes.any { it.startsWith("Window.SystemBackdrop") })
+        }
+    }
+
     fun testNonvisualResourceContainersUseTheXmlEditor() {
         val provider = WinUIXamlPreviewEditorProvider()
         listOf("Application", "ResourceDictionary").forEach { root ->
@@ -226,6 +253,7 @@ class WinUIXamlPreviewEditorTest : BasePlatformTestCase() {
                 .orEmpty().map { it.text } + node.children.flatMap(::text)
             val labels = scene.semanticsOwners.flatMap { text(it.unmergedRootSemanticsNode) }
             assertContainsElements(labels, "Retry preview", "Design.xaml")
+            assertEquals(1, labels.count { it == "Retry preview" })
             assertFalse(labels.contains("Build & Refresh"))
             assertTrue(labels.toString(), labels.any { it.startsWith("Synchronize a Kotlin WinRT module") })
         } finally { scene.close() }

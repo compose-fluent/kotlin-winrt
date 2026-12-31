@@ -71,8 +71,14 @@ private class WinUIXamlPreviewEditor(private val project: Project, private val f
     fun setPreviewVisible(visible: Boolean) { previewVisible = visible; updateActive() }
     private fun updateActive() {
         val next = selected && previewVisible && !disposed
-        if (next && !active) startup = project.service<WinUIXamlPreviewStartup>().prepare(file.path)
-        if (!next) { startup?.cancel(); startup = null }
+        if (next == active) return
+        val previews = project.service<WinUIXamlPreviewStartup>()
+        previews.visibility.changed(next)
+        if (next) startup = previews.prepare(file.path)
+        else {
+            startup?.cancel()
+            startup = null
+        }
         active = next
     }
     override fun selectNotify() { selected = true; updateActive() }

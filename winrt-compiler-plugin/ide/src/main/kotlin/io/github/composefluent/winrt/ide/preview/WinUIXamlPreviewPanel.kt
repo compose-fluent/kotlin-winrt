@@ -946,8 +946,8 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             }
             PreviewToolbar(tools = {
                 if (!treeOnly) {
-                    PreviewAction("Select elements", "select", view != null, selected = !panTool) { panTool = false }
-                    PreviewAction("Pan canvas", "hand", view != null, selected = panTool) { panTool = true; armedTool = null }
+                    PreviewAction("Select elements", "select", view != null, selected = view != null && !panTool) { panTool = false }
+                    PreviewAction("Pan canvas", "hand", view != null, selected = view != null && panTool) { panTool = true; armedTool = null }
                     if (static) {
                         PreviewViewport(width, height, theme, custom = { showSettings = true }) {
                             theme = it
@@ -1065,7 +1065,6 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 ) else artboard()
             }
             Divider(Orientation.Horizontal)
-            Divider(Orientation.Horizontal)
             Row(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (state.busy || state.rebuildingCode || state.inspecting || (static && state.connected && prepared == null)) {
                     CircularProgressIndicator(Modifier.size(16.dp))
@@ -1083,7 +1082,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 else if (state.busy) DesignerButton("Cancel", onClick = ::stopPreview)
                 else {
                     if (codeOutdated && !state.rebuildingCode) DesignerButton("Rebuild", onClick = ::rebuildProjectPreview)
-                    else if (!state.connected && canStart) DesignerButton("Retry preview", onClick = ::startPreview)
+                    else if (!state.connected && canStart && (view != null || showingPlaceholder)) DesignerButton("Retry preview", onClick = ::startPreview)
                     else if (error != null && state.connected) DesignerButton("Retry", enabled = !state.inspecting, onClick = { manualRefresh++ })
                     if (error != null || captureLimitations.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))

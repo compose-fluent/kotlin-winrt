@@ -94,7 +94,7 @@ internal fun PreviewZoomTools(available: Boolean, canFitSelection: Boolean, zoom
     PreviewAction("Zoom in", "zoomIn", available && actualZoom < 8f) {
         change(previewZoomStep(actualZoom, true), false)
     }
-    PreviewAction("Fit all", "fit", available, selected = zoom == null && !fitSelection) {
+    PreviewAction("Fit all", "fit", available, selected = available && zoom == null && !fitSelection) {
         change(null, false)
     }
 }

@@ -236,6 +236,10 @@ internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<
                     .firstOrNull { it.localName == "ResourceDictionary.ThemeDictionaries" }
                     ?.let { tag.insertBefore(it, tag.firstChild) }
             }
+            if (root.localName == "Window" && (root.hasAttribute("SystemBackdrop") ||
+                    children(root).any { it.localName == "Window.SystemBackdrop" })) {
+                notes += "Window.SystemBackdrop (such as Mica or Acrylic) is not rendered in static artboard preview."
+            }
             sanitize(root, packagePath)
             root = document.documentElement
             if (root.localName == "Window") {

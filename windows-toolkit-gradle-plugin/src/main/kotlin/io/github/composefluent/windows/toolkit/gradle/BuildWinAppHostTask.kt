@@ -883,6 +883,7 @@ internal fun applicationHostSource(
                 }
                 enabled = 1;
             } else if (wcscmp(wargv[i], L"${io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ARGUMENT}") == 0) {
+                if (!SetEnvironmentVariableW(L"${io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ENVIRONMENT}", L"1")) return 1;
                 kotlin_winrt_preview_requested = 1;
             } else if (wcsncmp(wargv[i], theme_prefix, theme_prefix_length) == 0) {
                 const wchar_t *theme = wargv[i] + theme_prefix_length;
@@ -929,6 +930,12 @@ internal fun applicationHostSource(
             }
             kotlin_winrt_preview_requested = (*env)->CallStaticBooleanMethod(env, policy, allowed);
             (*env)->DeleteLocalRef(env, policy);
+        }
+        if (!kotlin_winrt_preview_requested &&
+            !SetEnvironmentVariableW(L"${io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ENVIRONMENT}", NULL) &&
+            GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+            exit_code = 1;
+            goto cleanup;
         }
         main_class = (*env)->FindClass(env, kotlin_winrt_preview_requested ?
             "io/github/composefluent/winrt/generated/xaml/KotlinWinUIXamlPreviewHost" : "$mainClassPath");

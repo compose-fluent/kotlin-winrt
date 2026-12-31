@@ -18,6 +18,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import io.github.composefluent.winrt.ide.hotreload.WinRTSdkPreviewService
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -34,12 +37,40 @@ internal fun previewProjectLaunches(module: WinRTModuleData?, inherited: WinUIXa
     (inherited?.let(::listOf) ?: module?.hotReloadLaunches.orEmpty())
         .filter { !static || it.previewExecutable.isNotBlank() }.distinctBy { it.executable }
 
+/** Editor transitions and the delayed stop run on the EDT. */
+internal class PreviewVisibility(
+    private val scope: CoroutineScope,
+    private val graceMillis: Long = 15_000,
+    private val stop: () -> Unit,
+) {
+    private var visible = 0
+    private var cleanup: Job? = null
+
+    fun changed(active: Boolean) {
+        if (active) {
+            visible++
+            cleanup?.cancel()
+            cleanup = null
+        } else if (--visible == 0) {
+            cleanup = scope.launch {
+                delay(graceMillis)
+                stop()
+            }
+        }
+    }
+}
+
 /** The editor owns/cancels each wait; the project owns the injected scope and
  * the eventual development session. During IDE restore the model may arrive
  * after selectNotify but before the first Compose frame.
  */
 @Service(Service.Level.PROJECT)
 internal class WinUIXamlPreviewStartup(private val project: Project, private val scope: CoroutineScope) {
+    val visibility = PreviewVisibility(CoroutineScope(scope.coroutineContext + Dispatchers.EDT)) {
+        project.getServiceIfCreated(WinRTStaticPreviewService::class.java)?.stop()
+        project.getServiceIfCreated(WinRTSdkPreviewService::class.java)?.stop()
+    }
+
     @Volatile private var preparation: CompletableDeferred<Unit>? = null
 
     fun prepare(path: String): kotlinx.coroutines.Job {

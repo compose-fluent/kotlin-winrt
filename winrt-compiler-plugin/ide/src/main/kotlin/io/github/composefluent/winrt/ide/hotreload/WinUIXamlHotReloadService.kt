@@ -929,7 +929,7 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
     /** Switching applications must not render against another application's host.
      * The editor coroutine owns this wait, so leaving the tab cancels the request. */
     suspend fun ensurePreviewReady(module: WinRTModuleData, launch: WinUIXamlHotReloadLaunchData, retry: Boolean = false, theme: String = "Default") {
-        if (display.value.busy && (!usesLaunch(module, launch) || !usesPreviewTheme(theme))) state.first { !it.busy }
+        if (display.value.busy && (!usesLaunch(module, launch) || !usesPreviewTheme(theme) || stoppingPreview)) state.first { !it.busy }
         if (display.value.connected && !usesPreviewTheme(theme)) connectedDeploymentReady?.await()
         currentCoroutineContext().ensureActive()
         ensurePreview(module, launch, retry, theme)
@@ -1283,16 +1283,24 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
     fun sourcePath(root: WinUIXamlHotReloadRoot): String? = sourcePath(root.className)
     fun sourcePath(className: String): String? = sources.firstOrNull { it.markup.className == className }?.path
 
+    @Volatile private var stoppingPreview = false
+
     fun stop() {
         if (disposed || project.isDisposed) return
         val building = display.value.busy && owned == null
         val buildProcess = gradleProcess.takeIf { building }
         val request = beginRequest(WinUIXamlHotReloadState("Stopping the development application…", busy = true,
             pid = owned?.process?.takeIf { it.isAlive }?.pid()))
+        stoppingPreview = isolatedPreview
         if (buildProcess != null) WinRTGradleTasks.cancel(project, buildProcess)
         worker = scope.launch(Dispatchers.IO) { mutex.withLock {
             if (!isCurrent(request)) return@withLock
-            runCatching { stopOwned() }.fold({ withCurrent(request) { runProcess?.complete(0); display.value = WinUIXamlHotReloadState("Development application stopped.") } },
+            runCatching { stopOwned() }.fold({ withCurrent(request) {
+                // A stopped preview must be eligible for automatic startup when reopened.
+                if (isolatedPreview) selectedLaunch = null
+                runProcess?.complete(0)
+                display.value = WinUIXamlHotReloadState("Development application stopped.")
+            } },
                 { error -> withCurrent(request) { display.value = WinUIXamlHotReloadState(error.message.orEmpty(), pid = owned?.process?.takeIf { it.isAlive }?.pid()) } })
         } }
     }
@@ -1345,6 +1353,7 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
     private fun beginRequest(next: WinUIXamlHotReloadState): Long = synchronized(lifecycle) {
         val request = generation.incrementAndGet()
         cancelRequests()
+        stoppingPreview = false
         display.value = next.copy(inspecting = false, rebuildingCode = false)
         request
     }
@@ -1363,15 +1372,30 @@ internal open class WinRTDevelopmentSession(private val project: Project, privat
         client?.close(); client = null
     }
 
+    private fun ProcessHandle.terminatePreview() {
+        if (!isAlive) return
+        runCatching {
+            destroy()
+            if (isAlive) onExit().get(2, TimeUnit.SECONDS)
+        }.onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
+        if (isAlive) runCatching { destroyForcibly() }
+    }
+
     override fun dispose() = synchronized(lifecycle) {
         disposed = true; generation.incrementAndGet(); cancelRequests()
-        directPreview?.destroy()
+        val direct = directPreview
         directPreview = null
-        owned?.let { process ->
-            if (isolatedPreview && process.process.isAlive && process.process.info().startInstant().orElse(null) == process.started)
-                process.process.destroy()
-            process.close()
+        if (isolatedPreview) direct?.toHandle()?.terminatePreview()
+        owned?.let { previous ->
+            if (isolatedPreview) {
+                val process = previous.process
+                if (process.pid() != direct?.pid() && process.info().startInstant().orElse(null) == previous.started)
+                    process.terminatePreview()
+                runCatching { Files.deleteIfExists(previous.sessionFile) }
+            }
+            previous.close()
         }
+        owned = null
         Unit
     }
 }
