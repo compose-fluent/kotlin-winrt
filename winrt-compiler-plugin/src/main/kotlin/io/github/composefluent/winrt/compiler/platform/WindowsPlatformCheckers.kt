@@ -60,6 +60,9 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
                     source.kind != KtFakeSourceElementKind.ReferenceInAtomicQualifiedAccess) return
                 if (generated(context)) return
                 val member = expression.calleeReference.toResolvedCallableSymbol() ?: return
+                if (expression is FirPropertyAccessExpression && member is FirVariableSymbol<*>) {
+                    checkThreadCrossing(expression, member, source)
+                }
                 if (member is FirValueParameterSymbol) return
                 val owner = member.getContainingClassSymbol()
                 val accessor = if (member is FirPropertySymbol) {
@@ -71,7 +74,7 @@ internal class WindowsPlatformCheckers(session: FirSession, private val minimum:
                 } else if (member is FirPropertySymbol && accessor != null && accessor == member.setterSymbol) {
                     val assignment = context.containingElements.filterIsInstance<FirVariableAssignment>()
                         .firstOrNull { it.lValue === expression } ?: return
-                    checkRange(assignment.rValue, member, accessor, accessor.valueParameterSymbols.firstOrNull())
+                    checkValue(assignment.rValue, member, accessor, accessor.valueParameterSymbols.firstOrNull())
                 }
                 checkUse(source, owner, member, accessor)
             }

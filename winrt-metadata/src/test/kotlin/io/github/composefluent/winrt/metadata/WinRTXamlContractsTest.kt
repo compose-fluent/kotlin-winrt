@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WinRTXamlContractsTest {
+    @Test fun propertySemantics() {
+        fun marker(prefix: String, kind: String) =
+            WinRTCustomAttributeDefinition("$prefix.UI.Xaml.Media.Animation.${kind}IndependentlyAnimatableAttribute")
+        val left = WinRTPropertyDefinition("LeftProperty", "DependencyProperty", true,
+            customAttributes = listOf(marker("Windows", "")))
+        val base = WinRTTypeDefinition("Demo", "Base", properties = listOf(left),
+            methods = listOf(WinRTMethodDefinition("get_XProperty", "DependencyProperty", isStatic = true,
+                customAttributes = listOf(marker("Microsoft", "Conditionally")))))
+        val child = WinRTTypeDefinition("Demo", "Child", baseTypeName = "Demo.Base",
+            customAttributes = listOf(WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.HasVariantAttribute")))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Demo", listOf(base, child))))
+        assertTrue(child.hasVariant)
+        assertEquals(WinRTPropertyAnimatability.Independent, model.effectivePropertyAnimatability(child, "Left"))
+        assertEquals(WinRTPropertyAnimatability.ConditionallyIndependent, model.effectivePropertyAnimatability(child, "X"))
+        assertEquals(WinRTPropertyAnimatability.Dependent, base.effectivePropertyAnimatability("Width"))
+        for ((raw, expected) in listOf("winrt::Windows::UI::Colors::Transparent" to "Colors.Transparent",
+            "1.5f" to "1.5", "L\"\"" to "\"\"", "false" to "false")) {
+            val property = left.copy(customAttributes = listOf(
+                WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.VariantAttribute"),
+                WinRTCustomAttributeDefinition("Microsoft.UI.Xaml.CustomAttributes.MUXPropertyDefaultValueAttribute",
+                    namedArguments = listOf(WinRTCustomAttributeNamedArgument("value",
+                        WinRTCustomAttributeValue.StringValue(raw), true)))))
+            assertTrue(property.isVariant)
+            assertEquals(expected, propertyDefaultValue(property))
+        }
+    }
+
     @Test fun inheritedContractsSurviveBothCaches() {
         fun text(value: String) = WinRTCustomAttributeValue.StringValue(value)
         val base = WinRTTypeDefinition("Demo", "Base", customAttributes = listOf(

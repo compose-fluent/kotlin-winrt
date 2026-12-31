@@ -2583,3 +2583,16 @@ private val SHARED_EVENT_HANDLER_SOURCE_KINDS = setOf(
 
 private fun WinRTTypeRef.matchesFundamentalType(expectedType: WinRTFundamentalType): Boolean =
     isWinRTFundamentalTypeName(normalized().typeName, expectedType)
+
+val WinRTAttributedDefinition.isVariant: Boolean
+    get() = variant
+
+enum class WinRTMarshalingBehavior { None, Agile, Standard }
+
+val WinRTTypeDefinition.marshalingBehavior: WinRTMarshalingBehavior?
+    get() = when (availability.marshalingBehavior) {
+        1L -> WinRTMarshalingBehavior.None
+        2L -> WinRTMarshalingBehavior.Agile
+        3L -> WinRTMarshalingBehavior.Standard
+        else -> null
+    }

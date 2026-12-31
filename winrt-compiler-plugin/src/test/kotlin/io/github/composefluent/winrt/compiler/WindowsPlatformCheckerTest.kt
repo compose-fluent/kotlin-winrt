@@ -123,6 +123,52 @@ class WindowsPlatformCheckerTest {
         assertFalse(desktop, "WINRT_DESKTOP_ONLY" in desktop)
     }
 
+    @Test fun variantAndApartmentWarningsFromBinaryContracts() {
+        val library = temp.newFolder()
+        compile("""
+            package kotlinx.coroutines
+            import io.github.composefluent.winrt.runtime.*
+            object Dispatchers { val IO = 1; val Default = 2; val Main = 3 }
+            fun withContext(context: Int, block: () -> Unit) = block()
+            fun launch(context: Int, block: () -> Unit) = block()
+            @WinRTMarshalingBehavior("None") class Bound
+            @WinRTMarshalingBehavior("Standard") class Standard
+            @WinRTVariant var value: Any? = null
+            fun put(@WinRTVariant item: Any?) {}
+            @WinRTMetadataType("Demo.IView", WinRTMetadataType.Kind.Interface) interface View
+        """, output = library)
+        val output = compile("""
+            import kotlinx.coroutines.*
+            import kotlin.concurrent.thread
+            class Plain
+            class Projected : View
+            fun run(arg: Bound, unknown: Any, standard: Standard) {
+                val captured = Bound()
+                Thread {
+                    captured.toString()
+                    val local = Bound()
+                    local.toString()
+                    standard.toString()
+                }
+                thread { arg.toString() }
+                launch(Dispatchers.Default) { captured.toString() }
+                withContext(Dispatchers.IO) { captured.toString() }
+                withContext(Dispatchers.Main) { captured.toString() }
+                listOf(1).forEach { captured.toString() }
+                put(Plain())
+                value = Plain()
+                put(unknown)
+                put(Projected())
+                put(null)
+                value = "hello"
+                put(1u)
+                put(arrayOf("ok"))
+            }
+        """, library = library)
+        assertEquals(output, 2, output.lines().count { "[WINRT_UNSUPPORTED_VARIANT_VALUE]" in it })
+        assertEquals(output, 4, output.lines().count { "[WINRT_NON_MARSHALABLE_THREAD_CROSSING]" in it })
+    }
+
     private fun assertWarnings(text: String, vararg expected: String) {
         val warnings = text.lineSequence().filter { "[$diagnostic]" in it }.toList()
         assertEquals(text, expected.size, warnings.size)

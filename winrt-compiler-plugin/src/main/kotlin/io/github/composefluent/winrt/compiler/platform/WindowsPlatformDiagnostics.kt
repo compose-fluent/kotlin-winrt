@@ -20,6 +20,10 @@ internal object WindowsPlatformDiagnostics : KtDiagnosticsContainer() {
                 CommonRenderers.STRING, CommonRenderers.STRING)
             it.put(WINRT_OUT_OF_RANGE, "WinRT argument {0} is outside the allowed range {1}.",
                 CommonRenderers.STRING, CommonRenderers.STRING)
+            it.put(WINRT_NON_MARSHALABLE_THREAD_CROSSING,
+                "Apartment-bound WinRT value {0} cannot be marshaled to a background thread.", CommonRenderers.STRING)
+            it.put(WINRT_UNSUPPORTED_VARIANT_VALUE,
+                "{0} is not a WinRT runtime value or a PropertyValue-boxable type.", CommonRenderers.STRING)
             it.put(WINRT_STA_ACTIVATION, "Activate {0} on an STA thread outside this MTA scope.", CommonRenderers.STRING)
             it.put(WINRT_DESKTOP_ONLY, "Desktop-only WinRT type {0} is unavailable to UWP applications.", CommonRenderers.STRING)
             it.put(WINRT_UNSAFE_PROJECTION_CAST,
@@ -35,6 +39,8 @@ internal object WindowsPlatformDiagnostics : KtDiagnosticsContainer() {
     // Use only Analysis API portable parameters across the IDE compiler plugin classloader.
     val WINRT_DISABLED_FEATURE by warning2<KtElement, String, String>()
     val WINRT_OUT_OF_RANGE by warning2<KtElement, String, String>()
+    val WINRT_NON_MARSHALABLE_THREAD_CROSSING by warning1<KtElement, String>()
+    val WINRT_UNSUPPORTED_VARIANT_VALUE by warning1<KtElement, String>()
     val WINRT_STA_ACTIVATION by warning1<KtElement, String>()
     val WINRT_DESKTOP_ONLY by warning1<KtElement, String>()
     val WINRT_UNSAFE_PROJECTION_CAST by warning3<KtElement, String, String, Boolean>()

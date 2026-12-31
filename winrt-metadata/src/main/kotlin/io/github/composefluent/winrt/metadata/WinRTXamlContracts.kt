@@ -57,3 +57,50 @@ fun WinRTMetadataModel.effectiveVisualStates(type: WinRTTypeDefinition) =
 
 fun WinRTMetadataModel.effectiveStyleTypedProperties(type: WinRTTypeDefinition) =
     lineage(type).flatMap { it.styleTypedProperties }.distinctBy { it.propertyName }.toList()
+
+enum class WinRTPropertyAnimatability { Dependent, ConditionallyIndependent, Independent }
+
+private fun WinRTAttributedDefinition.animationMarker(): WinRTPropertyAnimatability? =
+    customAttributes.firstNotNullOfOrNull {
+        when (it.typeName) {
+            "Microsoft.UI.Xaml.Media.Animation.IndependentlyAnimatableAttribute",
+            "Windows.UI.Xaml.Media.Animation.IndependentlyAnimatableAttribute" -> WinRTPropertyAnimatability.Independent
+            "Microsoft.UI.Xaml.Media.Animation.ConditionallyIndependentlyAnimatableAttribute",
+            "Windows.UI.Xaml.Media.Animation.ConditionallyIndependentlyAnimatableAttribute" ->
+                WinRTPropertyAnimatability.ConditionallyIndependent
+            else -> null
+        }
+    }
+
+private fun WinRTTypeDefinition.animationMarker(propertyName: String): WinRTPropertyAnimatability? {
+    val name = propertyName.removePrefix("get_").removeSuffix("Property")
+    return properties.firstNotNullOfOrNull {
+        if (it.name == name || it.name == "${name}Property") it.animationMarker() else null
+    } ?: methods.firstNotNullOfOrNull {
+        if (it.name == "get_${name}Property" || it.name == "get_$name") it.animationMarker() else null
+    }
+}
+
+fun WinRTTypeDefinition.effectivePropertyAnimatability(propertyName: String) =
+    animationMarker(propertyName) ?: WinRTPropertyAnimatability.Dependent
+
+fun WinRTMetadataModel.effectivePropertyAnimatability(type: WinRTTypeDefinition, propertyName: String) =
+    lineage(type).firstNotNullOfOrNull { it.animationMarker(propertyName) } ?: WinRTPropertyAnimatability.Dependent
+
+private val enumLiteral = Regex("""winrt::(?:\w+::)+(\w+)""")
+private val floatLiteral = Regex("""[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]""")
+
+fun propertyDefaultValue(property: WinRTPropertyDefinition): String? {
+    val attribute = property.customAttributes.firstOrNull {
+        it.typeName == "Microsoft.UI.Xaml.CustomAttributes.MUXPropertyDefaultValueAttribute"
+    } ?: return null
+    val value = (attribute.namedArguments.firstOrNull { it.name == "value" }?.value
+        ?: attribute.fixedArguments.firstOrNull())?.stringValue?.trim() ?: return null
+    return when {
+        value.isEmpty() -> "\"\""
+        value.startsWith("L\"") && value.endsWith('"') -> value.drop(1)
+        enumLiteral.matches(value) -> value.split("::").takeLast(2).joinToString(".")
+        floatLiteral.matches(value) -> value.dropLast(1)
+        else -> value
+    }
+}

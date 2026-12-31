@@ -20,3 +20,11 @@ annotation class WinRTDualApiPartition(val version: Long = 0L)
 @Retention(AnnotationRetention.BINARY)
 @Target(AnnotationTarget.CLASS)
 annotation class WinRTGCPressure(val amount: String)
+
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.CLASS)
+annotation class WinRTMarshalingBehavior(val behavior: String)
+
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.VALUE_PARAMETER, AnnotationTarget.PROPERTY, AnnotationTarget.PROPERTY_SETTER)
+annotation class WinRTVariant
