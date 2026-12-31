@@ -590,7 +590,7 @@ XAML compilation retains verified native declarations and XBF per page, reusing 
 
 The Gradle plugin translates project and dependency `packageReferences { nugetPackage(...) }` declarations into an internal `build/generated/kotlin-winrt/winapp/winapp.yaml`. Do not create or maintain that file manually. With the default `packageReferences { restoreNuGetPackages = true }`, `restoreWinAppDependencies` runs `winapp restore`, validates its schema-3 lockfile, and uses the resolved WinMD files for projection generation. The same lockfile's NuGet package roots drive DLL, PRI, asset, and manifest staging after compilation; explicit local `packageReferences { winmd(...) }` inputs remain part of the projection input set.
 
-The plugin automatically provisions WinApp CLI **0.8.0**. It uses `winAppCliExecutable` (default `winapp`) when the executable reports that exact version. Otherwise it downloads `Microsoft.Windows.SDK.BuildTools.WinApp` from NuGet, verifies the pinned SHA-512 checksum, and caches the host tools below the Gradle user home. Set the property to select a specific executable.
+The plugin automatically provisions WinApp CLI **0.9.0**. It uses `winAppCliExecutable` (default `winapp`) when the executable reports that exact version. Otherwise it downloads `Microsoft.Windows.SDK.BuildTools.WinApp` from NuGet, verifies the pinned SHA-512 checksum, and caches the host tools below the Gradle user home. Set the property to select a specific executable.
 
 ```kotlin
 windows {
@@ -605,7 +605,7 @@ The `winApp` task runs a command with the same pinned CLI from the Gradle module
 .\gradlew.bat -q :app:winApp '--args=find-ui NavigationView --json'
 ```
 
-The SDK search covers Windows APIs. WinApp 0.8.0 builds its project-specific API index from MSBuild restore data. The toolkit resolves Gradle-declared WinMD references for Kotlin projection generation. For paths or arguments containing spaces, use quotes inside `--args`, or configure `WinAppCliTask.arguments` as a list in the build script. Other CLI commands use the same entry point, including `manifest generate`, `manifest update-assets`, `cert generate`, `cert info` and `store`. Store commands use the Microsoft Store Developer CLI and its account configuration. [WinApp 0.8.0 command reference](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/usage.md)
+The SDK search covers Windows APIs. WinApp 0.9.0 builds its project-specific API index from MSBuild restore data. The toolkit resolves Gradle-declared WinMD references for Kotlin projection generation. For paths or arguments containing spaces, use quotes inside `--args`, or configure `WinAppCliTask.arguments` as a list in the build script. Other CLI commands use the same entry point, including `manifest generate`, `manifest update-assets`, `cert generate`, `cert info` and `store`. Store commands use the Microsoft Store Developer CLI and its account configuration. [WinApp 0.9.0 command reference](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/usage.md)
 
 The plugin registers generated projection source roots during IDE import. Projection generation runs in the Gradle task graph, and its prepared sources are shared in the Gradle user home. Generation reuses unchanged content and repairs missing or modified files; a model-only import does not generate or repair sources.
 
@@ -628,6 +628,22 @@ windows.application {
 }
 ```
 
+For Azure Trusted Signing discovery, supply all four identifiers so the CLI can select a profile without asking. Authenticate the build agent with Azure first. Leave local certificate, thumbprint and password settings unset.
+
+```kotlin
+windows.application {
+    signPackage = true
+    azureSigning {
+        subscription = providers.environmentVariable("AZURE_SUBSCRIPTION_ID")
+        resourceGroup = "release-signing"
+        account = "contoso"
+        profile = "desktop"
+    }
+}
+```
+
+Alternatively, set only `metadataFile` inside `azureSigning`. It refers to the same file as `azureSigningMetadataFile` above.
+
 To produce one unsigned MSIX bundle, pass `bundleWinAppPackages` a staged folder for each architecture. The folders must contain matching app identities and versions, architecture-specific executables, and the resources for each slice. The task writes `build/kotlin-winrt/packages/<project>.msixbundle`. It accepts layouts built elsewhere, including an ARM64 layout supplied to a Kotlin project that builds x64. Use `--self-contained` for self-contained Windows App SDK layouts. With signing enabled in `windows.application`, append `:app:signWinAppBundle` to the command to produce a separate `<project>-signed.msixbundle`.
 
 ```powershell
@@ -642,7 +658,7 @@ In a build script, set `PackageWinAppBundleTask.layoutDirectories.from(...)` to 
 .\gradlew.bat :app:winApp '--args=embed-identity build/dist/App.exe --manifest build/sparse/appxmanifest.xml'
 ```
 
-For a local debug identity the corresponding command is `create-debug-identity`. Pass `--no-install` to prepare it without registering it. [Sparse packaging guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/sparse.md)
+For a local debug identity the corresponding command is `create-debug-identity`. Pass `--no-install` to prepare it without registering it. [Sparse packaging guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/sparse.md)
 
 Windows App SDK applications also expose four explicit packaging formats. Append the usual Kotlin target variant suffix, or a named application suffix, to any of these tasks:
 
@@ -843,7 +859,7 @@ Use `--unique-identity` for side-by-side desktop development runs from multiple 
 
 `unregister --prune` removes stale development registrations. `--with-alias` and `--without-alias` select execution-alias or package activation for a launch. Add `--symbols` to `--debug-output` to resolve native symbols.
 
-Record WinUI performance by passing an empty or new capture directory to `--profile-directory`. Gradle reserves `--profile` for its own build reports. The task resolves the directory from the Gradle module and passes it to WinApp's `--profile`. The default `attach` mode records after process launch. Choose `elevated` for startup recording with UAC approval. The duration range is 1–300 seconds and the maximum raw trace size is 1–1024 MiB. Use a separate launch for DevTools inspection. [Performance guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/winui-performance.md)
+Record WinUI performance by passing an empty or new capture directory to `--profile-directory`. Gradle reserves `--profile` for its own build reports. The task resolves the directory from the Gradle module and passes it to WinApp's `--profile`. The default `attach` mode records after process launch. Choose `elevated` for startup recording with UAC approval. The duration range is 1–300 seconds and the maximum raw trace size is 1–1024 MiB. Use a separate launch for DevTools inspection. [Performance guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/winui-performance.md)
 
 The launch result contains `Profile.CaptureId`. Use that value for `$captureId` to end the recording after exercising the app, or wait for its duration limit before analysis.
 
@@ -853,13 +869,15 @@ The launch result contains `Profile.CaptureId`. Use that value for `$captureId` 
 .\gradlew.bat -q :app:winApp '--args=perf analyze build/traces/first --json'
 ```
 
-With Windows Sandbox enabled, a packaged desktop run can deploy its staged folder to the guest. Read the provider GUID from `target snapshot sandbox` and pass `--expect-sandbox=<guid>` when a command must use that instance. Use UI Automation to inspect the guest process. The Kotlin IDE's XAML Hot Reload and native debugger sessions use a local launch. [Sandbox execution](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/sandbox-execution.md) · [UI Automation](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/ui-automation.md)
+With Windows Sandbox enabled, a packaged desktop run can deploy its staged folder to the guest. Read the provider GUID from `target snapshot sandbox` and pass `--expect-sandbox=<guid>` when a command must use that instance. Use UI Automation to inspect the guest process. The Kotlin IDE's XAML Hot Reload and native debugger sessions use a local launch. [Sandbox execution](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/sandbox-execution.md) · [UI Automation](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/ui-automation.md)
 
 ```powershell
 .\gradlew.bat -q :app:winApp '--args=target snapshot sandbox --json'
 .\gradlew.bat :app:runWinAppPackageWinuiJvmMain --on=sandbox --detach --json
 .\gradlew.bat -q :app:winApp "--args=ui inspect --on sandbox --app $guestProcessId --depth 2 --json"
 ```
+
+For a local Gallery run, add `-CaptureScreenshot` to [test-gallery-ui.ps1](../.github/scripts/test-gallery-ui.ps1) to save `all-controls.png` and the CLI response in the evidence directory after navigation, scrolling and any profiling finish. The script targets the launched process. Failure captures remain automatic. Use the guest PID with `ui inspect --on sandbox` above for a sandbox run.
 
 For WinUI 3 development, pass `--devtools=headless` to enable live visual tree and property inspection from the CLI, or `--devtools=on` to also open the in-app DevTools overlay. Use `--devtools=off` to select the default mode. Use `--detach` to inspect the running application from the same terminal.
 
@@ -869,7 +887,7 @@ For WinUI 3 development, pass `--devtools=headless` to enable live visual tree a
 .\gradlew.bat -q winApp "--args=devtools inspect --app $appProcessId --depth 2"
 ```
 
-Use the WinApp CLI 0.8.0 executable selected by Gradle for the inspection commands. The same DevTools options work with `runWinAppPackageMingwX64MainDebugExecutable`, `runWinAppHostWinuiJvmMain`, and `runWinAppNativeMingwX64MainDebugExecutable`. The direct run tasks attach to the process after it loads WinUI. Set `devTools = WinAppDevToolsMode.On` in `windows.application` or a named variant to enable the overlay on these tasks and IDE Run. Import `io.github.composefluent.windows.toolkit.gradle.WinAppDevToolsMode` in a Kotlin build script. The overlay needs the application's WinUI control resources. See the [WinApp CLI 0.8.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools.md).
+Use the WinApp CLI 0.9.0 executable selected by Gradle for the inspection commands. The same DevTools options work with `runWinAppPackageMingwX64MainDebugExecutable`, `runWinAppHostWinuiJvmMain`, and `runWinAppNativeMingwX64MainDebugExecutable`. The direct run tasks attach to the process after it loads WinUI. Set `devTools = WinAppDevToolsMode.On` in `windows.application` or a named variant to enable the overlay on these tasks and IDE Run. Import `io.github.composefluent.windows.toolkit.gradle.WinAppDevToolsMode` in a Kotlin build script. The overlay needs the application's WinUI control resources. See the [WinApp CLI 0.9.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/devtools.md).
 
 The same running application can receive source XAML updates through [Kotlin WinRT IDE Hot Reload](../winrt-compiler-plugin/ide/README.md#xaml-hot-reload). The IDE creates the session automatically. A Gradle launch can also accept an existing Hot Reload client’s session directory with `--hot-reload-directory='C:\path\to\session'`. Kotlin source edits use the IDE's rebuild and restart flow.
 
@@ -1042,7 +1060,7 @@ For APIs that require package identity during loose desktop development, use `pr
 
 Use `unregisterWinAppPackage<Variant>` to remove a detached packaged development run using its own deployed manifest.
 
-For a desktop installer that supplies the application's external location, run `assembleWinAppSparseWinuiJvmMain` or `assembleWinAppSparseMingwX64MainReleaseExecutable`. Each produces `external/` and `identity.msix` under `build/kotlin-winrt/packages/<variant>/sparse/`. The task embeds the staged manifest's identity into the copied launcher and its side-by-side manifest. The external host uses the variant's deployment setting and resolves framework dependencies through its registered package identity. Set `sparseTrustedLaunch = true` to require Windows build 26100 and include an external executable catalog. Configure signing and run `signWinAppSparse<variant>` to produce `identity-signed.msix`. An installer registers the signed identity with the final external directory using `Add-AppxPackage -Path <identity-signed.msix> -ExternalLocation <external-directory>`. [Microsoft sparse packaging guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/sparse.md)
+For a desktop installer that supplies the application's external location, run `assembleWinAppSparseWinuiJvmMain` or `assembleWinAppSparseMingwX64MainReleaseExecutable`. Each produces `external/` and `identity.msix` under `build/kotlin-winrt/packages/<variant>/sparse/`. The task embeds the staged manifest's identity into the copied launcher and its side-by-side manifest. The external host uses the variant's deployment setting and resolves framework dependencies through its registered package identity. Set `sparseTrustedLaunch = true` to require Windows build 26100 and include an external executable catalog. Configure signing and run `signWinAppSparse<variant>` to produce `identity-signed.msix`. An installer registers the signed identity with the final external directory using `Add-AppxPackage -Path <identity-signed.msix> -ExternalLocation <external-directory>`. [Microsoft sparse packaging guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/sparse.md)
 
 Trusted Launch signing uses WinApp with SDK BuildTools `10.0.28000.2705` in its own signing workspace. The signing task verifies the merged catalog's signature and checks that it contains every external catalog member before publishing the signed file. A custom `signToolExecutable` must also produce that catalog. Use `verifyWinAppSparseSignature<variant> --expected-signer=<fingerprint>` to check Windows trust and your expected publisher.
 
@@ -1057,7 +1075,7 @@ Both JVM and Kotlin/Native development launchers can start a bounded recording a
 .\gradlew.bat :app:winApp '--args=perf analyze build/traces/navigation --json'
 ```
 
-Use `runWinAppNativeMingwX64MainDebugExecutable` for the Native host. A direct recording starts after WinUI loads. Packaged launches additionally support elevated startup recording. [WinUI performance guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/winui-performance.md)
+Use `runWinAppNativeMingwX64MainDebugExecutable` for the Native host. A direct recording starts after WinUI loads. Packaged launches additionally support elevated startup recording. [WinUI performance guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/winui-performance.md)
 
 ## Validation
 

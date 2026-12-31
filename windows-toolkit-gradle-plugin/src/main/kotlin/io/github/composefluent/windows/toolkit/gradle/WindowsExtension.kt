@@ -343,6 +343,14 @@ abstract class NamedWinAppOptions @Inject constructor(
     }
 }
 
+class AzureSigningOptions internal constructor(objects: ObjectFactory) {
+    val metadataFile: RegularFileProperty = objects.fileProperty()
+    val subscription: Property<String> = objects.property(String::class.java)
+    val resourceGroup: Property<String> = objects.property(String::class.java)
+    val account: Property<String> = objects.property(String::class.java)
+    val profile: Property<String> = objects.property(String::class.java)
+}
+
 abstract class WinAppOptions @Inject constructor(
     objects: ObjectFactory,
     private val project: Project,
@@ -409,7 +417,15 @@ abstract class WinAppOptions @Inject constructor(
     val signToolExecutable: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateThumbprint: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateFile: RegularFileProperty = objects.fileProperty()
-    val azureSigningMetadataFile: RegularFileProperty = objects.fileProperty()
+    internal val azure = AzureSigningOptions(objects)
+    internal val azureConfigured = objects.property(Boolean::class.java).convention(false)
+    val azureSigningMetadataFile: RegularFileProperty get() = azure.metadataFile
+
+    fun azureSigning(action: Action<in AzureSigningOptions>) {
+        azureConfigured.set(true)
+        action.execute(azure)
+    }
+
     val signingCertificatePassword: Property<String> = objects.property(String::class.java).convention("")
     val signingTimestampUrl: Property<String> = objects.property(String::class.java).convention("")
     val signingHashAlgorithm: Property<String> = objects.property(String::class.java).convention("SHA256")
@@ -489,6 +505,11 @@ abstract class WinAppOptions @Inject constructor(
         signingCertificateThumbprint.convention(defaults.signingCertificateThumbprint)
         signingCertificateFile.convention(defaults.signingCertificateFile)
         azureSigningMetadataFile.convention(defaults.azureSigningMetadataFile)
+        azureConfigured.convention(defaults.azureConfigured)
+        azure.subscription.convention(defaults.azure.subscription)
+        azure.resourceGroup.convention(defaults.azure.resourceGroup)
+        azure.account.convention(defaults.azure.account)
+        azure.profile.convention(defaults.azure.profile)
         signingCertificatePassword.convention(defaults.signingCertificatePassword)
         signingTimestampUrl.convention(defaults.signingTimestampUrl)
         signingHashAlgorithm.convention(defaults.signingHashAlgorithm)

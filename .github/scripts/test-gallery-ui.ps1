@@ -7,6 +7,7 @@ param(
     [string] $RestoreLock,
     [switch] $Profile,
     [ValidateSet('attach','elevated')][string] $ProfileMode = 'attach',
+    [switch] $CaptureScreenshot,
     [switch] $RecordVideo
 )
 $ErrorActionPreference = 'Stop'
@@ -165,6 +166,11 @@ try {
                 [void](Invoke-GalleryWinApp "$phase-$view" @('perf','analyze',$trace,'--view',$view,'--from-marker',"$phase-start",'--to-marker',"$phase-end",'--json'))
             }
         }
+    }
+    if ($CaptureScreenshot) {
+        $png = Join-Path $evidenceRoot 'all-controls.png'
+        [void](Invoke-GalleryWinApp 'all-controls-screenshot' (@('ui','screenshot','--output',$png) + $app))
+        if ((Get-Item -LiteralPath $png).Length -eq 0) { throw 'Empty Gallery screenshot.' }
     }
 } catch {
     $_.Exception.Message | Set-Content -LiteralPath (Join-Path $evidenceRoot 'failure.txt')
