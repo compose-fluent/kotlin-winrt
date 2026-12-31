@@ -93,6 +93,7 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
     val propertyName = event.name.replaceFirstChar(Char::lowercase)
     return listOf(
         FunSpec.builder("add${event.name}")
+            .addKdoc(kdoc(event, slotInterface))
             .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("handler", typeName.copy(nullable = true))
@@ -100,6 +101,7 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
             .addCode("return %L.%L(handler)\n", propertyName, if (xamlLifetime) "addUnscoped" else "add")
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addKdoc(kdoc(event, slotInterface))
             .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
@@ -119,6 +121,7 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
     val typeName = eventType(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
+            .addKdoc(kdoc(event, slotInterface))
             .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("handler", typeName.copy(nullable = true))
@@ -127,6 +130,7 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
             .addCode("%L\n", addInvocation)
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addKdoc(kdoc(event, slotInterface))
             .addAnnotations(declarationAnnotations(event, slotInterface))
             .addModifiers(modifiers)
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
@@ -153,6 +157,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
     val typeName = eventType(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val eventType = WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName)
     val property = PropertySpec.builder(event.name.replaceFirstChar(Char::lowercase), eventType)
+        .addKdoc(kdoc(event, slotInterface))
         .addAnnotations(declarationAnnotations(event, slotInterface))
     if (abstract) {
         owner.addProperty(property.addModifiers(KModifier.ABSTRACT).build())
@@ -217,6 +222,7 @@ internal fun KotlinProjectionRenderer.renderEventFunctions(
     val typeName = eventType(event.delegateTypeName)
     return listOf(
         FunSpec.builder("add${event.name}")
+            .addKdoc(kdoc(event))
             .addAnnotations(declarationAnnotations(event))
             .addParameter("handler", typeName.copy(nullable = true))
             .apply {
@@ -230,6 +236,7 @@ internal fun KotlinProjectionRenderer.renderEventFunctions(
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addKdoc(kdoc(event))
             .addAnnotations(declarationAnnotations(event))
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)
             .apply {
@@ -385,6 +392,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
 ): FunSpec? {
     if (isActivationFactoryCreateMethod(plan, method)) {
         return FunSpec.builder(method.projectedMethodName())
+            .addKdoc(kdoc(method))
             .addAnnotations(declarationAnnotations(method))
             .returns(resolveValueTypeName(method.returnTypeName))
             .addCode("return Metadata.wrap(Metadata.__winrtActivate())\n")
@@ -394,6 +402,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
     val result = methodResult(plan.type.qualifiedName, method)
     val invocation = renderBoundStaticInvocation(binding, result)
     return FunSpec.builder(method.projectedMethodName())
+        .addKdoc(kdoc(method, binding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
         .addTypeVariables(methodVariables(method))
         .returns(result)
@@ -430,6 +439,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticProperty(
         propertyType,
     ).mutable(!property.isReadOnly)
     val getterInvocation = renderBoundStaticInvocation(getterBinding, resultType = propertyType)
+    builder.addKdoc(kdoc(property, getterBinding.slotInterfaceQualifiedName))
     builder.addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
     builder.getter(
         FunSpec.getterBuilder()
@@ -587,7 +597,7 @@ internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinType
 }
 
 private fun KotlinProjectionRenderer.factoryParameters(parameters: List<WinRTParameterDefinition>) =
-    parameters.map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() }
+    parameters.map { it.projectedParameter(resolveValueTypeName(it.typeName), override = true).build() }
 
 internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinTypeProjectionPlan): List<FunSpec> {
     if (!retainsFactories(plan)) return emptyList()

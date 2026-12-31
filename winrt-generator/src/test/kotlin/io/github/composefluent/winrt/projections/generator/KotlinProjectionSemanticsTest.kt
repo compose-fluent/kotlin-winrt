@@ -17,6 +17,47 @@ class KotlinProjectionSemanticsTest {
         WinRTCustomAttributeDefinition("$metadata.${name}Attribute", args.toList())
 
     private fun version(major: Long) = attribute("ContractVersion", text(contract), number(major shl 16))
+    @Test fun migrated_and_gated_declarations_preserve_winmd_semantics() {
+        val previous = attribute("PreviousContractVersion", text("Windows.Foundation.FoundationContract"), number(65536))
+        val range = attribute("Range", number(-1), number(4))
+        val method = WinRTMethodDefinition("SetCount", "Unit", listOf(count.copy(customAttributes = listOf(range))),
+            customAttributes = listOf(version(15), previous, attribute("Feature", text("Preview"), number(1))))
+        val iface = sampleWidgetInterface().copy(methods = listOf(method),
+            properties = listOf(WinRTPropertyDefinition("Level", "Int", getterMethodName = "get_Level",
+                setterMethodName = "put_Level", customAttributes = listOf(range))))
+        val widget = sampleWidget().copy(methods = listOf(method), properties = iface.properties,
+            customAttributes = listOf(version(15), previous, attribute("Threading", number(1)),
+                attribute("Feature", number(0)), attribute("DualApiPartition", number(7)), attribute("GCPressure", number(2))))
+        val files = KotlinProjectionGenerator().generate(modelIn(namespace, iface, widget))
+        val source = files.single { it.relativePath.endsWith("/Widget.kt") }.contents
+        source.assertContainsAll("@WinRTThreading(\"STA\")", "@WinRTFeature(\"\", \"AlwaysDisabled\")",
+            "@WinRTDualApiPartition(7L)", "@WinRTGCPressure(\"High\")", "Windows10.0.10240.0")
+        val api = files.single { it.relativePath.endsWith("/IWidget.kt") }.contents
+        api.assertContainsAll("@WinRTFeature(\"Preview\", \"DisabledByDefault\")", "Windows10.0.10240.0")
+        assertEquals(api, 2, Regex("@WinRTRange").findAll(api).count())
+        (source + api).assertExcludesAll("Windows10.0.22621.0")
+    }
+
+    @Test fun static_constants_are_inlined_and_do_not_enter_the_struct_layout() {
+        fun field(name: String, type: String, bits: ULong) =
+            WinRTFieldDefinition(name, type, isStatic = true, hasConstant = true, constantValueBits = bits)
+        val fields = listOf(field("Min", "Long", Long.MIN_VALUE.toULong()), field("Mask", "UInt", UInt.MAX_VALUE.toULong()),
+            field("Scale", "Float", 1.5f.toBits().toULong()), field("Label", "String", 0UL).copy(constantStringValue = "a\"b"),
+            field("NotConstant", "Int", 4UL).copy(hasConstant = false))
+        val record = WinRTTypeDefinition(namespace, "Record", WinRTTypeKind.Struct,
+            fields = fields + WinRTFieldDefinition("Id", "Int"))
+        for (reference in listOf(true, false)) {
+            val sources = KotlinProjectionGenerator(referenceProjection = reference).generate(modelIn(namespace, record,
+                sampleWidgetInterface(), sampleWidget().copy(fields = fields)))
+            for (name in listOf("Record", "Widget")) {
+                val source = sources.single { it.relativePath.endsWith("/$name.kt") }.contents
+                source.assertContainsAll("const val Min: Long = kotlin.Long.MIN_VALUE", "const val Mask: UInt = 4294967295u",
+                    "const val Scale: Float = 1.5f", "const val Label: String = \"a\\\"b\"")
+                source.assertExcludesAll("NotConstant")
+            }
+        }
+    }
+
     private val removed = attribute("Deprecated", text("Removed"), number(1))
     private val deprecated = attribute("Deprecated", text("Use New instead."), number(0))
     private val experimental = attribute("Experimental")
@@ -199,7 +240,8 @@ class KotlinProjectionSemanticsTest {
             WinRTCustomAttributeValue.ArrayValue(listOf(text(name)))))
         val method = WinRTMethodDefinition("Transform", "M0", listOf(
             WinRTParameterDefinition("key", "T0"), WinRTParameterDefinition("item", "T1"),
-            WinRTParameterDefinition("other", "M0"), count, count.copy(name = "wrong", defaultValueElementType = 2)),
+            WinRTParameterDefinition("other", "M0"), count.copy(customAttributes = listOf(attribute("Range", number(0), number(50)))),
+            count.copy(name = "wrong", defaultValueElementType = 2)),
             genericParameters = listOf(WinRTGenericParameterDefinition("TKey", 0)), genericParameterCount = 1)
         val keyed = sampleWidgetInterface().copy(
             customAttributes = listOf(apply("Left"), apply("Right"), version(2), version(3)),
@@ -216,7 +258,12 @@ class KotlinProjectionSemanticsTest {
             isAttributeType = true, methods = listOf(WinRTMethodDefinition(".ctor", "Unit", isRuntimeSpecialName = true)),
             fields = listOf(WinRTFieldDefinition("MethodName", "String")))
         val record = WinRTTypeDefinition(namespace, "Token", WinRTTypeKind.Struct,
-            fields = listOf(WinRTFieldDefinition("Code", "Int", customAttributes = listOf(deprecated))),
+            fields = listOf(
+                WinRTFieldDefinition("Code", "Int", customAttributes = listOf(deprecated)),
+                WinRTFieldDefinition("Mask", "UInt", isStatic = true, hasConstant = true, constantValueBits = 4294967295UL),
+                WinRTFieldDefinition("Max", "ULong", isStatic = true, hasConstant = true, constantValueBits = ULong.MAX_VALUE),
+                WinRTFieldDefinition("Title", "String", isStatic = true, hasConstant = true, constantStringValue = "WinRT"),
+            ),
             customAttributes = listOf(WinRTCustomAttributeDefinition(parser.qualifiedName,
                 namedArguments = listOf(WinRTCustomAttributeNamedArgument("MethodName", text("Parse"))))))
         val model = modelOf(namespaceOf(namespace, part, mode, keyed, callback, shadow, record), namespaceOf(metadata, parser))

@@ -26,6 +26,7 @@ internal fun KotlinProjectionRenderer.buildAttributeClassShell(plan: KotlinTypeP
         .apply {
             addModifiers(renderVisibility(plan.visibility))
             addWinRTMetadataIdentity(plan.type)
+            addKdoc(kdoc(plan.type))
             addAnnotations(declarationAnnotations(plan.type, attributes = plan.projectedAttributes))
             addAttributeTargets(plan)
             val constructorParameters = attributeConstructorParameters(plan)
@@ -43,7 +44,7 @@ internal fun KotlinProjectionRenderer.buildAttributeClassShell(plan: KotlinTypeP
                     )
                 }
             }
-            addKdoc("attribute WinRT class shell\n")
+            if (documentation["T:${plan.type.qualifiedName}"] == null) addKdoc("attribute WinRT class shell\n")
         }
         .build()
 
@@ -162,7 +163,7 @@ internal fun KotlinProjectionRenderer.buildStaticClassShell(plan: KotlinTypeProj
                     .addMember("%S", "ClassName")
                     .build(),
             )
-            addKdoc("static WinRT class shell\n")
+            if (documentation["T:${plan.type.qualifiedName}"] == null) addKdoc("static WinRT class shell\n")
             val staticMethods = plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod)
             val staticProperties = plan.type.properties.filter { it.isStatic }
             val staticEvents = plan.type.events.filter { it.isStatic }
@@ -319,6 +320,7 @@ private fun KotlinProjectionRenderer.enumMetadata(
     plan.type.enumMembers.forEachIndexed { index, member ->
         val name = enumConstantName(member.name)
         metadata.addProperty(PropertySpec.builder(name, enumType)
+            .addKdoc(kdoc(member))
             .addAnnotations(declarationAnnotations(member))
             .addAnnotation(AnnotationSpec.builder(WINRT_ENUM_CONSTANT_CLASS_NAME)
                 .useSiteTarget(AnnotationSpec.UseSiteTarget.GET)

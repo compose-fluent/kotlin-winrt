@@ -104,10 +104,11 @@ internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPl
     builder.addFunction(
         FunSpec.builder("invoke")
             .addModifiers(KModifier.ABSTRACT, KModifier.OPERATOR)
+            .addKdoc(kdoc(invokeMethod))
             .addAnnotations(declarationAnnotations(invokeMethod))
             .addParameters(
                 invokeMethod.parameters.mapIndexed { index, parameter ->
-                    ParameterSpec.builder(parameter.name, delegateParameter(invokeMethod, index)).build()
+                    parameter.projectedParameter(delegateParameter(invokeMethod, index), override = true).build()
                 },
             )
             .returns(resolveValueTypeName(invokeMethod.returnTypeName))
@@ -217,7 +218,7 @@ internal fun KotlinProjectionRenderer.renderDelegateInboundCallSite(
             invokeMethod.parameters.forEachIndexed { index, parameter ->
                 val binding = invokeShape.parameterBindings[index]
                 addParameter(
-                    ParameterSpec.builder(parameter.name, delegateParameter(invokeMethod, index))
+                    parameter.projectedParameter(delegateParameter(invokeMethod, index), override = true)
                         .addAnnotation(
                             AnnotationSpec.builder(WINRT_PROJECTION_PARAMETER_CLASS_NAME)
                                 .addMember(

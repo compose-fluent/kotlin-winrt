@@ -69,6 +69,7 @@ internal fun KotlinProjectionRenderer.applyCommonTypeShape(
         builder.addAnnotation(WINRT_PROJECTED_INTERFACE_CLASS_NAME)
     }
     builder.addTypeVariables(plan.type.projectedTypeVariables())
+    builder.addKdoc(kdoc(plan.type))
     builder.addAnnotations(declarationAnnotations(plan.type, attributes = plan.projectedAttributes))
     if (addModifiers) {
         plan.modifiers.forEach { modifier ->
@@ -204,6 +205,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceMethod(owner: String, metho
     val objectShape = runtimeObjectMethodShape(method)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
         .addModifiers(KModifier.ABSTRACT)
+        .addKdoc(kdoc(method))
         .addAnnotations(declarationAnnotations(method))
         .addTypeVariables(methodVariables(method))
         .apply {
@@ -219,6 +221,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceMethod(owner: String, metho
 internal fun KotlinProjectionRenderer.renderStubMethod(owner: String, method: WinRTMethodDefinition, override: Boolean = false): FunSpec {
     val objectShape = runtimeObjectMethodShape(method)
     val builder = FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
+        .addKdoc(kdoc(method))
         .addAnnotations(declarationAnnotations(method))
         .addTypeVariables(methodVariables(method))
         .addParameters(objectShape?.parameters ?: methodParameters(method, override))
@@ -247,6 +250,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceProperty(
         resolvePropertyType(ownerTypeName, property, property.projectedPropertyTypeName(ownerTypeName, typesByQualifiedName)),
     )
         .mutable(!property.isReadOnly)
+        .addKdoc(kdoc(property))
         .addAnnotations(declarationAnnotations(property))
         .addModifiers(KModifier.ABSTRACT)
     if (override) {
@@ -266,6 +270,7 @@ internal fun KotlinProjectionRenderer.renderStubProperty(
         property.name.replaceFirstChar(Char::lowercase),
         resolvePropertyType(ownerTypeName, property, propertyTypeName),
     ).mutable(!property.isReadOnly)
+        .addKdoc(kdoc(property))
         .addAnnotations(declarationAnnotations(property))
     if (override) {
         builder.addModifiers(KModifier.OVERRIDE)
@@ -356,6 +361,7 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     } else null
     val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     return FunSpec.builder(functionName)
+        .addKdoc(kdoc(method, binding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
         .addTypeVariables(methodVariables(method))
         .addModifiers(modifiers)
@@ -687,6 +693,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), propertyType)
         .mutable(!property.isReadOnly)
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
+        .addKdoc(kdoc(property, getterBinding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
@@ -1043,6 +1050,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     val result = methodResult(slotInterfaceType.qualifiedName, method)
     if (method.genericParameterCount > 0) {
         return FunSpec.builder(method.projectedMethodName())
+            .addKdoc(kdoc(method, slotInterfaceType.qualifiedName))
             .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
             .addTypeVariables(methodVariables(method))
             .addModifiers(modifiers)
@@ -1063,6 +1071,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     ) ?: return null
     val objectShape = closableMethodShape(slotInterfaceType, method)
     return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
+        .addKdoc(kdoc(method, slotInterfaceType.qualifiedName))
         .addAnnotations(declarationAnnotations(method, slotInterfaceType.qualifiedName))
         .addTypeVariables(methodVariables(method))
         .addModifiers(if (objectShape != null) listOf(KModifier.OVERRIDE) else modifiers)
@@ -1127,6 +1136,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     val builder = PropertySpec.builder(property.propertyName, propertyType)
         .addModifiers(plan.propertyModifiers(accessor.ownerInterfaceName, accessor.property))
         .mutable(property.setter != null)
+    builder.addKdoc(kdoc(accessor.property, accessor.slotInterfaceType.qualifiedName))
     builder.addAnnotations(declarationAnnotations(accessor.property, accessor.slotInterfaceType.qualifiedName))
     property.getter?.let { getter ->
         val callPlan = prepareRequiredForwardPropertyCall(plan, getter, setter = false) ?: return null

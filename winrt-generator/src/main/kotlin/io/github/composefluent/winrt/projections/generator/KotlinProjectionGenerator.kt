@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
@@ -60,6 +61,7 @@ class KotlinProjectionGenerator(
     private val nativeStaticMemberDemand: Set<String>? = null,
     private val nativeAbiOnlyInterfaces: Set<String> = emptySet(),
     private val nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
+    private val documentation: WinRTXmlDocumentation = WinRTXmlDocumentation.EMPTY,
 ) {
     private val authoringHostExportsClassName = winRTAuthoringHostExportsClassName(supportOwnerIdentity)
     private val authoringServerActivationFactoriesClassName = winRTAuthoringServerActivationFactoriesClassName(supportOwnerIdentity)
@@ -1413,6 +1415,7 @@ class KotlinProjectionGenerator(
                     nativeStaticMemberDemand = nativeStaticMemberDemand,
                     nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
                     nativeInstanceMemberDemand = nativeInstanceMemberDemand,
+                    documentation = documentation,
                 )
                 if (emitSupportFiles) base.runtimeClassRegistration = runtimeClassRegistration
                 base.producerForType = renderer.producerForType

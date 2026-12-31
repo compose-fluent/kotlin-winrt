@@ -81,6 +81,7 @@ internal fun KotlinProjectionRenderer.buildStruct(plan: KotlinTypeProjectionPlan
             fields.forEachIndexed { index, field ->
                 addProperty(
                     PropertySpec.builder(field.name.replaceFirstChar(Char::lowercase), types[index])
+                        .addKdoc(kdoc(field))
                         .addAnnotations(declarationAnnotations(field))
                         .initializer(field.name.replaceFirstChar(Char::lowercase))
                         .build(),

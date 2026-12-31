@@ -40,7 +40,7 @@ internal fun KotlinProjectionRenderer.buildRuntimeClassShell(plan: KotlinTypePro
     if (plan.requiresOpenRuntimeClassShell()) {
         builder.addModifiers(KModifier.OPEN)
     }
-    if (KotlinProjectionModifier.Sealed in plan.modifiers) {
+    if (KotlinProjectionModifier.Sealed in plan.modifiers && documentation["T:${plan.type.qualifiedName}"] == null) {
         builder.addKdoc(
             "WinRT sealed runtime class shell emitted as a regular Kotlin class because Kotlin sealed constructors would block RCW wrapping and activation.\n",
         )
@@ -502,6 +502,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardMethod(
     val arguments = parameterSpecs.joinToString(", ") { parameter -> parameter.name.escapeAsKotlinIdentifierIfNeeded() }
     val returns = objectShape?.returnType ?: methodResult(plan.type.qualifiedName, method)
     return FunSpec.builder(functionName)
+        .addKdoc(kdoc(method, binding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(method, binding.slotInterfaceQualifiedName))
         .addTypeVariables(methodVariables(method))
         .addModifiers(modifiers)
@@ -545,6 +546,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardProperty(
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val builder = PropertySpec.builder(propertyName, resolvePropertyType(plan.type.qualifiedName, property, propertyTypeName))
         .mutable(!property.isReadOnly)
+        .addKdoc(kdoc(property, getterBinding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(property, getterBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.propertyModifiers(getterBinding.ownerInterfaceQualifiedName, property))
         .getter(
@@ -594,6 +596,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
     val eventName = event.name.replaceFirstChar(Char::lowercase)
     val delegateTypeName = eventType(event.delegateTypeName)
     val property = PropertySpec.builder(eventName, WINRT_EVENT_CLASS_NAME.parameterizedBy(delegateTypeName))
+        .addKdoc(kdoc(event, addBinding.slotInterfaceQualifiedName))
         .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
         .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
         .getter(
@@ -604,6 +607,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
         .build()
     val functions = listOf(
         FunSpec.builder("add${event.name}")
+            .addKdoc(kdoc(event, addBinding.slotInterfaceQualifiedName))
             .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
             .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("handler", delegateTypeName.copy(nullable = true))
@@ -611,6 +615,7 @@ private fun KotlinProjectionRenderer.renderRuntimeClassInterfaceForwardEvent(
             .addCode("return %L.add%L(handler)\n", target.projectionPropertyName, event.name)
             .build(),
         FunSpec.builder("remove${event.name}")
+            .addKdoc(kdoc(event, addBinding.slotInterfaceQualifiedName))
             .addAnnotations(declarationAnnotations(event, addBinding.slotInterfaceQualifiedName))
             .addModifiers(plan.eventModifiers(addBinding.ownerInterfaceQualifiedName, event))
             .addParameter("token", EVENT_REGISTRATION_TOKEN_CLASS_NAME)

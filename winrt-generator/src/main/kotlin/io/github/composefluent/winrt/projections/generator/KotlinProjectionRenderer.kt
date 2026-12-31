@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.MemberName
 
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
@@ -45,6 +46,7 @@ class KotlinProjectionRenderer(
     internal val nativeStaticMemberDemand: Set<String>? = null,
     internal val nativeAbiOnlyInterfaces: Set<String> = emptySet(),
     internal val nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
+    internal val documentation: WinRTXmlDocumentation = WinRTXmlDocumentation.EMPTY,
 ) {
     internal fun retainsFactories(plan: KotlinTypeProjectionPlan): Boolean =
         nativeInstanceMemberDemand?.retainsFactories(plan.type.qualifiedName) != false
@@ -108,6 +110,7 @@ class KotlinProjectionRenderer(
         nativeStaticMemberDemand = nativeStaticMemberDemand,
         nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
         nativeInstanceMemberDemand = nativeInstanceMemberDemand,
+        documentation = documentation,
     ).also { it.producerForType = producerForType }
 
     /**
@@ -283,7 +286,7 @@ class KotlinProjectionRenderer(
                 }
             }
             .apply {
-                addType(renderType(plan))
+                addType(withFieldConstants(renderType(plan), plan))
                 fileIids?.properties?.values?.forEach(::addProperty)
             }
             .build()

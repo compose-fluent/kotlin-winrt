@@ -19,6 +19,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
@@ -127,6 +128,20 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
     @get:Optional
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val metadataInputFiles: ConfigurableFileCollection
+
+    // Gradle visits file collections during dependency discovery, before the prepared
+    // manifest exists. Snapshot companion content as a scalar after its producer ran.
+    @get:Input
+    val documentationFingerprint: String
+        get() {
+            if (prepareMetadataOnly.get() || !emitProjectionSources.get()) return ""
+            val manifest = preparedMetadataManifest.orNull?.asFile?.toPath()
+            val paths = if (manifest != null) readPreparedMetadataCache(manifest).files else {
+                (metadataInputFiles + windowsSdkMetadataFiles + restoredNuGetPackageContentFiles)
+                    .asFileTree.files.filter { it.extension.equals("winmd", true) }.map { it.toPath() }.sorted()
+            }
+            return WinRTXmlDocumentation.fingerprint(paths)
+        }
 
     /** Tracks the SDK metadata selected by dynamic registry/environment discovery. */
     @get:InputFiles
@@ -527,6 +542,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             )
             val visibilityOnly = parameters.visibilityOnlyTypeDescriptors.get()
             val generator = KotlinProjectionGenerator(
+                documentation = WinRTXmlDocumentation.load(metadataCache.files),
                 supportRenderer = KotlinProjectionSupportRenderer(visibilityOnlyTypeDescriptors = visibilityOnly),
                 referenceProjection = parameters.referenceProjection.get(),
                 emitSupportFiles = true,
@@ -547,7 +563,9 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             }
             val store = parameters.projectionSourceCacheDirectory.orNull?.asFile?.toPath()
             if (store != null && authoringCandidates.isEmpty()) {
-                val implementationKey = preparedProjectionKey(inputContract, visibilityOnly)
+                val baseKey = preparedProjectionKey(inputContract, visibilityOnly)
+                val docs = WinRTXmlDocumentation.fingerprint(metadataCache.files)
+                val implementationKey = if (docs.isEmpty()) baseKey else preparedProjectionImplementationKey(baseKey, docs)
                 val key = if (parameters.referenceProjection.get()) {
                     preparedProjectionImplementationKey(implementationKey, "reference-declarations-with-recipe-v2")
                 } else implementationKey

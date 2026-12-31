@@ -2,23 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ClassName
-import io.github.composefluent.winrt.metadata.WinRTAttributedDefinition
-import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
-import io.github.composefluent.winrt.metadata.WinRTContractVersionMetadata
-import io.github.composefluent.winrt.metadata.WinRTCustomAttributeDefinition
-import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionAttributeResolver
-import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
-import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
-import io.github.composefluent.winrt.metadata.contractVersions
-import io.github.composefluent.winrt.metadata.deprecationMessage
-import io.github.composefluent.winrt.metadata.isDeprecatedNotRemoved
-import io.github.composefluent.winrt.metadata.isExperimental
-import io.github.composefluent.winrt.metadata.projectedAttributes
-import io.github.composefluent.winrt.metadata.version
+import io.github.composefluent.winrt.metadata.*
 
 private val legacyVersionAnnotation = ClassName("io.github.composefluent.winrt.runtime", "WinRTVersion")
 private const val METADATA = "Windows.Foundation.Metadata."
@@ -35,24 +19,13 @@ private fun comparePlatforms(a: String, b: String): Int {
 }
 
 private fun WinRTContractVersionMetadata.platform(): String? {
-    platformVersion?.let { return "Windows$it" }
-    val name = contractName ?: return null
-    val attribute = WinRTCustomAttributeDefinition(
-        "${METADATA}ContractVersionAttribute",
-        listOf(WinRTCustomAttributeValue.StringValue(name), WinRTCustomAttributeValue.IntegralValue(version)),
-    )
-    return WinRTMetadataProjectionAttributeResolver().resolve(listOf(attribute))
-        .firstOrNull { it.isPlatformAttribute }?.arguments?.firstOrNull()?.stringValue
+    val platform = platformVersion ?: contractName?.let { getContractPlatform(it, majorVersion) } ?: return null
+    return "Windows$platform"
 }
 
 private fun WinRTTypeDefinition.platform(): String? {
     // The normalized availability can carry a more precise SDK platform than the raw attribute.
-    val versions = contractVersions.mapNotNull { contract ->
-        val resolved = availability.contractVersion?.takeIf {
-            it.contractName == contract.contractName && it.version == contract.version
-        }
-        (resolved ?: contract).platform()
-    }
+    val versions = introductionContracts.mapNotNull { it.platform() }
     val explicit = customAttributes.firstOrNull {
         it.typeName.removeSuffix("Attribute") == "System.Runtime.Versioning.SupportedOSPlatform"
     }?.fixedArguments?.firstOrNull()?.stringValue
@@ -115,7 +88,29 @@ internal fun KotlinProjectionRenderer.declarationAnnotations(
             }
         }
     }
-    for (definition in definitions) definition.contractVersions.forEach(::contract)
+    for (definition in definitions) {
+        for (entry in definition.contractVersions + definition.previousContractVersions) {
+            contracts.add((entry.contractName ?: type?.qualifiedName ?: continue) to entry.version)
+        }
+        definition.introductionContracts.forEach { checkPlatform(it.platform()) }
+    }
+    if (type != null) {
+        if (type.kind == WinRTTypeKind.RuntimeClass) type.threadingName?.let {
+            result += semanticAnnotation("WinRTThreading").addMember("%S", it).build()
+        }
+        if (type.isDualApiPartition) result += semanticAnnotation("WinRTDualApiPartition")
+            .apply { type.dualApiVersion?.let { addMember("%LL", it) } }.build()
+        type.pressureName?.let { result += semanticAnnotation("WinRTGCPressure").addMember("%S", it).build() }
+    }
+    if (type != null || member is WinRTPropertyDefinition || member is WinRTFieldDefinition) {
+        definitions.firstNotNullOfOrNull { it.range }?.let { result += rangeAnnotation(it) }
+    }
+    (definitions + listOfNotNull(source?.takeUnless { it === owner })).firstOrNull {
+        it.featureStage == 0L || it.featureStage == 1L
+    }?.let { feature ->
+        val stage = if (feature.featureStage == 0L) "AlwaysDisabled" else "DisabledByDefault"
+        result += semanticAnnotation("WinRTFeature").addMember("%S, %S", feature.featureName.orEmpty(), stage).build()
+    }
     var version = definitions.firstNotNullOfOrNull { it.version }
     if (factory != null && owner != null) {
         for (shape in owner.activation.factories) {
@@ -173,3 +168,9 @@ internal fun WinRTProjectedAttributeDescriptor.allowsMultipleApplications(): Boo
 private val builtinAttributes = setOf(
     "${METADATA}ContractVersion", "${METADATA}Experimental", "${METADATA}Overload", "${METADATA}DefaultOverload",
 )
+
+private fun semanticAnnotation(name: String) =
+    AnnotationSpec.builder(ClassName("io.github.composefluent.winrt.runtime", name))
+
+internal fun rangeAnnotation(range: IntRange) =
+    semanticAnnotation("WinRTRange").addMember("%L, %L", range.first, range.last).build()
