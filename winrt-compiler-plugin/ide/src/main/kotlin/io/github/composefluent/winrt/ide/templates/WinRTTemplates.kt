@@ -6,14 +6,80 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipInputStream
 
-enum class WinRTTemplateKind(val title: String, val application: Boolean = false, val xaml: Boolean = false) {
-    ConsoleApplication("WinRT Console Application", application = true),
-    WinUIApplication("WinUI XAML Application", application = true, xaml = true),
-    AuthoredComponent("Authored WinRT Component"),
-    WinRTLibrary("WinRT Library"),
-    WinUIControlLibrary("WinUI Control Library", xaml = true),
-    ResourceLibrary("AppX Resource Library"),
-    ProjectionLibrary("Shared SDK Projection Library"),
+enum class WinRTTemplateKind(
+    val title: String,
+    val application: Boolean = false,
+    val xaml: Boolean = false,
+    val uwp: Boolean = false,
+    val defaultJvm: Boolean = true,
+    val description: String = "",
+    val badge: String = "",
+    val iconPath: String = "icons/preview/inspector",
+) {
+    WinUIApplication(
+        title = "WinUI XAML Application",
+        application = true,
+        xaml = true,
+        description = "Desktop WinUI 3 app with XAML pages, live preview, and MSIX packaging.",
+        badge = "WinUI 3",
+        iconPath = "icons/toolWindowWinRT",
+    ),
+    NativeWinUIApplication(
+        title = "Native WinUI Application",
+        application = true,
+        xaml = true,
+        defaultJvm = false,
+        description = "Pure Kotlin/Native (mingwX64) WinUI 3 desktop app without JVM runtime.",
+        badge = "Native",
+        iconPath = "icons/toolWindowWinRT",
+    ),
+    UWPApplication(
+        title = "UWP XAML Application",
+        application = true,
+        xaml = true,
+        uwp = true,
+        description = "AppContainer UWP app with Windows.UI.Xaml, WinUI 2, and MSIX packaging.",
+        badge = "UWP",
+        iconPath = "icons/toolWindowWinRT",
+    ),
+    ConsoleApplication(
+        title = "WinRT Console Application",
+        application = true,
+        description = "CLI executable calling Windows Runtime APIs on JVM and Native.",
+        badge = "Console",
+        iconPath = "actions/execute",
+    ),
+    AuthoredComponent(
+        title = "Authored WinRT Component",
+        description = "Export Kotlin classes as WinRT runtime classes with generated WinMD.",
+        badge = "Authoring",
+        iconPath = "nodes/ppLib",
+    ),
+    WinRTLibrary(
+        title = "WinRT Library",
+        description = "Reusable multiplatform Kotlin library consuming Windows Runtime APIs.",
+        badge = "Library",
+        iconPath = "nodes/ppLib",
+    ),
+    WinUIControlLibrary(
+        title = "WinUI Control Library",
+        xaml = true,
+        description = "Reusable WinUI 3 XAML controls, themes, and custom styles.",
+        badge = "XAML Controls",
+        iconPath = "icons/preview/toolbox",
+    ),
+    ResourceLibrary(
+        title = "AppX Resource Library",
+        description = "Shared localized strings, images, and packaged AppX assets.",
+        badge = "Resources",
+        iconPath = "nodes/folder",
+    ),
+    ProjectionLibrary(
+        title = "Shared SDK Projection Library",
+        description = "Centralized Windows SDK and WinUI projection module for multi-module builds.",
+        badge = "Projections",
+        iconPath = "icons/preview/inspector",
+    ),
 }
 
 data class WinRTTemplateOptions(
@@ -26,17 +92,18 @@ data class WinRTTemplateOptions(
     val dependencies: List<String> = emptyList(),
     val displayName: String = name,
     val projectionModule: String = ":winrt-projections",
-    val includeWinUI: Boolean = kind.xaml,
-    val jvm: Boolean = true,
+    val includeWinUI: Boolean = kind.xaml && !kind.uwp,
+    val jvm: Boolean = kind.defaultJvm,
     val mingwX64: Boolean = true,
     val kar: Boolean = false,
+    val includeUwp: Boolean = kind.uwp,
 ) {
     // Preserve the original JVM constructor used by installed wizard integrations.
     constructor(name: String, packageName: String, kind: WinRTTemplateKind, sdkVersion: String,
         appSdkVersion: String, packaged: Boolean, dependencies: List<String>, displayName: String,
         projectionModule: String, includeWinUI: Boolean, jvm: Boolean, mingwX64: Boolean) :
         this(name, packageName, kind, sdkVersion, appSdkVersion, packaged, dependencies, displayName,
-            projectionModule, includeWinUI, jvm, mingwX64, kar = false)
+            projectionModule, includeWinUI, jvm, mingwX64, kar = false, includeUwp = kind.uwp)
 
     val mainSourceSet: String get() = if (mingwX64) "winuiMain" else "main"
 
@@ -139,7 +206,7 @@ object WinRTTemplates {
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
-                dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
+                dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml && !options.kind.uwp, includeUwp = options.kind.uwp)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
 
@@ -183,7 +250,7 @@ object WinRTTemplates {
                 .forEach { put(it, Files.readAllBytes(checkout.resolve(it))) }
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
-                dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
+                dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml && !options.kind.uwp, includeUwp = options.kind.uwp)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
 
@@ -207,7 +274,7 @@ object WinRTTemplates {
                         }
                     }
                 """.trimIndent())
-                WinRTTemplateKind.WinUIApplication -> {
+                WinRTTemplateKind.WinUIApplication, WinRTTemplateKind.NativeWinUIApplication -> {
                     // .cswinrt/src/Samples/WinUIDesktopSample/App.xaml.cs owns this startup/window shape.
                     text("$root/Main.kt", """
                         package ${options.packageName}
@@ -271,6 +338,75 @@ object WinRTTemplates {
                         </Window>
                     """.trimIndent())
                 }
+                WinRTTemplateKind.UWPApplication -> {
+                    text("$root/Main.kt", """
+                        package ${options.packageName}
+
+                        import windows.ui.xaml.Application
+
+                        private var application: UWPApplication? = null
+
+                        fun main() {
+                            Application.start { application = UWPApplication() }
+                            application = null
+                        }
+                    """.trimIndent())
+                    text("$root/UWPApplication.kt", """
+                        package ${options.packageName}
+
+                        import windows.applicationmodel.activation.LaunchActivatedEventArgs
+                        import windows.ui.xaml.Application
+                        import windows.ui.xaml.Window
+
+                        class UWPApplication : Application() {
+                            override fun onLaunched(args: LaunchActivatedEventArgs?) {
+                                val window = checkNotNull(Window.current)
+                                window.content = MainPage()
+                                window.activate()
+                            }
+                        }
+                    """.trimIndent())
+                    text("$root/UWPApplication.xaml", """
+                        <Application x:Class="${options.packageName}.UWPApplication"
+                                     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                     xmlns:muxc="using:Microsoft.UI.Xaml.Controls">
+                            <Application.Resources>
+                                <ResourceDictionary>
+                                    <ResourceDictionary.MergedDictionaries>
+                                        <muxc:XamlControlsResources />
+                                    </ResourceDictionary.MergedDictionaries>
+                                </ResourceDictionary>
+                            </Application.Resources>
+                        </Application>
+                    """.trimIndent())
+                    text("$root/MainPage.kt", """
+                        package ${options.packageName}
+
+                        import windows.ui.xaml.RoutedEventArgs
+                        import windows.ui.xaml.controls.Page
+
+                        class MainPage : Page() {
+                            private var clicks = 0
+
+                            private fun onIncrement(sender: Any?, args: RoutedEventArgs) {
+                                clicks++
+                                statusText.text = "Clicked ${'$'}clicks times"
+                            }
+                        }
+                    """.trimIndent())
+                    text("$root/MainPage.xaml", """
+                        <Page x:Class="${options.packageName}.MainPage"
+                              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+                                <TextBlock Text="${xml(options.displayName)}" FontSize="28" />
+                                <Button x:Name="incrementButton" Content="Increment" Click="onIncrement" />
+                                <TextBlock x:Name="statusText" Text="Ready" />
+                            </StackPanel>
+                        </Page>
+                    """.trimIndent())
+                }
                 WinRTTemplateKind.AuthoredComponent -> text("$root/Greeter.kt", """
                     package ${options.packageName}
 
@@ -317,8 +453,12 @@ object WinRTTemplates {
                 WinRTTemplateKind.ProjectionLibrary -> Unit
             }
             if (options.kind.application) {
-                val generated = WinAppWizardManifest.files(options, winAppExecutable)
-                generated.forEach { (path, bytes) -> put("$resources/$path", bytes) }
+                if (options.kind.uwp) {
+                    text("$resources/AppxManifest.xml", uwpManifest(options))
+                } else {
+                    val generated = WinAppWizardManifest.files(options, winAppExecutable)
+                    generated.forEach { (path, bytes) -> put("$resources/$path", bytes) }
+                }
                 val assets = applicationAssets()
                 assets.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 put("$resources/Assets/Application.ico", launcherIcon(assets))
@@ -326,17 +466,53 @@ object WinRTTemplates {
         }
     }
 
+    private fun uwpManifest(options: WinRTTemplateOptions): String = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+            xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+            IgnorableNamespaces="uap">
+            <Identity Name="${xml(options.packageName)}" Publisher="CN=Developer"
+                Version="1.0.0.0" ProcessorArchitecture="x64" />
+            <Properties>
+                <DisplayName>${xml(options.displayName)}</DisplayName>
+                <PublisherDisplayName>Developer</PublisherDisplayName>
+                <Logo>Assets\StoreLogo.png</Logo>
+            </Properties>
+            <Dependencies>
+                <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="${xml(options.sdkVersion)}" />
+            </Dependencies>
+            <Resources><Resource Language="en-us" /></Resources>
+            <Applications>
+                <Application Id="App" Executable="${xml(options.name)}.exe"
+                    EntryPoint="${xml(options.packageName)}.UWPApplication">
+                    <uap:VisualElements DisplayName="${xml(options.displayName)}" Description="${xml(options.displayName)}"
+                        BackgroundColor="transparent" Square150x150Logo="Assets\MedTile.png"
+                        Square44x44Logo="Assets\AppList.png">
+                        <uap:DefaultTile Wide310x150Logo="Assets\WideTile.png" />
+                    </uap:VisualElements>
+                </Application>
+            </Applications>
+            <Capabilities><Capability Name="codeGeneration" /></Capabilities>
+        </Package>
+    """.trimIndent()
+
     private fun buildScript(options: WinRTTemplateOptions): String = buildString {
         val dependencies = (options.dependencies + listOfNotNull(options.projectionModule.takeIf {
             it.isNotEmpty() && options.kind != WinRTTemplateKind.ProjectionLibrary && options.kind != WinRTTemplateKind.AuthoredComponent
         })).distinct()
+        val isWinUI3App = options.kind == WinRTTemplateKind.WinUIApplication || options.kind == WinRTTemplateKind.NativeWinUIApplication
         if (options.kar) {
             appendLine("import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi")
             appendLine("import org.jetbrains.kotlin.gradle.plugin.KotlinPublicationFormat")
         }
-        appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType")
-        if (options.kind == WinRTTemplateKind.WinUIApplication && !options.packaged) {
+        if (options.kind.uwp) {
+            appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel")
             appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment")
+        } else {
+            appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType")
+            if (isWinUI3App && !options.packaged) {
+                appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment")
+            }
         }
         appendLine()
         appendLine("plugins {")
@@ -382,11 +558,17 @@ object WinRTTemplates {
         appendLine("windows {")
         if (options.kind.application) {
             appendLine("    application {")
+            if (options.kind.uwp) {
+                appendLine("        applicationModel = WindowsApplicationModel.UWP")
+                appendLine("        windowsAppSdkDeployment = WindowsAppSdkDeployment.None")
+            }
             appendLine("        mainClass = ${kotlinString("${options.packageName}.MainKt")}")
             appendLine("        minWindowsVersion = \"10.0.19041.0\"")
-            appendLine("        packageType = WindowsPackageType.${if (options.packaged) "Packaged" else "None"}")
-            if (options.kind == WinRTTemplateKind.WinUIApplication && !options.packaged) {
-                appendLine("        windowsAppSdkDeployment = WindowsAppSdkDeployment.SelfContained")
+            if (!options.kind.uwp) {
+                appendLine("        packageType = WindowsPackageType.${if (options.packaged) "Packaged" else "None"}")
+                if (isWinUI3App && !options.packaged) {
+                    appendLine("        windowsAppSdkDeployment = WindowsAppSdkDeployment.SelfContained")
+                }
             }
             appendLine("        launcherIcon = layout.projectDirectory.file(\"src/${options.mainSourceSet}/appxResources/Assets/Application.ico\")")
             if (options.kind == WinRTTemplateKind.ConsoleApplication) appendLine("        console = true")
@@ -405,7 +587,13 @@ object WinRTTemplates {
                 appendLine("        excludeAdditionNamespace(${kotlinString(it)})")
             }
         }
-        if (options.kind.xaml || (options.kind == WinRTTemplateKind.ProjectionLibrary && options.includeWinUI)) {
+        if (options.kind.uwp || (options.kind == WinRTTemplateKind.ProjectionLibrary && options.includeUwp)) {
+            appendLine("        nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\") { generateProjection = $ownsProjections }")
+            appendLine("        type(\"Microsoft.UI.Xaml.Controls.XamlControlsResources\")")
+            appendLine("        namespace(\"Windows.UI.Xaml\")")
+            appendLine("        namespace(\"Windows.UI.Xaml.Controls\")")
+            appendLine("        type(\"Windows.UI.Xaml.Media.SolidColorBrush\")")
+        } else if (options.kind.xaml || (options.kind == WinRTTemplateKind.ProjectionLibrary && options.includeWinUI)) {
             appendLine("        nugetPackage(\"Microsoft.WindowsAppSDK\", ${kotlinString(options.appSdkVersion)}) { generateProjection = $ownsProjections }")
             appendLine("        namespace(\"Microsoft.UI.Xaml\")")
             appendLine("        namespace(\"Microsoft.UI.Xaml.Controls\")")

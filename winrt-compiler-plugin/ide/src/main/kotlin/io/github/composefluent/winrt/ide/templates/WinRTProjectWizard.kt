@@ -1,37 +1,34 @@
 package io.github.composefluent.winrt.ide.templates
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.intellij.icons.AllIcons
+import com.intellij.execution.RunManager
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.ide.util.projectWizard.WizardContext
-import com.intellij.ide.wizard.AbstractNewProjectWizardStep
-import com.intellij.ide.wizard.GeneratorNewProjectWizard
-import com.intellij.ide.wizard.NewProjectWizardBaseStep
-import com.intellij.ide.wizard.NewProjectWizardChainStep
-import com.intellij.ide.wizard.NewProjectWizardStep
-import com.intellij.ide.wizard.RootNewProjectWizardStep
-import com.intellij.execution.RunManager
+import com.intellij.ide.wizard.*
 import com.intellij.openapi.components.service
-import com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings
 import com.intellij.openapi.externalSystem.importing.ImportSpecBuilder
+import com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings
 import com.intellij.openapi.externalSystem.service.execution.ProgressExecutionMode
 import com.intellij.openapi.externalSystem.util.ExternalSystemUtil
 import com.intellij.openapi.fileChooser.FileChooser
@@ -41,22 +38,19 @@ import com.intellij.openapi.projectRoots.JavaSdk
 import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.Panel
-import io.github.composefluent.winrt.ide.project.WinRTProjectService
-import io.github.composefluent.winrt.ide.run.WinRTApplicationConfigurationType
-import io.github.composefluent.winrt.ide.ui.WinRTChoice
-import io.github.composefluent.winrt.ide.ui.WinRTDetails
 import io.github.composefluent.winrt.ide.nuget.WinRTNuGetBrowser
 import io.github.composefluent.winrt.ide.nuget.WinRTNuGetSources
+import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.run.WinRTApplicationConfigurationType
+import io.github.composefluent.winrt.ide.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.bridge.compose
-import org.jetbrains.jewel.ui.component.CheckboxRow
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.RadioButtonRow
-import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.TextField
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.*
 import org.jetbrains.plugins.gradle.settings.DistributionType
 import org.jetbrains.plugins.gradle.settings.GradleProjectSettings
 import org.jetbrains.plugins.gradle.settings.GradleSettings
@@ -64,18 +58,111 @@ import org.jetbrains.plugins.gradle.util.GradleConstants
 import java.nio.file.Path
 import javax.swing.Icon
 
+internal val WinRTWizardIcon: Icon = IconLoader.getIcon("/icons/toolWindowWinRT.svg", WinRTProjectWizard::class.java)
+
 class WinRTProjectWizard : GeneratorNewProjectWizard {
     override val id = "kotlin.winrt"
     override val name = "Kotlin WinRT"
-    override val icon: Icon = AllIcons.Nodes.Module
+    override val icon: Icon = WinRTWizardIcon
     override fun createStep(context: WizardContext): NewProjectWizardStep =
         NewProjectWizardChainStep(RootNewProjectWizardStep(context))
             .nextStep(::NewProjectWizardBaseStep)
             .nextStep { WinRTWizardStep(it) }
 }
 
-internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
-    initialKind: WinRTTemplateKind = WinRTTemplateKind.WinUIApplication) : AbstractNewProjectWizardStep(base) {
+@Composable
+internal fun WinRTTemplateCardGrid(
+    selectedKind: WinRTTemplateKind,
+    columns: Int = 2,
+    onSelectKind: (WinRTTemplateKind) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        WinRTTemplateKind.entries.chunked(columns.coerceAtLeast(1)).forEach { rowItems ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowItems.forEach { template ->
+                    val isSelected = selectedKind == template
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val shape = RoundedCornerShape(6.dp)
+                    val accent = JewelTheme.globalColors.outlines.focused
+                    val bg = when {
+                        isSelected -> accent.copy(alpha = .11f)
+                        hovered -> JewelTheme.contentColor.copy(alpha = .05f)
+                        else -> WinRTUiTokens.surfaceCardBackground
+                    }
+                    val borderColor = if (isSelected) accent else WinRTUiTokens.subtleBorderColor
+                    val badgeKind = when {
+                        !template.defaultJvm -> WinRTStatusKind.Success
+                        template.xaml -> WinRTStatusKind.Info
+                        else -> WinRTStatusKind.Neutral
+                    }
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 74.dp)
+                            .background(bg, shape)
+                            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, shape)
+                            .hoverable(interaction)
+                            .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton) { onSelectKind(template) }
+                            .semantics { selected = isSelected; contentDescription = template.title }
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(winRTIcon(template.iconPath), null, Modifier.size(15.dp))
+                            Text(template.title, Modifier.weight(1f), style = WinRTUiTokens.sectionTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (template.badge.isNotEmpty()) WinRTStatusBadge(template.badge, badgeKind)
+                        }
+                        if (template.description.isNotEmpty()) {
+                            Text(template.description, color = WinRTUiTokens.secondaryTextColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (rowItems.size < columns) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WinRTBuildSystemCard(
+    title: String,
+    badge: String,
+    badgeKind: WinRTStatusKind,
+    description: String,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(6.dp)
+    val accent = JewelTheme.globalColors.outlines.focused
+    val bg = when {
+        isSelected -> accent.copy(alpha = .11f)
+        hovered -> JewelTheme.contentColor.copy(alpha = .05f)
+        else -> WinRTUiTokens.surfaceCardBackground
+    }
+    Column(
+        modifier
+            .background(bg, shape)
+            .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) accent else WinRTUiTokens.subtleBorderColor, shape)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton, onClick = onClick)
+            .semantics { selected = isSelected; contentDescription = title }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, Modifier.weight(1f), style = WinRTUiTokens.sectionTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            WinRTStatusBadge(badge, badgeKind)
+        }
+        Text(description, color = WinRTUiTokens.secondaryTextColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+internal class WinRTWizardStep(
+    private val base: NewProjectWizardBaseStep,
+    initialKind: WinRTTemplateKind = WinRTTemplateKind.WinUIApplication,
+) : AbstractNewProjectWizardStep(base) {
     private val checkout = TextFieldState(PropertiesComponent.getInstance().getValue("kotlin.winrt.toolchain.checkout", ""))
     private val packageName = TextFieldState("io.github.composefluent.winrt.app")
     private val installedSdks = service<WinRTInstalledSdks>()
@@ -93,7 +180,7 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private val projections = TextFieldState(":winrt-projections")
     private val buildRoot = TextFieldState(context.project?.let { GradleSettings.getInstance(it).linkedProjectsSettings.firstOrNull()?.externalProjectPath }.orEmpty())
     private var kind by mutableStateOf(initialKind)
-    private var jvm by mutableStateOf(true)
+    private var jvm by mutableStateOf(initialKind.defaultJvm)
     private var mingwX64 by mutableStateOf(true)
     private var packaged by mutableStateOf(true)
     private var kar by mutableStateOf(false)
@@ -107,12 +194,13 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     fun targetDirectory(): Path = target()
 
     private fun options() = WinRTTemplateOptions(base.name, packageName.text.toString().trim(), kind,
-        sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged,
+        sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged || kind.uwp,
         dependencies.text.toString().split(',').map(String::trim).filter(String::isNotEmpty),
-        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64, kar = kar && mingwX64 && !kind.application)
+        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI && !kind.uwp,
+        jvm = jvm, mingwX64 = mingwX64, kar = kar && mingwX64 && !kind.application, includeUwp = kind.uwp)
 
     private fun manifestExecutable(): Path? = manifestCli.text.toString().trim()
-        .takeIf { kind.application && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() }
+        .takeIf { kind.application && !kind.uwp && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() }
 
     private fun error(): String? = runCatching {
         if (cliProject) return null
@@ -130,13 +218,24 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
         if (context.isCreatingNewProject) {
             if (useSourceToolchain) WinRTTemplates.validateToolchain(Path.of(checkout.text.toString().trim()))
             else require(WinRTBundledToolchain.available()) { "The bundled Kotlin WinRT toolchain is missing. Reinstall the IDE plugin." }
-        }
-        else {
+        } else {
             val root = Path.of(buildRoot.text.toString().trim()).toAbsolutePath().normalize()
             require(java.nio.file.Files.isRegularFile(root.resolve("settings.gradle.kts"))) { "Select the existing Gradle build root." }
             require(target().parent == root) { "Set Location to the selected Gradle build root." }
         }
     }.exceptionOrNull()?.message
+
+    private fun browseFolder(field: TextFieldState) {
+        FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor(), context.project, null)?.let { folder ->
+            field.edit { replace(0, length, folder.path) }
+        }
+    }
+
+    private fun browseFile(field: TextFieldState) {
+        FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor(), context.project, null)?.let { file ->
+            field.edit { replace(0, length, file.path) }
+        }
+    }
 
     override fun setupUI(builder: Panel) {
         val component = compose(focusOnClickInside = true) {
@@ -172,83 +271,194 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
                 snapshotFlow { listOf(checkout.text, packageName.text, jdk.text, sdk.text, appSdk.text, dependencies.text, buildRoot.text, projections.text, kind, packaged, includeWinUI, useSourceToolchain, jvm, mingwX64, cliProject, kar) }
                     .collect { validate(); validationChanged() }
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Template")
-                WinRTTemplateKind.entries.forEach { template ->
-                    RadioButtonRow(template.title, selected = !cliProject && kind == template, onClick = { cliProject = false; kind = template })
-                }
-                if (context.isCreatingNewProject) RadioButtonRow("Kotlin Toolchain 0.15.0 (experimental)",
-                    selected = cliProject, onClick = { cliProject = true })
-                if (cliProject) {
-                    Text("Kotlin 2.5.0 preview for JVM and mingwX64. Requires JDK 25, local KAR publications and Windows.winmd. See the generated README.")
-                    return@Column
-                }
-                if (!kind.application && mingwX64) CheckboxRow("Publish Kotlin Archive (KAR)", kar, { kar = it })
-                Text("Targets")
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    CheckboxRow("JVM", checked = jvm, onCheckedChange = { jvm = it })
-                    CheckboxRow("mingwX64", checked = mingwX64, onCheckedChange = { mingwX64 = it })
-                }
-                Text("Kotlin package")
-                TextField(packageName, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Kotlin package" })
-                Text("JDK 25 installation")
-                TextField(jdk, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "JDK 25 installation" })
-                WinRTChoice("Windows SDK version", installed.sdks.map { it.version to "${it.version} · installed" }, sdk.text.toString()) {
-                    sdk.edit { replace(0, length, it) }
-                }
-                Text("The selected Windows SDK must be installed on this machine, including headers, libraries, WinRT metadata and packaging tools.")
-                if (installed.loading) Text("Detecting installed Windows SDKs…")
-                else if (installed.sdks.isEmpty()) Text("No complete Windows SDK was found. Install a Windows SDK and refresh this list.")
-                DefaultButton(onClick = { installedSdks.refresh() }) { Text("Refresh installed SDKs") }
-                if (kind == WinRTTemplateKind.ProjectionLibrary) {
-                    CheckboxRow("Include WinUI projections", checked = includeWinUI, onCheckedChange = { includeWinUI = it })
-                }
-                if (kind.xaml || (kind == WinRTTemplateKind.ProjectionLibrary && includeWinUI)) {
-                    WinRTChoice("Windows App SDK version", appSdkVersions.map { it to it }, appSdk.text.toString()) {
-                        appSdk.edit { replace(0, length, it) }
-                    }
-                    Text("Windows App SDK is restored from NuGet. The Windows SDK selected above must be installed locally.")
-                    CheckboxRow("Include prerelease SDK versions", appSdkPrerelease, { appSdkPrerelease = it })
-                    DefaultButton(enabled = !appSdkLoading, onClick = { sdkRefresh++ }) { Text("Refresh Windows App SDK versions") }
-                    if (appSdkLoading) Text("Loading Windows App SDK versions…")
-                    appSdkError?.let { Text(it) }
-                }
-                if (context.isCreatingNewProject) {
-                    WinRTDetails("Advanced") {
-                    CheckboxRow("Use a local toolchain checkout (advanced)", useSourceToolchain, { useSourceToolchain = it })
-                    if (useSourceToolchain) {
-                    Text("Kotlin WinRT toolchain checkout")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextField(checkout, modifier = Modifier.weight(1f).semantics { contentDescription = "Kotlin WinRT toolchain checkout" })
-                        DefaultButton(onClick = {
-                            FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor(), context.project, null)?.let { folder ->
-                                checkout.edit { replace(0, length, folder.path) }
+            val scrollState = rememberScrollState()
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = 8.dp, bottom = 12.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Template", style = WinRTUiTokens.sectionTitleStyle)
+                    WinRTTemplateCardGrid(
+                        selectedKind = kind,
+                        onSelectKind = { next ->
+                            kind = next
+                            jvm = next.defaultJvm
+                            mingwX64 = true
+                            if (next.uwp) packaged = true
+                        },
+                    )
+                    if (context.isCreatingNewProject) {
+                        WinRTCard {
+                            Text("Build System", style = WinRTUiTokens.sectionTitleStyle)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WinRTBuildSystemCard(
+                                    title = "Gradle (Kotlin DSL)",
+                                    badge = "Recommended",
+                                    badgeKind = WinRTStatusKind.Info,
+                                    description = "Full support for WinUI 3, Native, UWP, XAML, MSIX packaging, and KAR publishing.",
+                                    isSelected = !cliProject,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { cliProject = false },
+                                )
+                                WinRTBuildSystemCard(
+                                    title = "Kotlin Toolchain 0.15.0",
+                                    badge = "Experimental",
+                                    badgeKind = WinRTStatusKind.Warning,
+                                    description = "Declarative project.yaml / module.yaml preview for JVM & mingwX64 using KAR.",
+                                    isSelected = cliProject,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { cliProject = true },
+                                )
                             }
-                        }) { Text("Browse…") }
+                        }
                     }
+                    if (cliProject) {
+                        WinRTStatusBanner(
+                            if (kind.xaml || kind.uwp)
+                                "XAML and UWP packaging are currently Gradle-only. Creating with Kotlin Toolchain 0.15.0 generates the declarative multiplatform WinRT starter (JVM + mingwX64 + KAR)."
+                            else
+                                "Kotlin 2.5.0 declarative toolchain preview for JVM and mingwX64. Requires JDK 25, local KAR publications, and Windows.winmd.",
+                            if (kind.xaml || kind.uwp) WinRTStatusKind.Warning else WinRTStatusKind.Info,
+                        )
+                        WinRTCard {
+                            Text("Starter Highlights", style = WinRTUiTokens.sectionTitleStyle)
+                            WinRTKeyValueRow("Build files", "project.yaml · shared/module.yaml · jvm-app · windows-app")
+                            WinRTKeyValueRow("Targets", "JVM & mingwX64 with KAR WinRT runtime dependencies")
+                            WinRTKeyValueRow("Next steps", "Follow the generated README.md to publish local KAR artifacts and run .\\kotlin.bat build.")
+                        }
+                        return@Column
                     }
+
+                    WinRTCard {
+                        Text("Targets & Identity", style = WinRTUiTokens.sectionTitleStyle)
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CheckboxRow("JVM", checked = jvm, onCheckedChange = { jvm = it })
+                            CheckboxRow("mingwX64 (Native)", checked = mingwX64, onCheckedChange = { mingwX64 = it })
+                            if (!kind.application && mingwX64) {
+                                CheckboxRow("Publish Kotlin Archive (KAR)", kar, { kar = it })
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Kotlin package", color = WinRTUiTokens.secondaryTextColor)
+                            TextField(
+                                packageName,
+                                placeholder = { Text("io.github.composefluent.winrt.app") },
+                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Kotlin package" },
+                            )
+                        }
                     }
-                } else {
-                    Text("Existing Gradle build root")
-                    TextField(buildRoot, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Existing Gradle build root" })
+
+                    WinRTCard {
+                        Text("SDKs & Toolchain", style = WinRTUiTokens.sectionTitleStyle)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("JDK 25 installation", color = WinRTUiTokens.secondaryTextColor)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextField(
+                                    jdk,
+                                    placeholder = { Text("Path to full JDK 25 home") },
+                                    modifier = Modifier.weight(1f).semantics { contentDescription = "JDK 25 installation" },
+                                )
+                                OutlinedButton(onClick = { browseFolder(jdk) }) { Text("Browse…") }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Windows SDK version", Modifier.weight(1f), color = WinRTUiTokens.secondaryTextColor)
+                                if (installed.loading) CircularProgressIndicator(Modifier.size(14.dp))
+                                WinRTIconButton("Refresh installed SDKs", "actions/refresh", enabled = !installed.loading) { installedSdks.refresh() }
+                            }
+                            WinRTComboBox("Windows SDK version", installed.sdks.map { it.version to "${it.version} · installed" }, sdk.text.toString(), Modifier.fillMaxWidth()) {
+                                sdk.edit { replace(0, length, it) }
+                            }
+                            Text("Requires a locally installed Windows SDK (headers, libraries, WinMD metadata, and packaging tools).", color = WinRTUiTokens.secondaryTextColor)
+                            if (!installed.loading && installed.sdks.isEmpty()) {
+                                WinRTStatusBanner("No complete Windows SDK was found. Install a Windows SDK and click Refresh.", WinRTStatusKind.Warning)
+                            }
+                        }
+                        if (kind == WinRTTemplateKind.ProjectionLibrary) {
+                            CheckboxRow("Include WinUI projections", checked = includeWinUI, onCheckedChange = { includeWinUI = it })
+                        }
+                        if (kind.uwp) {
+                            Text("Uses Windows.UI.Xaml and WinUI 2 (Microsoft.UI.Xaml 2.8.7) inside a UWP AppContainer.", color = WinRTUiTokens.secondaryTextColor)
+                        } else if (kind.xaml || (kind == WinRTTemplateKind.ProjectionLibrary && includeWinUI)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Windows App SDK version", Modifier.weight(1f), color = WinRTUiTokens.secondaryTextColor)
+                                    if (appSdkLoading) CircularProgressIndicator(Modifier.size(14.dp))
+                                    WinRTIconButton("Refresh Windows App SDK versions", "actions/refresh", enabled = !appSdkLoading) { sdkRefresh++ }
+                                }
+                                WinRTComboBox("Windows App SDK version", appSdkVersions.map { it to it }, appSdk.text.toString(), Modifier.fillMaxWidth()) {
+                                    appSdk.edit { replace(0, length, it) }
+                                }
+                                CheckboxRow("Include prerelease Windows App SDK versions", appSdkPrerelease, { appSdkPrerelease = it })
+                                appSdkError?.let { WinRTStatusBanner(it, WinRTStatusKind.Warning) }
+                            }
+                        }
+                    }
+
+                    WinRTCard {
+                        Text(if (kind.application) "Packaging & Sync" else "Module & Sync", style = WinRTUiTokens.sectionTitleStyle)
+                        if (!context.isCreatingNewProject) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Existing Gradle build root", color = WinRTUiTokens.secondaryTextColor)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TextField(buildRoot, modifier = Modifier.weight(1f).semantics { contentDescription = "Existing Gradle build root" })
+                                    OutlinedButton(onClick = { browseFolder(buildRoot) }) { Text("Browse…") }
+                                }
+                            }
+                            if (kind != WinRTTemplateKind.ProjectionLibrary && kind != WinRTTemplateKind.AuthoredComponent) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Shared SDK projection module", color = WinRTUiTokens.secondaryTextColor)
+                                    TextField(projections, placeholder = { Text(":winrt-projections") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Shared SDK projection module" })
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Module dependencies (comma-separated project paths)", color = WinRTUiTokens.secondaryTextColor)
+                                TextField(dependencies, placeholder = { Text(":controls, :resources") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Module dependencies" })
+                            }
+                        }
+                        if (kind.application) {
+                            if (kind.uwp) {
+                                CheckboxRow("MSIX AppContainer package (required for UWP)", checked = true, onCheckedChange = {}, enabled = false)
+                            } else {
+                                CheckboxRow("MSIX package identity", checked = packaged, onCheckedChange = { packaged = it })
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("WinApp CLI executable for manifest generation (optional)", color = WinRTUiTokens.secondaryTextColor)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TextField(
+                                            manifestCli,
+                                            placeholder = { Text("Bundled WinApp ${WinAppWizardManifest.version} manifest") },
+                                            modifier = Modifier.weight(1f).semantics { contentDescription = "WinApp CLI executable" },
+                                        )
+                                        OutlinedButton(onClick = { browseFile(manifestCli) }) { Text("Browse…") }
+                                    }
+                                    Text("Leave empty to use the bundled WinApp ${WinAppWizardManifest.version} manifest and project artwork.", color = WinRTUiTokens.secondaryTextColor)
+                                }
+                            }
+                        }
+                        CheckboxRow("Prepare projections and XAML after Gradle sync", checked = prepare, onCheckedChange = { prepare = it })
+                    }
+
+                    if (context.isCreatingNewProject) {
+                        WinRTCollapsibleSection("Advanced") {
+                            CheckboxRow("Use a local toolchain checkout (advanced)", useSourceToolchain, { useSourceToolchain = it })
+                            if (useSourceToolchain) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Kotlin WinRT toolchain checkout", color = WinRTUiTokens.secondaryTextColor)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TextField(checkout, modifier = Modifier.weight(1f).semantics { contentDescription = "Kotlin WinRT toolchain checkout" })
+                                        OutlinedButton(onClick = { browseFolder(checkout) }) { Text("Browse…") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                if (!context.isCreatingNewProject) {
-                    if (kind != WinRTTemplateKind.ProjectionLibrary && kind != WinRTTemplateKind.AuthoredComponent) {
-                        Text("Shared SDK projection module")
-                        TextField(projections, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Shared SDK projection module" })
-                    }
-                    Text("Module dependencies (comma-separated project paths)")
-                    TextField(dependencies, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Module dependencies" })
-                }
-                if (kind.application) {
-                    CheckboxRow("MSIX package identity", checked = packaged, onCheckedChange = { packaged = it })
-                    Text("WinApp CLI executable for manifest generation (optional)")
-                    TextField(manifestCli, modifier = Modifier.fillMaxWidth())
-                    Text("Leave empty to use the bundled WinApp ${WinAppWizardManifest.version} manifest and project artwork.")
-                }
-                CheckboxRow("Prepare projections and XAML after Gradle sync", checked = prepare, onCheckedChange = { prepare = it })
+                VerticalScrollbar(rememberScrollbarAdapter(scrollState), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
         }
+        component.preferredSize = java.awt.Dimension(740, 560)
+        component.minimumSize = java.awt.Dimension(480, 320)
         builder.row {
             cell(component).align(Align.FILL).resizableColumn()
                 .validationRequestor { request -> validate = { request(); context.requestWizardButtonsUpdate() } }

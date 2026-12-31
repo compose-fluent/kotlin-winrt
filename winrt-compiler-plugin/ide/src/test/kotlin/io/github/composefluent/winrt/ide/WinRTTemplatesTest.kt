@@ -188,4 +188,32 @@ class WinRTTemplatesTest {
         assertEquals("Project & \"Gallery\"", window.documentElement.getAttribute("Title"))
     }
 
+    @Test fun uwpAndNativeTemplatesGenerateExpectedManifestsAndBuildScripts() {
+        val uwp = WinRTTemplates.project(WinRTTemplateOptions("uwpDemo", "sample.uwp", WinRTTemplateKind.UWPApplication))
+        val uwpScript = uwp.getValue("app/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpScript.contains("applicationModel = WindowsApplicationModel.UWP"))
+        assertTrue(uwpScript.contains("windowsAppSdkDeployment = WindowsAppSdkDeployment.None"))
+        assertTrue(uwpScript.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\")"))
+        assertFalse(uwpScript.contains("Microsoft.WindowsAppSDK"))
+        val uwpProjections = uwp.getValue("winrt-projections/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpProjections.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\") { generateProjection = true }"))
+        val uwpManifest = uwp.getValue("app/src/winuiMain/appxResources/AppxManifest.xml").toString(Charsets.UTF_8)
+        assertTrue(uwpManifest.contains("Windows.Universal"))
+        assertTrue(uwpManifest.contains("EntryPoint=\"sample.uwp.UWPApplication\""))
+        assertTrue(uwpManifest.contains("codeGeneration"))
+        assertTrue(uwp.containsKey("app/src/winuiMain/kotlin/sample/uwp/UWPApplication.xaml"))
+        assertTrue(uwp.containsKey("app/src/winuiMain/kotlin/sample/uwp/MainPage.xaml"))
+
+        val nativeOptions = WinRTTemplateOptions("nativeDemo", "sample.native", WinRTTemplateKind.NativeWinUIApplication)
+        assertFalse(nativeOptions.jvm)
+        assertTrue(nativeOptions.mingwX64)
+        val native = WinRTTemplates.project(nativeOptions)
+        val nativeScript = native.getValue("app/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(nativeScript.contains("mingwX64"))
+        assertFalse(nativeScript.contains("jvmToolchain"))
+        assertFalse(nativeScript.contains("runTask(\"runWindows\")"))
+        assertTrue(native.getValue("gradle.properties").toString(Charsets.UTF_8).contains("-Xmx4g"))
+        assertTrue(native.containsKey("app/src/winuiMain/kotlin/sample/native/MainWindow.xaml"))
+    }
+
 }
