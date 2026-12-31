@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [string] $WinMD,
+    [string] $GenXbfDirectory,
+    [string] $CompilerDirectory,
     [switch] $SkipPublication,
     [string] $Repository
 )
@@ -13,6 +15,14 @@ if (-not $WinMD) {
     $WinMD = Join-Path $kits 'UnionMetadata\10.0.26100.0\Windows.winmd'
 }
 $WinMD = (Resolve-Path -LiteralPath $WinMD).Path
+if (-not $GenXbfDirectory) {
+    $version = Split-Path (Split-Path $WinMD) -Leaf
+    $sdk = Split-Path (Split-Path (Split-Path $WinMD))
+    $GenXbfDirectory = Join-Path $sdk "bin\$version\XamlCompiler"
+    if (-not (Test-Path -LiteralPath $GenXbfDirectory)) { $GenXbfDirectory = Join-Path $sdk "bin\$version" }
+}
+$GenXbfDirectory = (Resolve-Path -LiteralPath $GenXbfDirectory).Path
+if ($CompilerDirectory) { $CompilerDirectory = (Resolve-Path -LiteralPath $CompilerDirectory).Path }
 if ($SkipPublication -and -not $Repository) { throw 'Supply -Repository with -SkipPublication.' }
 
 function Invoke-KotlinToolchain {
@@ -39,7 +49,7 @@ try {
         )
         $tasks = $modules | ForEach-Object { ':' + $_ + ':publishAllPublicationsToIdeToolchainRepository' }
         & .\gradlew.bat @tasks '-Pkotlin.publicationFormat=KOTLIN_ARCHIVE' '-Pwinrt.releaseTag=v0.1.0-b16' `
-            "-Pwinrt.ide.repository=$Repository" --no-configuration-cache --max-workers=3
+            "-Pwinrt.ide.repository=$Repository" --no-configuration-cache --no-parallel --max-workers=3
         if ($LASTEXITCODE) { throw "Local KAR publication failed ($LASTEXITCODE)" }
     }
 
@@ -58,11 +68,37 @@ try {
     }
     New-Item -ItemType Directory .kotlin\sdk | Out-Null
     Copy-Item -LiteralPath $WinMD -Destination .kotlin\sdk\Windows.winmd
+    foreach ($arch in 'x64', 'arm64') {
+        $dll = Join-Path $GenXbfDirectory "$arch\GenXbf.dll"
+        if (Test-Path -LiteralPath $dll) {
+            $tools = New-Item -ItemType Directory -Force ".kotlin\sdk\XamlCompiler\$arch"
+            Copy-Item -LiteralPath $dll -Destination $tools
+        }
+    }
+    if ($CompilerDirectory) {
+        Copy-Item -LiteralPath $CompilerDirectory -Destination .kotlin\compiler -Recurse
+        (Get-Content shared\module.yaml -Raw).Replace('      sources: xaml',
+            "      sources: xaml`n      compilerDirectory: ../.kotlin/compiler") | Set-Content shared\module.yaml
+    }
+    # Native launches in the compiler installation directory, so it needs absolute paths.
+    $plans = (Join-Path $workspace 'shared/.kotlin/xaml').Replace('\', '/')
+    @"
+
+settings@mingwX64:
+  kotlin:
+    freeCompilerArgs:
+      - -P
+      - "plugin:io.github.composefluent.winrt.compiler:xamlDeclarations=$plans/declarations.json"
+      - -P
+      - "plugin:io.github.composefluent.winrt.compiler:xamlImplementation=$plans/implementation.json"
+"@ | Add-Content shared\module.yaml
     $env:KOTLIN_CLI_JAVA_HOME = $env:JAVA_HOME
     $env:KOTLIN_CLI_JAVA_OPTIONS = $previousOptions + ' "-Dmaven.repo.local=' + $Repository.Replace('\', '/') + '"'
 
     Invoke-KotlinToolchain --version | Tee-Object -Variable cli
     if ("$cli" -notmatch 'Kotlin Toolchain version 0\.15\.0 ') { throw 'Expected Kotlin Toolchain 0.15.0' }
+
+    Invoke-KotlinToolchain test -m winrt -p jvm
 
     # A compile-only use in this temporary copy must trigger the WinRT FIR checker.
     @'
@@ -84,6 +120,13 @@ private fun checkMinimum() = requires22621()
         }
         $runArgs = @('run', '-m', $app)
         if ($target -eq 'jvm') {
+            $declarations = Get-Content shared\.kotlin\xaml\declarations.json -Raw | ConvertFrom-Json
+            if ($declarations.SchemaVersion -ne 4 -or 'Palette.xaml' -notin $declarations.Resources) {
+                throw 'Missing protocol v4 resource dictionary'
+            }
+            $xbf = Get-ChildItem build\artifacts\CompiledJvmArtifact -Recurse -Filter Palette.xbf | Where-Object Length -GT 16
+            if (-not $xbf) { throw 'Missing compiled Palette.xbf' }
+            Write-Output 'Verified XAML declarations and Palette.xbf'
             $runArgs += '--jvm-args=--enable-native-access=ALL-UNNAMED'
             $uri = Get-ChildItem build -Recurse -Filter Uri.class | Where-Object FullName -Like '*\windows\foundation\Uri.class'
             $bytecode = & "$env:JAVA_HOME\bin\javap.exe" -c $uri.FullName

@@ -14,7 +14,7 @@ import windows.storage.streams.toRandomAccessStream
 import windows.storage.streams.toWinRTBuffer
 import windows.ui.Color
 
-fun windowsSmoke(): String = RuntimeScope.initializeMultithreaded().use {
+fun windowsSmoke(): String = RuntimeScope.multiThreaded {
     val uri = Uri("https://example.org/winrt")
     val host = uri.nativeObject.use { uri.host }
     val json = checkNotNull(JsonObject.parse("""{"name":"WinRT","active":true}"""))

@@ -31,6 +31,7 @@ Set-Location winrt-samples\kotlin-toolchain-sample
 $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots').KitsRoot10
 New-Item -ItemType Directory -Force .kotlin\sdk | Out-Null
 Copy-Item "$kits\UnionMetadata\10.0.26100.0\Windows.winmd" .kotlin\sdk\Windows.winmd
+Copy-Item "$kits\bin\10.0.26100.0\XamlCompiler" .kotlin\sdk -Recurse
 $env:KOTLIN_CLI_JAVA_HOME = $env:JAVA_HOME
 $env:KOTLIN_CLI_JAVA_OPTIONS = '"-Dmaven.repo.local=' + $repo.Replace('\', '/') + '"'
 .\kotlin.bat --version
@@ -142,7 +143,7 @@ Keep the root `.module` files, classified files and platform JARs alongside the 
 
 ### Prebuilt Windows SDK probe
 
-To reproduce the separate probe in a copy of the sample, keep only `modules: [jvm-app, shared, windows-app]` in `project.yaml`. Remove the `plugins` section from `shared/module.yaml` and add `- io.github.compose-fluent:winrt-projections-windows-sdk:10.0.26100.0` to its dependencies. Keep the runtime, authoring, coroutines and compiler settings. With the same local repository, run
+To reproduce the separate probe in a copy of the sample, keep only `modules: [jvm-app, shared, windows-app]` in `project.yaml`. Remove the `plugins` section from `shared/module.yaml` and add `- io.github.compose-fluent:winrt-projections-windows-sdk:10.0.26100.0` to its dependencies. Keep the runtime, authoring, coroutines and compiler settings except for the XAML arguments in `settings@jvm`. With the same local repository, run
 
 ```powershell
 .\kotlin.bat run --build-dir build/final -m jvm-app --jvm-args=--enable-native-access=ALL-UNNAMED
@@ -153,6 +154,6 @@ The CLI warned about three matching MinGW variants (API, default and demand) whi
 
 On Native, the SDK KAR supplies the overlay KLIB. The compiler command included that KLIB but omitted the separate `winrt-projection-reference.klib` requested through a Gradle capability. The header contains the JSON and URI declarations. Compilation failed in `:shared:compileMingwX64Debug` with unresolved imports for `Uri` and `windows.data.json`. The sample generates its selected bindings from WinMD on both targets, so it needs no SDK header or link-time projection generation.
 
-Use [the Windows toolkit Gradle plugin](USAGE.md) for prebuilt Native demand slicing, WinUI XAMLC, component hosting, AppX resources and MSIX packaging. The local Toolchain plugin provides selected WinMD source generation for console consumers. The sample is outside the Gradle project graph.
+The local plugin also [compiles XAML resources](USAGE.md#kotlin-toolchain-xaml-resources). Use the Windows toolkit Gradle plugin for prebuilt Native demand slicing, automatic page schema generation, component hosting, AppX resources and MSIX packaging. The sample is outside the Gradle project graph.
 
 The sample includes the Kotlin Toolchain Windows wrapper, copyright JetBrains s.r.o. and contributors, under the [Apache License 2.0](../winui-gallery/licenses/JetBrains-Apache-2.0.txt).

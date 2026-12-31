@@ -5,7 +5,25 @@ tasks:
       types: ${pluginSettings.types}
       sources: ${taskOutputDir}
 
+  xaml:
+    action: !io.github.composefluent.winrt.toolchain.compileXaml
+      metadata: ${pluginSettings.metadata}
+      sources: ${pluginSettings.xaml.sources}
+      compilerDirectory: ${pluginSettings.xaml.compilerDirectory}
+      genXbfDirectory: ${pluginSettings.xaml.genXbfDirectory}
+      hostArch: ${pluginSettings.xaml.hostArch}
+      winuiMetadata: ${pluginSettings.xaml.winuiMetadata}
+      semanticSymbols: ${pluginSettings.xaml.semanticSymbols}
+      localAssembly: ${pluginSettings.xaml.localAssembly}
+      resources: ${taskOutputDir}/resources
+      plans: ${module.rootDir}/.kotlin/xaml
+
 generated:
+  resources:
+    - directory: ${tasks.xaml.action.resources}
   sources:
+    # Compiler sidecars must precede both KMP compilations, even without JVM resources.
+    - language: kotlin
+      directory: ${tasks.xaml.action.plans}
     - language: kotlin
       directory: ${tasks.projectWinMD.action.sources}

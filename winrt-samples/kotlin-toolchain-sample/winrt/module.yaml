@@ -8,6 +8,8 @@ repositories:
 
 dependencies:
   - io.github.compose-fluent:winrt-generator:0.1.0-b16
+  - io.github.compose-fluent:winrt-metadata:0.1.0-b16
+  - org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0
 
 settings:
   jvm:

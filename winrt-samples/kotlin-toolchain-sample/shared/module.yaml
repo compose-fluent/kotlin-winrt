@@ -14,6 +14,9 @@ plugins:
   winrt:
     enabled: true
     metadata: ../.kotlin/sdk/Windows.winmd
+    xaml:
+      sources: xaml
+      genXbfDirectory: ../.kotlin/sdk/XamlCompiler
     types:
       - Windows.Foundation.Uri
       - Windows.Data.Json.JsonObject
@@ -35,3 +38,11 @@ settings:
       version: 25
     test:
       freeJvmArgs: ["--enable-native-access=ALL-UNNAMED"]
+
+settings@jvm:
+  kotlin:
+    freeCompilerArgs:
+      - -P
+      - plugin:io.github.composefluent.winrt.compiler:xamlDeclarations=shared/.kotlin/xaml/declarations.json
+      - -P
+      - plugin:io.github.composefluent.winrt.compiler:xamlImplementation=shared/.kotlin/xaml/implementation.json

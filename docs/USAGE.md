@@ -62,6 +62,64 @@ KGP resolves JVM JARs and extracts the platform and cinterop KLIBs for Native. A
 
 For a YAML project, see [Kotlin Toolchain 0.15.0 on Windows](KOTLIN_TOOLCHAIN.md). The sample consumes the same runtime publications and generates the selected WinMD bindings for JVM and `mingwX64`.
 
+### Kotlin Toolchain XAML resources
+
+The [Toolchain sample](../winrt-samples/kotlin-toolchain-sample/) compiles
+`shared/xaml/Palette.xaml` as a UWP resource dictionary. From the repository
+root, run `.\winrt-samples\kotlin-toolchain-sample\Verify.ps1` in PowerShell 7.
+It publishes local dependencies, prepares the installed SDK's Windows.winmd and
+GenXbf tools, and runs the plugin and application checks. For an unpacked
+compiler package, pass `-CompilerDirectory C:\tools\kotlin-xamlc-uwp`.
+
+The local plugin reads the following settings in `shared/module.yaml`.
+
+```yaml
+plugins:
+  winrt:
+    enabled: true
+    metadata: ../.kotlin/sdk/Windows.winmd
+    types: [Windows.Foundation.Uri]
+    xaml:
+      sources: xaml
+      genXbfDirectory: ../.kotlin/sdk/XamlCompiler
+      hostArch: auto
+```
+
+The task uses the JVM host architecture by default. Set `hostArch` to
+`win-arm64` or `win-x64` to select a specific host. Each framework and host
+uses a checksum-pinned preview.8 archive. Set `compilerDirectory` for an
+unpacked compiler. For WinUI set `winuiMetadata` to the NuGet package's
+`Microsoft.UI.Xaml.winmd` and omit `genXbfDirectory` to use its sibling tools.
+
+Run the CLI from the sample project root. After preparing the local repository
+and SDK, `.\kotlin.bat task :shared:xaml@winrt` runs both compiler passes.
+The plugin registers the declaration directory as a generated input to both
+compilations and the XBF files and index as JVM resources. Amper 0.15.0
+declares compiler options in module YAML. Keep the compiler plugin in the
+common settings. For a module with XAML, add the JVM arguments below and
+adjust the module path.
+
+```yaml
+settings@jvm:
+  kotlin:
+    freeCompilerArgs:
+      - -P
+      - plugin:io.github.composefluent.winrt.compiler:xamlDeclarations=shared/.kotlin/xaml/declarations.json
+      - -P
+      - plugin:io.github.composefluent.winrt.compiler:xamlImplementation=shared/.kotlin/xaml/implementation.json
+```
+
+The Native compiler starts in its installation directory. To pass the same
+files to Native, use `settings@mingwX64` with absolute paths to both JSON
+files. `Verify.ps1` adds those arguments to its temporary copy. The checked-in
+module keeps the relative arguments JVM-only so it works across checkouts.
+Leave out the XAML settings and both arguments for a projection-only module.
+Resource dictionaries need no Kotlin code-behind. For `x:Class` supply
+matching Kotlin semantic export files through `semanticSymbols` and
+`localAssembly`. This sample does not generate an application schema from
+Kotlin source, install a Windows host, stage Native resources, build PRI files
+or package MSIX. Use the Gradle toolkit for the full application pipeline.
+
 ## Modules
 
 - `winrt-runtime`: WinRT ABI, COM interop, activation, marshaling, object identity, WinUI bootstrap, and runtime helpers.

@@ -17,6 +17,8 @@ interface ProjectionSettings {
 
     /** Fully qualified WinRT types to project, including their required dependencies. */
     val types: List<String>
+
+    val xaml: XamlSettings
 }
 
 @TaskAction
