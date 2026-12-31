@@ -55,29 +55,33 @@ symbols, generates XBF, and finally compiles application classes. Semantic
 classes are never placed on the application's runtime classpath. XBF enters the
 existing PRI staging pipeline with its relative resource path preserved.
 
-For WinUI, the plugin pins the Windows x64 compiler release `0.1.0-preview.7`, protocol 3,
-and archive SHA-256
-`2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742`
-from [the maintained fork](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.7).
-The first build downloads it; subsequent offline builds use a checksum-verified
-Gradle user-home cache. WinUI's GenXbf comes from the resolved WinUI NuGet package.
-WinUI applications do not need a compiler checkout or a stock XamlCompiler installed.
+The toolkit downloads [kotlin-xamlc 0.1.0-preview.8](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.8)
+(protocol 4, WinUI 3 2.7.2) into the Gradle user-home cache. The host follows
+the Gradle JVM architecture. Override it with `windows.xaml.hostArch = "win-arm64"`
+or `-PkotlinWinRT.xaml.hostArch=win-x64`. The host is independent of the app target.
+Gradle verifies these SHA-256 digests before extraction and checks the manifest
+and file checksums on local packages too. Custom packages can use protocol 3 or 4.
 
-UWP defaults to the published `0.1.0-preview.7` compiler with SHA-256
-`c771ea8a7875500ed293e8da7d9de0b27d87695d9b4a8999143d50a2e63696d2`.
-It downloads and caches automatically. Optionally supply a local package through
-`compilerDirectory`, or a custom version and checksum. The UWP archive name is
-`kotlin-xamlc-<version>-uwp-win-x64.zip`. A local package contains
-`kotlin-xamlc.json` and the checksummed executable/dependencies, and declares UWP
-plus the selected SDK version in its compatibility metadata. A WinUI package or
-a raw MSBuild output does not satisfy that contract. UWP uses the Windows
-SDK's GenXbf; discovery handles both `bin/<version>/XamlCompiler/x64` and older
-`bin/<version>/x64` SDK layouts.
+| Archive suffix | SHA-256 |
+| --- | --- |
+| `win-x64.zip` | `f4fbd1eb41a651fdc091c53167034d81f0c4143f7e22c6ba268dbdb9164ba177` |
+| `uwp-win-x64.zip` | `964d67b6db8fb2b489b0e74ddfeeb879798ddf5cdd6bd44a9b1c796a39699845` |
+| `win-arm64.zip` | `b6b29be988aa915255fd3e8d84e33217b0ca7b13d50cd12b1d96c9d1812d97ed` |
+| `uwp-win-arm64.zip` | `1b3d3bdf1ee85b579a60423b43eabff4a56ed7b9aa319d4ec769134c3e2f11c3` |
+
+WinUI uses the matching NuGet package's `tools/<arch>/GenXbf.dll`. UWP searches
+the Windows SDK under `bin/<version>/XamlCompiler/<arch>` and `bin/<version>/<arch>`.
+Here `<arch>` is `x64` or `arm64`.
+
+With protocol 4, `x:FieldModifier` controls named Kotlin property visibility
+(default public). Conditional namespaces guard connections, events and bindings.
+Event overloads must have one compatible signature. A suspend handler starts on
+the invoking thread and is cancelled on disconnect. After suspension, switch to
+the UI dispatcher explicitly before accessing controls if needed.
 
 For fork development, `-PkotlinWinRT.xaml.compilerDirectory=<directory>` selects
 an unpacked compiler and `-PkotlinWinRT.xaml.genXbfDirectory=<tools-directory>`
-overrides GenXbf discovery. This directory contains `x64/GenXbf.dll`; do not pass
-the DLL itself or its `x64` directory. A custom release requires both
+overrides GenXbf discovery. This directory contains `<arch>/GenXbf.dll`. A custom release requires both
 `kotlinWinRT.xaml.version` and `kotlinWinRT.xaml.sha256`. The `windows.xaml` DSL
 also exposes these settings and `archiveUrl` for a custom distribution endpoint.
 Local `compilerDirectory` overrides do not need download version/checksum settings.

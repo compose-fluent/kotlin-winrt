@@ -122,6 +122,7 @@ internal fun configureWinUIXamlPipeline(
     val localCompilerDirectory = extension.xaml.compilerDirectory
     val sourceRootOwners = project.provider { winRTSourceRootOwners(project) }
     val resolveCompiler = project.tasks.register("resolveWinRTXamlCompiler", ResolveWinUIXamlCompilerTask::class.java) { task ->
+        task.hostArch.set(extension.xaml.hostArch)
         task.compilerVersion.set(extension.xaml.compilerVersion)
         task.archiveUrl.set(extension.xaml.archiveUrl)
         task.archiveSha256.set(extension.xaml.archiveSha256)
@@ -138,6 +139,7 @@ internal fun configureWinUIXamlPipeline(
         // DirectoryProperty.orElse can lose producer inference through an absent override.
         // The resolver skips itself for local overrides, but must precede input validation.
         task.dependsOn(resolveCompiler)
+        task.hostArch.set(extension.xaml.hostArch)
         task.genXbfDirectory.set(extension.xaml.genXbfDirectory)
         task.minimumWindowsVersion.set(extension.xaml.minimumWindowsVersion)
         task.projectName.set(project.name)

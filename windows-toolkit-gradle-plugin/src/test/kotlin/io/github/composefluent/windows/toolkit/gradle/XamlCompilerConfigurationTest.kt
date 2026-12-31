@@ -12,16 +12,32 @@ import java.nio.file.Files
 class XamlCompilerConfigurationTest {
     private fun configuration(): Pair<Project, WindowsExtension> {
         val project = ProjectBuilder.builder().build()
-        return project to project.objects.newInstance(WindowsExtension::class.java, project)
+        return project to project.objects.newInstance(WindowsExtension::class.java, project).apply {
+            assertEquals(xamlHostArch(), xaml.hostArch.get())
+            xaml.hostArch.set("win-x64")
+        }
+    }
+
+    @Test fun arm64_uses_framework_specific_archives_and_checksums() {
+        val (_, windows) = configuration()
+        assertEquals("win-arm64", xamlHostArch("aarch64"))
+        assertEquals("win-arm64", xamlHostArch("ARM64"))
+        assertEquals("win-x64", xamlHostArch("amd64"))
+        windows.xaml.hostArch.set("win-arm64")
+        assertTrue(windows.xaml.archiveUrl.get().endsWith("/kotlin-xamlc-0.1.0-preview.8-win-arm64.zip"))
+        assertEquals("b6b29be988aa915255fd3e8d84e33217b0ca7b13d50cd12b1d96c9d1812d97ed", windows.xaml.archiveSha256.get())
+        windows.xaml.framework.set(XamlFramework.UWP)
+        assertTrue(windows.xaml.archiveUrl.get().endsWith("/kotlin-xamlc-0.1.0-preview.8-uwp-win-arm64.zip"))
+        assertEquals("1b3d3bdf1ee85b579a60423b43eabff4a56ed7b9aa319d4ec769134c3e2f11c3", windows.xaml.archiveSha256.get())
     }
 
     @Test fun winui_keeps_its_published_default_version_checksum_and_archive() {
         val (_, windows) = configuration()
-        assertEquals("0.1.0-preview.7", windows.xaml.compilerVersion.get())
-        assertEquals("2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742",
+        assertEquals("0.1.0-preview.8", windows.xaml.compilerVersion.get())
+        assertEquals("f4fbd1eb41a651fdc091c53167034d81f0c4143f7e22c6ba268dbdb9164ba177",
             windows.xaml.archiveSha256.get())
         assertEquals("https://github.com/compose-fluent/microsoft-ui-xaml/releases/download/" +
-            "kotlin-xamlc-v0.1.0-preview.7/kotlin-xamlc-0.1.0-preview.7-win-x64.zip", windows.xaml.archiveUrl.get())
+            "kotlin-xamlc-v0.1.0-preview.8/kotlin-xamlc-0.1.0-preview.8-win-x64.zip", windows.xaml.archiveUrl.get())
     }
 
     @Test fun selecting_uwp_does_not_reuse_the_winui_release_or_checksum() {
@@ -29,10 +45,10 @@ class XamlCompilerConfigurationTest {
         assertFalse(windows.xaml.archiveUrl.get().isEmpty())
         windows.application.applicationModel.set(WindowsApplicationModel.UWP)
         assertEquals(XamlFramework.UWP, windows.xaml.framework.get())
-        assertEquals("0.1.0-preview.7", windows.xaml.compilerVersion.get())
-        assertEquals("c771ea8a7875500ed293e8da7d9de0b27d87695d9b4a8999143d50a2e63696d2", windows.xaml.archiveSha256.get())
+        assertEquals("0.1.0-preview.8", windows.xaml.compilerVersion.get())
+        assertEquals("964d67b6db8fb2b489b0e74ddfeeb879798ddf5cdd6bd44a9b1c796a39699845", windows.xaml.archiveSha256.get())
         assertEquals("https://github.com/compose-fluent/microsoft-ui-xaml/releases/download/" +
-            "kotlin-xamlc-v0.1.0-preview.7/kotlin-xamlc-0.1.0-preview.7-uwp-win-x64.zip", windows.xaml.archiveUrl.get())
+            "kotlin-xamlc-v0.1.0-preview.8/kotlin-xamlc-0.1.0-preview.8-uwp-win-x64.zip", windows.xaml.archiveUrl.get())
     }
 
     @Test fun explicit_uwp_release_requires_its_own_checksum_and_uses_the_uwp_archive() {

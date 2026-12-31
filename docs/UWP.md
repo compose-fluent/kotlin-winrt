@@ -90,11 +90,12 @@ Only one XAML Application is allowed, and conflicting root resources are rejecte
 
 ## Supply the UWP compiler
 
-Build on Windows x64 with the [normal JDK/C++ prerequisites](../README.md#requirements)
+Build on Windows with the [normal JDK/C++ prerequisites](../README.md#requirements)
 and a Windows SDK that includes XAML compiler tools. UWP defaults to the published
-[kotlin-xamlc 0.1.0-preview.7](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.7)
+[kotlin-xamlc 0.1.0-preview.8](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.8)
 UWP archive, downloaded automatically and verified against SHA-256
-`c771ea8a7875500ed293e8da7d9de0b27d87695d9b4a8999143d50a2e63696d2`.
+`964d67b6db8fb2b489b0e74ddfeeb879798ddf5cdd6bd44a9b1c796a39699845` (win-x64) or
+`1b3d3bdf1ee85b579a60423b43eabff4a56ed7b9aa319d4ec769134c3e2f11c3` (win-arm64).
 
 The UWP backend is already part of `kotlin-xamlc`, not a separate compiler project.
 Its `Kotlin XamlCompiler` CI builds and tests both `winui` and `uwp`, and the same
@@ -121,14 +122,15 @@ The DSL equivalent is
 A local package needs no `compilerVersion` or archive checksum setting. If using a
 published custom UWP distribution instead, set both `compilerVersion` and
 `archiveSha256` (or `kotlinWinRT.xaml.version` and `kotlinWinRT.xaml.sha256`). The
-default URL uses `kotlin-xamlc-<version>-uwp-win-x64.zip`; `archiveUrl` can select a
+default URL uses `kotlin-xamlc-<version>-uwp-<hostArch>.zip`; `archiveUrl` can select a
 different HTTPS endpoint. Use that UWP archive's checksum, not the WinUI checksum.
 
 UWP XBF generation uses the selected **Windows SDK's** GenXbf. Discovery checks
-`bin/<sdk-version>/XamlCompiler/x64/GenXbf.dll` and the older
-`bin/<sdk-version>/x64/GenXbf.dll` layout. An override through
+`bin/<sdk-version>/XamlCompiler/<arch>/GenXbf.dll` and the older
+`bin/<sdk-version>/<arch>/GenXbf.dll` layout. An override through
 `kotlinWinRT.xaml.genXbfDirectory` or `windows.xaml.genXbfDirectory` names the
-directory **containing `x64`**, not the DLL or the `x64` directory. No machine-local
+directory containing `x64` or `arm64`. The JVM host selects the architecture by default.
+Set `windows.xaml.hostArch = "win-arm64"` to override it. No machine-local
 SDK path needs to be committed to the project.
 
 ## Build and activate each target

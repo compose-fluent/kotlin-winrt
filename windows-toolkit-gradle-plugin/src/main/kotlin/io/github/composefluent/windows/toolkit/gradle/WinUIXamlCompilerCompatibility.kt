@@ -17,8 +17,8 @@ internal fun validateXamlCompilerFramework(manifest: JsonObject, framework: Xaml
         validateXamlCompilerWinui(manifest, metadataReferences, genXbf, windowsAppSdk, logger)
         return
     }
-    require(compatibility["genXbfHost"]?.jsonPrimitive?.content == "win-x64" &&
-        File(genXbf, "x64/GenXbf.dll").isFile) { "UWP XAML requires the Windows SDK's x64 GenXbf.dll." }
+    val arch = xamlArchDirectory(compatibility.getValue("genXbfHost").jsonPrimitive.content)
+    require(File(genXbf, "$arch/GenXbf.dll").isFile) { "UWP XAML requires the Windows SDK's $arch GenXbf.dll." }
     require(!windowsSdk.isNullOrBlank()) { "UWP XAML requires a resolved Windows SDK version." }
     val tested = compatibility["windowsSdkVersions"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
     if (tested.isNotEmpty() && windowsSdk !in tested) {
@@ -27,16 +27,17 @@ internal fun validateXamlCompilerFramework(manifest: JsonObject, framework: Xaml
     }
 }
 
-internal fun findUWPGenXbfDirectory(metadataReferences: Iterable<File>, windowsSdk: String?): File {
+internal fun findUWPGenXbfDirectory(metadataReferences: Iterable<File>, windowsSdk: String?, hostArch: String = xamlHostArch()): File {
+    val arch = xamlArchDirectory(hostArch)
     val roots = metadataReferences.mapNotNull { reference ->
         generateSequence(reference.parentFile) { it.parentFile }
             .firstOrNull { it.name.equals("References", true) }?.parentFile
     }.distinct()
     fun locate(binRoots: Iterable<File>) = binRoots.flatMap { listOf(it.resolve("XamlCompiler"), it) }
-        .firstOrNull { File(it, "x64/GenXbf.dll").isFile }
+        .firstOrNull { File(it, "$arch/GenXbf.dll").isFile }
     return locate(roots.mapNotNull { root -> windowsSdk?.let { root.resolve("bin/$it") } })
         ?: locate(listOfNotNull(findWindowsSdk(windowsSdk)?.binRoot?.toFile()))
-        ?: error("The selected Windows SDK has no x64 GenXbf.dll; configure windows.xaml.genXbfDirectory with its bin/version/XamlCompiler directory.")
+        ?: error("The selected Windows SDK has no $arch GenXbf.dll; configure windows.xaml.genXbfDirectory with its bin/version/XamlCompiler directory.")
 }
 
 /** The selected WinUI NuGet package owns GenXbf and must pair with its own Microsoft.UI.Xaml.winmd. */
@@ -44,9 +45,9 @@ internal fun validateXamlCompilerWinui(manifest: JsonObject, metadataReferences:
     windowsAppSdk: String?, logger: Logger? = null) {
     val compatibility = manifest["compatibility"]?.jsonObject
         ?: error("The Kotlin XamlCompiler package must declare WinUI compatibility.")
-    require(compatibility["genXbfHost"]?.jsonPrimitive?.content == "win-x64" &&
-        File(genXbf, "x64/GenXbf.dll").isFile) {
-        "Kotlin XamlCompiler requires the selected WinUI package's Windows x64 GenXbf.dll."
+    val arch = xamlArchDirectory(compatibility.getValue("genXbfHost").jsonPrimitive.content)
+    require(File(genXbf, "$arch/GenXbf.dll").isFile) {
+        "Kotlin XamlCompiler requires the selected WinUI package's Windows $arch GenXbf.dll."
     }
     val winui = metadataReferences.filter { it.name.equals("Microsoft.UI.Xaml.winmd", true) }
         .distinctBy { it.toPath().toAbsolutePath().normalize().toString().lowercase() }.singleOrNull()
