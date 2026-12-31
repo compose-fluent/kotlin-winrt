@@ -785,6 +785,12 @@ class WindowsToolkitPluginTest {
             .attributes.getAttribute(WINRT_NATIVE_PROJECTION_ARTIFACT))
         assertTrue(project.tasks.getByName("releaseExecutableWinRTDemandImplementation") is BuildWinRTNativeDemandTask)
         val testDemand = project.tasks.getByName("debugTestWinRTDemandImplementation") as BuildWinRTNativeDemandTask
+        // Demand skips compilations without a business KLIB. Simulate completed
+        // outputs, including a reference output that must still be excluded.
+        assertTrue(testDemand.localUses.files.isEmpty())
+        listOf("main", "test", "winRTProjectionReference").forEach { name ->
+            target.compilations.getByName(name).output.classesDirs.files.forEach { it.mkdirs() }
+        }
         val localUses = testDemand.localUses.files.map { it.invariantSeparatorsPath }
         assertTrue(localUses.any { it.contains("/compileKotlinMingwX64/") })
         assertTrue(localUses.any { it.contains("/compileTestKotlinMingwX64/") })
