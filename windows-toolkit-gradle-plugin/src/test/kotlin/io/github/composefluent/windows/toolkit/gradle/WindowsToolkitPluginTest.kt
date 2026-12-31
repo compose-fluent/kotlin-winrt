@@ -2584,7 +2584,7 @@ class WindowsToolkitPluginTest {
             package io.github.composefluent.winrt.runtime
             const val WINRT_RUNTIME_IMPLEMENTATION_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
         """.trimIndent())
-        writeGradleFile(projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"), """
+        writeGradleFile(projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WinAppHostScope.kt"), """
             package io.github.composefluent.winrt.runtime
 
             const val WINRT_PROJECTION_RUNTIME_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}

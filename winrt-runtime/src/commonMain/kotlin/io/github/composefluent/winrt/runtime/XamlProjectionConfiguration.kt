@@ -12,19 +12,48 @@ internal object XamlProjectionConfiguration {
     val framework: XamlFramework
         get() {
             val current = selectedFramework.load()
-            if (current != 0) return decode(current)
-            val candidate = if (FeatureSwitches.useWindowsUiXamlProjections) 2 else 1
-            selectedFramework.compareAndSet(0, candidate)
-            return decode(selectedFramework.load())
+            if (current > 0) return decode(current)
+            return selectFramework(null)
         }
 
     fun initialize(framework: XamlFramework) {
-        val requested = if (framework == XamlFramework.UWP) 2 else 1
-        selectedFramework.compareAndSet(0, requested)
-        check(selectedFramework.load() == requested) {
-            "XAML is already initialized for ${this.framework}; select $framework before using projections."
+        selectFramework(framework)
+    }
+
+    // Negative values are tentative host selections. First projection use or explicit
+    // initialization commits the choice, even if the host subsequently fails.
+    fun beginHostSelection(framework: XamlFramework): Boolean {
+        if (selectedFramework.compareAndSet(0, -encode(framework))) return true
+        initialize(framework)
+        return false
+    }
+
+    fun finishHostSelection(framework: XamlFramework, success: Boolean) {
+        val value = encode(framework)
+        if (!selectedFramework.compareAndSet(-value, if (success) value else 0)) {
+            // Another caller committed this choice while the host was starting.
+            check(selectedFramework.load() == value)
         }
     }
+
+    private fun selectFramework(requested: XamlFramework?): XamlFramework {
+        while (true) {
+            val current = selectedFramework.load()
+            val candidate = when {
+                current != 0 -> kotlin.math.abs(current)
+                requested != null -> encode(requested)
+                FeatureSwitches.useWindowsUiXamlProjections -> 2
+                else -> 1
+            }
+            val framework = decode(candidate)
+            check(requested == null || requested == framework) {
+                "XAML is already initialized for $framework; select $requested before using projections."
+            }
+            if (current > 0 || selectedFramework.compareAndSet(current, candidate)) return framework
+        }
+    }
+
+    private fun encode(framework: XamlFramework): Int = if (framework == XamlFramework.UWP) 2 else 1
 
     internal fun clearForTests() {
         selectedFramework.store(0)

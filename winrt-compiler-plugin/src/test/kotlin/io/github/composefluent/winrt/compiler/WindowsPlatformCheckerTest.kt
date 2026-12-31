@@ -103,6 +103,7 @@ class WindowsPlatformCheckerTest {
                 Desktop()
                 Dual()
                 Window()
+                RuntimeScope.multiThreaded { Window() }
                 RuntimeScope.initializeMultithreaded().use {
                     Window()
                     Agile()
@@ -116,7 +117,7 @@ class WindowsPlatformCheckerTest {
         assertEquals(output, 2, count("WINRT_DISABLED_FEATURE"))
         assertTrue(output, "Preview is DisabledByDefault" in output)
         assertTrue(output, "Retired is AlwaysDisabled" in output)
-        assertEquals(output, 1, count("WINRT_STA_ACTIVATION"))
+        assertEquals(output, 2, count("WINRT_STA_ACTIVATION"))
         assertEquals(output, 1, count("WINRT_DESKTOP_ONLY"))
         val desktop = compile(use, library = library)
         assertWarnings(desktop)

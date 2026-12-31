@@ -49,17 +49,46 @@ object WinAppHostScope {
     private var ownerReserved = false
     private var activeOwner: Scope? = null
 
-    fun initialize(configuration: WinAppHostConfiguration): Scope {
-        if (!PlatformRuntime.isWindows) {
-            throw IllegalStateException("WinApp hosts are only supported on Windows.")
+    val isActive: Boolean get() = ownerLock.withLock { activeOwner != null }
+
+    private object BorrowedHost : AutoCloseable {
+        override fun close() = Unit
+    }
+
+    /** Reuse a launcher-owned host without requiring staged assets in the caller. */
+    inline fun <R> run(block: () -> R): R =
+        if (isActive) block() else ensureInitialized().use { block() }
+
+    inline fun <R> run(configuration: WinAppHostConfiguration, block: () -> R): R =
+        if (isActive) block() else ensureInitialized { configuration }.use { block() }
+
+    /** A borrowed host does not extend its owner's lifetime or initialize another thread's COM apartment. */
+    fun ensureInitialized(
+        configuration: () -> WinAppHostConfiguration = { WinAppHostConfiguration.fromStagedRuntimeAssets() },
+    ): AutoCloseable {
+        if (!reserveHost(allowReuse = true)) return BorrowedHost
+        val resolved = try {
+            configuration()
+        } catch (failure: Throwable) {
+            releaseReservedHost()
+            throw failure
         }
-        reserveHost()
+        return initializeReserved(resolved)
+    }
+
+    fun initialize(configuration: WinAppHostConfiguration): Scope {
+        reserveHost(allowReuse = false)
+        return initializeReserved(configuration)
+    }
+
+    private fun initializeReserved(configuration: WinAppHostConfiguration): Scope {
+        var selectedXaml = false
         var deployment: WindowsAppSdkDeployment.Scope? = null
         var runtime: RuntimeScope? = null
         try {
             // Corresponds to CsWinRT's host-selected UseWindowsUIXamlProjections switch.
             // Select before any projection initializer can publish framework-specific IIDs.
-            XamlRuntime.initialize(configuration.xamlFramework)
+            selectedXaml = XamlRuntime.beginHostSelection(configuration.xamlFramework)
             deployment = WindowsAppSdkDeployment.initialize(
                 WindowsAppSdkDeploymentConfiguration(
                     mode = configuration.windowsAppSdkDeployment,
@@ -73,7 +102,7 @@ object WinAppHostScope {
             // Select by application model: a desktop XAML island may also use system XAML.
             val acquiredRuntime = when (configuration.applicationModel) {
                 WinAppApplicationModel.Desktop -> RuntimeScope.initializeSingleThreaded()
-                WinAppApplicationModel.UWP -> RuntimeScope.initializeMultithreaded()
+                WinAppApplicationModel.UWP -> RuntimeScope.initializeMultiThreaded()
             }
             runtime = acquiredRuntime
             val scope = Scope(
@@ -82,6 +111,7 @@ object WinAppHostScope {
                 ownerThread = platformCurrentThreadToken(),
             )
             ownerLock.withLock {
+                if (selectedXaml) XamlRuntime.finishHostSelection(configuration.xamlFramework, success = true)
                 activeOwner = scope
             }
             return scope
@@ -96,17 +126,21 @@ object WinAppHostScope {
                 runCatching { acquired.close() }
                     .onFailure(failure::addSuppressed)
             }
+            if (selectedXaml) XamlRuntime.finishHostSelection(configuration.xamlFramework, success = false)
             releaseReservedHost()
             throw failure
         }
     }
 
-    private fun reserveHost() {
-        ownerLock.withLock {
+    private fun reserveHost(allowReuse: Boolean): Boolean {
+        check(PlatformRuntime.isWindows) { "WinApp hosts are only supported on Windows." }
+        return ownerLock.withLock {
+            if (allowReuse && activeOwner != null) return@withLock false
             check(!ownerReserved && activeOwner == null) {
                 "Only one active WinApp host is allowed per process."
             }
             ownerReserved = true
+            true
         }
     }
 

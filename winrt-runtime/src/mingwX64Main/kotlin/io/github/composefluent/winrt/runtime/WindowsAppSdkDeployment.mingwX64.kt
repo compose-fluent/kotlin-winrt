@@ -28,7 +28,6 @@ import platform.windows.ReleaseActCtx
 import platform.windows.SetEnvironmentVariableW
 import platform.windows.ULONG_PTRVar
 
-private var bootstrapShutdown: CPointer<CFunction<() -> Unit>>? = null
 
 internal actual fun platformDiscoverRuntimeAssetsRoot(anchorFileName: String): Path? {
     getenv(runtimeAssetsRootEnvironmentVariableName)?.toKString()?.takeIf { it.isNotBlank() }?.let { root ->
@@ -158,21 +157,12 @@ internal actual fun platformCallMddBootstrapInitialize2(
     }
 }
 
-internal actual fun platformRememberWindowsAppSdkBootstrapShutdown(module: RawAddress) {
-    bootstrapShutdown = WinRTPlatformApi.tryGetProcAddressRaw(module, "MddBootstrapShutdown")
+internal actual fun platformWindowsAppSdkBootstrapShutdown(module: RawAddress): AutoCloseable {
+    val shutdown = WinRTPlatformApi.tryGetProcAddressRaw(module, "MddBootstrapShutdown")
         .takeUnless { address -> PlatformAbi.isNull(address) }
         ?.asBootstrapShutdown()
         ?: error("Microsoft.WindowsAppRuntime.Bootstrap.dll does not export MddBootstrapShutdown.")
-}
-
-internal actual fun platformForgetWindowsAppSdkBootstrapShutdown() {
-    bootstrapShutdown = null
-}
-
-internal actual fun platformWindowsAppSdkBootstrapShutdown() {
-    val shutdown = bootstrapShutdown ?: error("Windows App SDK bootstrap shutdown was not initialized.")
-    bootstrapShutdown = null
-    shutdown.invoke()
+    return AutoCloseable { shutdown.invoke() }
 }
 
 private class NativeActivationContextScope(

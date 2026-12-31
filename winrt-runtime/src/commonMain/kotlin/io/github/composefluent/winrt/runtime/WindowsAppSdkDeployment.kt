@@ -2,12 +2,9 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.io.files.Path
 
-internal val WinAppPackageIdentity.mddBootstrapInitializeOptions: Int
-    get() = if (this == WinAppPackageIdentity.Packaged) {
-        mddBootstrapInitializeOptionsOnPackageIdentityNoop
-    } else {
-        mddBootstrapInitializeOptionsNone
-    }
+private fun WindowsAppSdkDeploymentMode.requiresBootstrapAssets(identity: WinAppPackageIdentity): Boolean =
+    this == WindowsAppSdkDeploymentMode.SelfContained ||
+        (this == WindowsAppSdkDeploymentMode.FrameworkDependent && identity == WinAppPackageIdentity.Unpackaged)
 
 data class WindowsAppSdkVersion(
     val majorMinorVersion: Int,
@@ -15,8 +12,31 @@ data class WindowsAppSdkVersion(
     val minVersion: Long,
 ) {
     init {
-        require(majorMinorVersion > 0) { "Windows App SDK major/minor version must be positive." }
-        require(minVersion >= 0) { "Windows App SDK minimum runtime version must not be negative." }
+        require(majorMinorVersion != 0) { "Windows App SDK major/minor version must be nonzero." }
+    }
+
+    companion object {
+        /** Pack unsigned 16-bit components into the ABI's UINT32 and PACKAGE_VERSION bit patterns. */
+        fun of(
+            major: Int,
+            minor: Int,
+            minMajor: Int = major,
+            minMinor: Int = minor,
+            minBuild: Int = 0,
+            minRevision: Int = 0,
+            versionTag: String? = null,
+        ): WindowsAppSdkVersion {
+            require(major in 0..65535 && minor in 0..65535) { "SDK components must be in 0..65535." }
+            require(minMajor in 0..65535 && minMinor in 0..65535 && minBuild in 0..65535 && minRevision in 0..65535) {
+                "Minimum runtime version components must be in 0..65535."
+            }
+            return WindowsAppSdkVersion(
+                (major shl 16) or minor,
+                versionTag,
+                (minMajor.toLong() shl 48) or (minMinor.toLong() shl 32) or
+                    (minBuild.toLong() shl 16) or minRevision.toLong(),
+            )
+        }
     }
 }
 
@@ -88,7 +108,7 @@ data class WinAppHostConfiguration(
             applicationModel: WinAppApplicationModel = WinAppApplicationModel.Desktop,
             xamlFramework: XamlFramework = XamlFramework.WinUI,
         ): WinAppHostConfiguration {
-            if (!windowsAppSdkDeployment.requiresRuntimeAssets) {
+            if (!windowsAppSdkDeployment.requiresBootstrapAssets(packageIdentity)) {
                 return WinAppHostConfiguration(
                     packageIdentity = packageIdentity,
                     windowsAppSdkDeployment = windowsAppSdkDeployment,
@@ -98,7 +118,7 @@ data class WinAppHostConfiguration(
                 )
             }
 
-            val root = runtimeAssetsRoot ?: WindowsAppSdkDeployment.discoverRuntimeAssetsRoot()
+            val root = runtimeAssetsRoot ?: WindowsAppSdkDeployment.discoverRuntimeAssetsRoot(windowsAppSdkDeployment)
                 ?: error("Windows App SDK application hosting requires a staged runtime assets root.")
             require(root.isDirectory()) {
                 "Windows App SDK runtime assets root is not a directory: $root"
@@ -127,7 +147,7 @@ object WindowsAppSdkDeployment {
         // loaded for the process lifetime; closing an owner ends deployment, not those leases.
         @Suppress("unused")
         private val retainedProcessModules: List<RawAddress>,
-        private val shutdownDynamicDependency: Boolean,
+        private val bootstrapShutdown: AutoCloseable?,
         private val ownerThread: Long,
     ) : AutoCloseable {
         private var closed = false
@@ -144,9 +164,7 @@ object WindowsAppSdkDeployment {
             closed = true
             var failure: Throwable? = null
             try {
-                if (shutdownDynamicDependency) {
-                    platformWindowsAppSdkBootstrapShutdown()
-                }
+                bootstrapShutdown?.close()
             } catch (error: Throwable) {
                 failure = error
             } finally {
@@ -181,20 +199,18 @@ object WindowsAppSdkDeployment {
         }
         reserveOwner()
         try {
-            val scope = when (configuration.mode) {
-                WindowsAppSdkDeploymentMode.FrameworkDependent ->
-                    initializeFrameworkDependent(configuration)
-                WindowsAppSdkDeploymentMode.SelfContained ->
-                    initializeSelfContained(configuration)
-                WindowsAppSdkDeploymentMode.ExternallyInitialized ->
+            val scope = when {
+                // MSIX resolves framework packages through the manifest's PackageDependency.
+                !configuration.mode.requiresBootstrapAssets(configuration.packageIdentity) ->
                     Scope(
                         deploymentMode = configuration.mode,
                         activationContexts = emptyList(),
                         retainedProcessModules = emptyList(),
-                        shutdownDynamicDependency = false,
+                        bootstrapShutdown = null,
                         ownerThread = platformCurrentThreadToken(),
                     )
-                WindowsAppSdkDeploymentMode.None -> error("None deployment must not reserve an owner.")
+                configuration.mode == WindowsAppSdkDeploymentMode.SelfContained -> initializeSelfContained(configuration)
+                else -> initializeFrameworkDependent(configuration)
             }
             ownerLock.withLock {
                 activeOwner = scope
@@ -207,7 +223,15 @@ object WindowsAppSdkDeployment {
     }
 
     fun discoverRuntimeAssetsRoot(): Path? =
-        platformDiscoverRuntimeAssetsRoot(windowsAppRuntimeBootstrapDllName)
+        discoverRuntimeAssetsRoot(WindowsAppSdkDeploymentMode.FrameworkDependent)
+
+    fun discoverRuntimeAssetsRoot(mode: WindowsAppSdkDeploymentMode): Path? =
+        when (mode) {
+            WindowsAppSdkDeploymentMode.SelfContained -> platformDiscoverRuntimeAssetsRoot(windowsAppRuntimeDllName)
+                ?: platformDiscoverRuntimeAssetsRoot(windowsAppRuntimeBootstrapDllName)
+            WindowsAppSdkDeploymentMode.FrameworkDependent -> platformDiscoverRuntimeAssetsRoot(windowsAppRuntimeBootstrapDllName)
+            else -> null
+        }
 
     internal fun readStagedVersion(root: Path): WindowsAppSdkVersion {
         val properties = Path(root, versionInfoPropertiesRelativePath)
@@ -229,7 +253,7 @@ object WindowsAppSdkDeployment {
             ?: error("Framework-dependent Windows App SDK deployment is missing $windowsAppRuntimeBootstrapDllName under $root.")
         val module = platformTryLoadWindowsLibrary(bootstrapDll)
             ?: error("Unable to load $windowsAppRuntimeBootstrapDllName from $bootstrapDll.")
-        var bootstrapInitialized = false
+        var bootstrapShutdown: AutoCloseable? = null
         try {
             val initialize = platformTryGetWindowsProcAddress(module, "MddBootstrapInitialize2")
                 ?: error("$windowsAppRuntimeBootstrapDllName does not export MddBootstrapInitialize2.")
@@ -237,32 +261,31 @@ object WindowsAppSdkDeployment {
                 "Framework-dependent Windows App SDK deployment requires an explicit WindowsAppSdkVersion. " +
                     "Use WinAppHostConfiguration.fromStagedRuntimeAssets for a staged application host."
             }
-            platformRememberWindowsAppSdkBootstrapShutdown(module)
+            val shutdown = platformWindowsAppSdkBootstrapShutdown(module)
             platformCallMddBootstrapInitialize2(
                 initialize,
                 versionInfo.majorMinorVersion,
                 versionInfo.versionTag,
                 versionInfo.minVersion,
-                options = configuration.packageIdentity.mddBootstrapInitializeOptions,
+                options = mddBootstrapInitializeOptionsNone,
             )
-            bootstrapInitialized = true
+            bootstrapShutdown = shutdown
             return Scope(
                 deploymentMode = WindowsAppSdkDeploymentMode.FrameworkDependent,
                 activationContexts = emptyList(),
                 // Keep the bootstrap module loaded for the lifetime of the process. The runtime
                 // may retain function pointers after MddBootstrapShutdown.
                 retainedProcessModules = listOf(module),
-                shutdownDynamicDependency = true,
+                bootstrapShutdown = shutdown,
                 ownerThread = platformCurrentThreadToken(),
             )
         } catch (failure: Throwable) {
-            if (bootstrapInitialized) {
-                runCatching { platformWindowsAppSdkBootstrapShutdown() }
+            bootstrapShutdown?.let { shutdown ->
+                runCatching { shutdown.close() }
                     .onFailure(failure::addSuppressed)
             }
             runCatching { platformFreeWindowsLibrary(module) }
                 .onFailure(failure::addSuppressed)
-            platformForgetWindowsAppSdkBootstrapShutdown()
             throw failure
         }
     }
@@ -280,7 +303,7 @@ object WindowsAppSdkDeployment {
                 deploymentMode = WindowsAppSdkDeploymentMode.SelfContained,
                 activationContexts = listOf(activationContext),
                 retainedProcessModules = listOf(module),
-                shutdownDynamicDependency = false,
+                bootstrapShutdown = null,
                 ownerThread = platformCurrentThreadToken(),
             )
         } catch (failure: Throwable) {
@@ -447,17 +470,10 @@ internal expect fun platformCallMddBootstrapInitialize2(
     minVersion: Long,
     options: Int,
 )
-internal expect fun platformRememberWindowsAppSdkBootstrapShutdown(module: RawAddress)
-internal expect fun platformForgetWindowsAppSdkBootstrapShutdown()
-internal expect fun platformWindowsAppSdkBootstrapShutdown()
+internal expect fun platformWindowsAppSdkBootstrapShutdown(module: RawAddress): AutoCloseable
 
 private val versionInfoPropertiesRelativePath = "windows-app-sdk.properties"
 private const val windowsAppRuntimeBootstrapDllName = "Microsoft.WindowsAppRuntime.Bootstrap.dll"
 private const val windowsAppRuntimeDllName = "Microsoft.WindowsAppRuntime.dll"
 private const val windowsAppRuntimeBaseDirectoryVariableName = "MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY"
 private const val mddBootstrapInitializeOptionsNone = 0
-private const val mddBootstrapInitializeOptionsOnPackageIdentityNoop = 0x0010
-
-private val WindowsAppSdkDeploymentMode.requiresRuntimeAssets: Boolean
-    get() = this == WindowsAppSdkDeploymentMode.FrameworkDependent ||
-        this == WindowsAppSdkDeploymentMode.SelfContained

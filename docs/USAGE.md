@@ -990,7 +990,7 @@ interfaces through `asWinRTOrNull`. A missing or incompatible value yields null 
 `CoInitializeEx` on the creating thread, and its `close()` must run on that same thread:
 
 ```kotlin
-RuntimeScope.initializeMultithreaded().use {
+RuntimeScope.multiThreaded {
     // Ordinary WinRT calls.
 }
 ```
@@ -999,23 +999,26 @@ The generated `runWinAppHost<Target><Compilation>` tasks already create the appl
 host and its UI apartment before entering your main function. Keep `Application.start` as the
 normal XAML entry point and do not create another `RuntimeScope` around it.
 
-If you use a custom launcher or a Gradle `JavaExec` task instead, create the same host explicitly
-with package identity and Windows App SDK deployment as separate inputs:
+Use `WinAppHostScope.run { Application.start { DemoApp() } }` for a main function shared by
+generated launchers and direct JVM execution. It reuses an active host or reads the staged host
+configuration and closes the host it creates. For custom launchers with only SDK assets, pass
+an explicit configuration. Packaged framework-dependent apps use the MSIX framework dependency
+and need neither the bootstrap DLL nor SDK version properties.
 
 ```kotlin
-import io.github.composefluent.winrt.runtime.WindowsAppSdkBootstrap
+import io.github.composefluent.winrt.runtime.WinAppHostScope
 import io.github.composefluent.winrt.runtime.WinAppHostConfiguration
 import io.github.composefluent.winrt.runtime.WinAppPackageIdentity
 import io.github.composefluent.winrt.runtime.WindowsAppSdkDeploymentMode
 import microsoft.ui.xaml.Application
 
 fun main() {
-    WindowsAppSdkBootstrap.initializeApplicationHost(
+    WinAppHostScope.run(
         WinAppHostConfiguration.fromStagedRuntimeAssets(
             packageIdentity = WinAppPackageIdentity.Unpackaged,
             windowsAppSdkDeployment = WindowsAppSdkDeploymentMode.FrameworkDependent,
         ),
-    ).use {
+    ) {
         Application.start {
             DemoApp()
         }

@@ -59,6 +59,7 @@ internal object PlatformRuntimeInitialization {
 // Public API — COM and WinRT apartment management.
 // ---------------------------------------------------------------------------
 
+/** Low-level COM entry points. Balance each successful initialization on the same thread with [uninitialize]. */
 object ComRuntime {
     fun initializeSingleThreaded(): HResult =
         PlatformRuntimeInitialization.initializeCom(ApartmentType.SingleThreaded)
@@ -69,6 +70,7 @@ object ComRuntime {
     fun uninitialize() = PlatformRuntimeInitialization.uninitializeCom()
 }
 
+/** Low-level WinRT entry points. Balance each successful initialization on the same thread with [uninitialize]. */
 object WinRTRuntime {
     fun initializeSingleThreaded(): HResult =
         PlatformRuntimeInitialization.initializeWinRT(ApartmentType.SingleThreaded)

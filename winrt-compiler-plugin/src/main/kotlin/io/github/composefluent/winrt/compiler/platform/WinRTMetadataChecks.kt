@@ -83,7 +83,8 @@ private fun CheckerContext.directMtaScope(): Boolean {
     }
     return when (initializer.id()) {
         "io.github.composefluent.winrt.runtime.RuntimeScope.Companion.initializeMultithreaded",
-        "io.github.composefluent.winrt.runtime.RuntimeScope.Companion.initializeMultiThreaded" -> true
+        "io.github.composefluent.winrt.runtime.RuntimeScope.Companion.initializeMultiThreaded",
+        "io.github.composefluent.winrt.runtime.RuntimeScope.Companion.multiThreaded" -> true
         else -> false
     }
 }

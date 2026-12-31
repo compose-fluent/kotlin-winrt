@@ -12,12 +12,12 @@ class RuntimeScopeTest {
     fun multithreaded_scope_initializes_runtime() {
         if (!PlatformRuntime.isWindows) {
             val failure = assertFailsWith<WinRTRuntimeException> {
-                RuntimeScope.initializeMultithreaded()
+                RuntimeScope.initializeMultiThreaded()
             }
             assertIs<WinRTUnsupportedOperationException>(failure)
             return
         }
-        val scope = RuntimeScope.initializeMultithreaded()
+        val scope = RuntimeScope.initializeMultiThreaded()
         scope.close()
         scope.close()
     }
@@ -38,9 +38,9 @@ class RuntimeScopeTest {
             return
         }
 
-        val outer = RuntimeScope.initializeMultithreaded()
+        val outer = RuntimeScope.initializeMultiThreaded()
         try {
-            val inner = RuntimeScope.initializeMultithreaded()
+            val inner = RuntimeScope.initializeMultiThreaded()
             inner.close()
             inner.close()
         } finally {
@@ -61,9 +61,15 @@ class RuntimeScopeTest {
     }
 
     @Test
-    fun packaged_bootstrap_uses_the_package_identity_noop_option() {
-        assertEquals(0, WinAppPackageIdentity.Unpackaged.mddBootstrapInitializeOptions)
-        assertEquals(0x0010, WinAppPackageIdentity.Packaged.mddBootstrapInitializeOptions)
+    fun sdk_versions_pack_unsigned_components_without_truncation() {
+        assertEquals(WindowsAppSdkVersion(0x10008, null, 0x0001000800000000L), WindowsAppSdkVersion.of(1, 8))
+        assertEquals(WindowsAppSdkVersion(0x10008, "preview", 0x00020003ffff0004L),
+            WindowsAppSdkVersion.of(1, 8, 2, 3, 65535, 4, "preview"))
+        assertEquals(-1L, WindowsAppSdkVersion.of(1, 8, 65535, 65535, 65535, 65535).minVersion)
+        assertFailsWith<IllegalArgumentException> { WindowsAppSdkVersion.of(-1, 0) }
+        assertFailsWith<IllegalArgumentException> { WindowsAppSdkVersion.of(1, 65536) }
+        assertFailsWith<IllegalArgumentException> { WindowsAppSdkVersion.of(1, 8, minBuild = -1) }
+        assertFailsWith<IllegalArgumentException> { WindowsAppSdkVersion.of(1, 8, minRevision = 65536) }
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
 import java.lang.foreign.MemoryLayout
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.SymbolLookup
@@ -15,11 +16,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.io.files.Path
 
 private val arena: Arena = Arena.ofAuto()
-private val linker by lazy { java.lang.foreign.Linker.nativeLinker() }
+private val linker by lazy { Linker.nativeLinker() }
 private val kernel32: SymbolLookup by lazy { SymbolLookup.libraryLookup("kernel32", Arena.global()) }
 private val platformHandles = ConcurrentHashMap<Long, Any>()
 private val nextPlatformHandle = AtomicLong(1)
-private var bootstrapShutdown: MethodHandle? = null
 private const val applicationManifestNameProperty: String = "kotlin.winrt.applicationManifestName"
 
 private val actCtxLayout: MemoryLayout = MemoryLayout.structLayout(
@@ -55,6 +55,7 @@ internal actual fun platformWindowsApplicationManifestPath(root: Path): Path =
 
 internal actual fun platformActivateWindowsManifest(manifestPath: Path): AutoCloseable =
     Arena.ofConfined().use { callArena ->
+        val state = callArena.allocate(callStateLayout)
         val manifestSegment = allocateWideString(callArena, manifestPath.canonicalString())
         val actCtx = callArena.allocate(actCtxLayout)
         actCtx.set(ValueLayout.JAVA_INT, 0L, actCtxLayout.byteSize().toInt())
@@ -66,19 +67,16 @@ internal actual fun platformActivateWindowsManifest(manifestPath: Path): AutoClo
         actCtx.set(ValueLayout.ADDRESS, 32L, MemorySegment.NULL)
         actCtx.set(ValueLayout.ADDRESS, 40L, MemorySegment.NULL)
         actCtx.set(ValueLayout.ADDRESS, 48L, MemorySegment.NULL)
-        val handle = downcall("CreateActCtxW", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS))
-            .invokeWithArguments(actCtx) as MemorySegment
+        val handle = createActCtxW.invokeExact(state, actCtx) as MemorySegment
         if (handle.address() == -1L) {
-            error("CreateActCtxW failed with GetLastError=${getLastError()} for ${manifestPath.canonicalString()}")
+            error("CreateActCtxW failed with GetLastError=${state.lastError()} for ${manifestPath.canonicalString()}")
         }
         val cookieOut = callArena.allocate(ValueLayout.JAVA_LONG)
-        val activated = downcall(
-            "ActivateActCtx",
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
-        ).invokeWithArguments(handle, cookieOut) as Int
+        val activated = activateActCtx.invokeExact(state, handle, cookieOut) as Int
         if (activated == 0) {
+            val lastError = state.lastError()
             releaseActCtx(handle)
-            error("ActivateActCtx failed with GetLastError=${getLastError()} for ${manifestPath.canonicalString()}")
+            error("ActivateActCtx failed with GetLastError=$lastError for ${manifestPath.canonicalString()}")
         }
         JvmActivationContextScope(
             handle = RawAddress(handle.address()),
@@ -88,21 +86,14 @@ internal actual fun platformActivateWindowsManifest(manifestPath: Path): AutoClo
 
 internal actual fun platformGetWindowsEnvironmentVariable(name: String): String? =
     Arena.ofConfined().use { callArena ->
+        val state = callArena.allocate(callStateLayout)
         val nameSegment = allocateWideString(callArena, name)
         var capacity = 256
         while (true) {
             val buffer = callArena.allocate(capacity.toLong() * ValueLayout.JAVA_CHAR.byteSize(), 2L)
-            val length = downcall(
-                "GetEnvironmentVariableW",
-                FunctionDescriptor.of(
-                    ValueLayout.JAVA_INT,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.JAVA_INT,
-                ),
-            ).invokeWithArguments(nameSegment, buffer, capacity) as Int
+            val length = getEnvironmentVariableW.invokeExact(state, nameSegment, buffer, capacity) as Int
             if (length == 0) {
-                val lastError = getLastError()
+                val lastError = state.lastError()
                 if (lastError == windowsEnvironmentVariableNotFound) {
                     return@use null
                 }
@@ -123,15 +114,14 @@ internal actual fun platformGetWindowsEnvironmentVariable(name: String): String?
 
 internal actual fun platformSetWindowsEnvironmentVariable(name: String, value: String?) {
     Arena.ofConfined().use { callArena ->
-        val result = downcall(
-            "SetEnvironmentVariableW",
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
-        ).invokeWithArguments(
+        val state = callArena.allocate(callStateLayout)
+        val result = setEnvironmentVariableW.invokeExact(
+            state,
             allocateWideString(callArena, name),
             value?.let { allocateWideString(callArena, it) } ?: MemorySegment.NULL,
         ) as Int
         if (result == 0) {
-            error("SetEnvironmentVariableW failed with GetLastError=${getLastError()} for $name")
+            error("SetEnvironmentVariableW failed with GetLastError=${state.lastError()} for $name")
         }
     }
 }
@@ -154,9 +144,19 @@ internal actual fun platformTryGetWindowsProcAddress(module: RawAddress, procedu
 internal actual fun platformGetWindowsProcAddress(module: RawAddress, procedureName: String): RawAddress =
     lookup(module).find(procedureName).orElseThrow().let(::storePlatformHandle)
 
+// Cache unbound handles so each deployment supplies its own module's entry points.
+private val ensureLoaded by lazy { linker.downcallHandle(FunctionDescriptor.of(ValueLayout.JAVA_INT)) }
+private val bootstrapInitialize by lazy {
+    linker.downcallHandle(
+        FunctionDescriptor.of(
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+        ),
+    )
+}
+private val bootstrapShutdownCall by lazy { linker.downcallHandle(FunctionDescriptor.ofVoid()) }
+
 internal actual fun platformCallWindowsAppRuntimeEnsureIsLoaded(procedure: RawAddress) {
-    val handle = linker.downcallHandle(symbol(procedure), FunctionDescriptor.of(ValueLayout.JAVA_INT))
-    HResult(handle.invokeWithArguments() as Int).requireSuccess("WindowsAppRuntime_EnsureIsLoaded")
+    HResult(ensureLoaded.invokeExact(symbol(procedure)) as Int).requireSuccess("WindowsAppRuntime_EnsureIsLoaded")
 }
 
 internal actual fun platformCallMddBootstrapInitialize2(
@@ -166,37 +166,18 @@ internal actual fun platformCallMddBootstrapInitialize2(
     minVersion: Long,
     options: Int,
 ) {
-    val handle = linker.downcallHandle(
-        symbol(procedure),
-        FunctionDescriptor.of(
-            ValueLayout.JAVA_INT,
-            ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG,
-            ValueLayout.JAVA_INT,
-        ),
-    )
     Arena.ofConfined().use { callArena ->
         val tag = versionTag?.takeIf { it.isNotEmpty() }?.let { allocateWideString(callArena, it) } ?: MemorySegment.NULL
-        HResult(handle.invokeWithArguments(majorMinorVersion, tag, minVersion, options) as Int)
+        HResult(bootstrapInitialize.invokeExact(symbol(procedure), majorMinorVersion, tag, minVersion, options) as Int)
             .requireSuccess("MddBootstrapInitialize2")
     }
 }
 
-internal actual fun platformRememberWindowsAppSdkBootstrapShutdown(module: RawAddress) {
-    bootstrapShutdown = lookup(module).find("MddBootstrapShutdown").orElse(null)?.let { symbol ->
-        linker.downcallHandle(symbol, FunctionDescriptor.ofVoid())
-    } ?: error("Microsoft.WindowsAppRuntime.Bootstrap.dll does not export MddBootstrapShutdown.")
-}
-
-internal actual fun platformForgetWindowsAppSdkBootstrapShutdown() {
-    bootstrapShutdown = null
-}
-
-internal actual fun platformWindowsAppSdkBootstrapShutdown() {
-    val shutdown = bootstrapShutdown ?: error("Windows App SDK bootstrap shutdown was not initialized.")
-    bootstrapShutdown = null
-    shutdown.invokeWithArguments()
+internal actual fun platformWindowsAppSdkBootstrapShutdown(module: RawAddress): AutoCloseable {
+    val shutdown = lookup(module).find("MddBootstrapShutdown").orElse(null)
+        ?: error("Microsoft.WindowsAppRuntime.Bootstrap.dll does not export MddBootstrapShutdown.")
+    val call = bootstrapShutdownCall
+    return AutoCloseable { call.invokeExact(shutdown) }
 }
 
 private class JvmActivationContextScope(
@@ -206,12 +187,10 @@ private class JvmActivationContextScope(
     override fun close() {
         var failure: Throwable? = null
         try {
-            val result = downcall(
-                "DeactivateActCtx",
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
-            ).invokeWithArguments(0, cookie.value) as Int
-            if (result == 0) {
-                error("DeactivateActCtx failed with GetLastError=${getLastError()}")
+            Arena.ofConfined().use { callArena ->
+                val state = callArena.allocate(callStateLayout)
+                val result = deactivateActCtx.invokeExact(state, 0, cookie.value) as Int
+                if (result == 0) error("DeactivateActCtx failed with GetLastError=${state.lastError()}")
             }
         } catch (error: Throwable) {
             failure = error
@@ -239,14 +218,37 @@ private fun symbol(handle: RawAddress): MemorySegment =
     platformHandles[handle.value] as? MemorySegment
         ?: error("Windows procedure handle is no longer valid.")
 
-private fun downcall(name: String, descriptor: FunctionDescriptor): MethodHandle =
-    linker.downcallHandle(kernel32.find(name).orElseThrow(), descriptor)
+private val callStateLayout by lazy { Linker.Option.captureStateLayout() }
+private val lastErrorOffset by lazy { callStateLayout.byteOffset(MemoryLayout.PathElement.groupElement("GetLastError")) }
 
-private fun getLastError(): Int =
-    downcall("GetLastError", FunctionDescriptor.of(ValueLayout.JAVA_INT)).invokeWithArguments() as Int
+private fun MemorySegment.lastError(): Int = get(ValueLayout.JAVA_INT, lastErrorOffset)
+
+private fun capturedCall(name: String, descriptor: FunctionDescriptor): MethodHandle =
+    linker.downcallHandle(kernel32.find(name).orElseThrow(), descriptor, Linker.Option.captureCallState("GetLastError"))
+
+private val createActCtxW by lazy {
+    capturedCall("CreateActCtxW", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+}
+private val activateActCtx by lazy {
+    capturedCall("ActivateActCtx", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+}
+private val deactivateActCtx by lazy {
+    capturedCall("DeactivateActCtx", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG))
+}
+private val getEnvironmentVariableW by lazy {
+    capturedCall("GetEnvironmentVariableW",
+        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT))
+}
+private val setEnvironmentVariableW by lazy {
+    capturedCall("SetEnvironmentVariableW",
+        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+}
+private val releaseActCtxHandle by lazy {
+    linker.downcallHandle(kernel32.find("ReleaseActCtx").orElseThrow(), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS))
+}
 
 private fun releaseActCtx(handle: MemorySegment) {
-    downcall("ReleaseActCtx", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)).invokeWithArguments(handle)
+    releaseActCtxHandle.invokeExact(handle)
 }
 
 private fun releaseActCtx(handle: RawAddress) {

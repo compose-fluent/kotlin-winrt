@@ -3,7 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 
 /** COM initialization first owned by this runtime on the current thread. */
-internal class RuntimeApartment private constructor(val token: RawAddress, private val type: ApartmentType) {
+internal class RuntimeApartment private constructor(val token: RawAddress, val type: ApartmentType) {
     private var depth = 1
     private var callback: SharedContextCallback? = null
     private val pressure = if (type == ApartmentType.SingleThreaded) staReferencePressure() else null
