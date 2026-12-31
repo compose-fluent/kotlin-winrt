@@ -151,6 +151,24 @@ class WinUIXamlBindingTest : BasePlatformTestCase() {
         assertNotNull(xml)
     }
 
+    fun testDesignContextResolvesDynamicBindingWithAliasedNamespaces() {
+        val file = configure("""<Panel xmlns:blend="${XamlDesign.DESIGN}" xmlns:compat="${XamlDesign.COMPATIBILITY}"
+            compat:Ignorable="blend" blend:DesignWidth="900" blend:DesignHeight="600" blend:IsHidden="False"
+            blend:DataContext="{blend:DesignInstance Type=local:Person, IsDesignTimeCreatable=False}">
+            <Button Content="{Binding name}"/></Panel>""")
+        val panel = file.rootTag!!.subTags.single()
+        val binding = analysis(panel.subTags.single().getAttribute("Content")!!.valueElement!!)
+        assertEquals("name", (binding.sites.single().target as KtNamedDeclaration).name)
+        assertTrue("name" in binding.sites.single().candidates)
+        allowAnalysisOnEdt {
+            val descriptors = panel.descriptor!!.getAttributesDescriptors(panel).map { it.name }
+            for (attribute in panel.attributes.filter(XamlDesign::recognizes)) {
+                assertTrue(attribute.name, attribute.name in descriptors)
+                assertNotNull(attribute.descriptor?.declaration)
+            }
+        }
+    }
+
     fun testTemplateDataTypeAndNamesDoNotLeakAcrossScopes() {
         val file = configure("""<Button x:Name="Outer"/>
             <DataTemplate x:DataType="local:Person"><Panel><Button x:Name="Same"/><Button Content="{x:Bind name}" Width="{Binding Path=width, ElementName=Same}"/></Panel></DataTemplate>

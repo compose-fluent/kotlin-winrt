@@ -171,11 +171,15 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             WinUIXamlPreviewSources(project, it, files, source, if (projectCode) launchModule ?: it else it).application()
         } }
     }
-    val width = remember { TextFieldState("800") }; val height = remember { TextFieldState("600") }
+    val width = remember(source) { TextFieldState("800") }
+    val height = remember(source) { TextFieldState("600") }
+    var defaults by remember(source) { mutableStateOf(800 to 600) }
+    var manualViewport by remember(source) { mutableStateOf(false) }
     val validWidth = width.text.toString().toIntOrNull()?.takeIf { it in 64..WinUIXamlHotReloadProtocol.MAX_ARTBOARD_DIMENSION }
     val validHeight = height.text.toString().toIntOrNull()?.takeIf { it in 64..WinUIXamlHotReloadProtocol.MAX_ARTBOARD_DIMENSION }
-    var viewport by remember { mutableStateOf(800 to 600) }
-    LaunchedEffect(validWidth, validHeight) {
+    var viewport by remember(source) { mutableStateOf(800 to 600) }
+    LaunchedEffect(source, validWidth, validHeight) {
+        if (validWidth != defaults.first || validHeight != defaults.second) manualViewport = true
         if (validWidth != null && validHeight != null) {
             delay(250)
             viewport = validWidth to validHeight
@@ -345,7 +349,14 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                         if (cacheKey != null && catalog != null) runCatching { cache?.write(cacheKey, document) }
                     }
                 }
-                prepared?.let { notes = it.notes }
+                prepared?.let { document ->
+                    notes = document.notes
+                    if (!manualViewport) {
+                        defaults = document.defaultViewport()
+                        setViewport(width, height, "${defaults.first}×${defaults.second}")
+                        viewport = defaults
+                    }
+                }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { failure = error.message }
         }
@@ -949,7 +960,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                     PreviewAction("Select elements", "select", view != null, selected = view != null && !panTool) { panTool = false }
                     PreviewAction("Pan canvas", "hand", view != null, selected = view != null && panTool) { panTool = true; armedTool = null }
                     if (static) {
-                        PreviewViewport(width, height, theme, custom = { showSettings = true }) {
+                        PreviewViewport(width, height, theme, onPreset = { manualViewport = true }, custom = { showSettings = true }) {
                             theme = it
                             preferences.setValue(themeKey, it, "Default")
                         }
@@ -1109,6 +1120,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             if (static) {
                 if (staticFile == null) WinRTChoice("XAML document", files.map { it to Path.of(it).fileName.toString() }, source) { source = it }
                 WinRTChoice("Viewport preset", previewPresets.map { it to it }, "${width.text}×${height.text}") {
+                    manualViewport = true
                     setViewport(width, height, it)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

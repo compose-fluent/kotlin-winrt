@@ -51,13 +51,13 @@ internal fun PreviewToolbar(tools: @Composable RowScope.() -> Unit, actions: @Co
 
 @Composable
 internal fun PreviewViewport(width: TextFieldState, height: TextFieldState, theme: String,
-    custom: () -> Unit, changeTheme: (String) -> Unit) {
+    onPreset: () -> Unit, custom: () -> Unit, changeTheme: (String) -> Unit) {
     val dimensions = "${width.text}×${height.text}"
     Dropdown(modifier = Modifier.width(116.dp).semantics { contentDescription = "Viewport preset" }, menuContent = {
         previewPresets.forEach { preset ->
-            selectableItem(selected = preset == dimensions, onClick = { setViewport(width, height, preset) }) { Text(preset) }
+            selectableItem(selected = preset == dimensions, onClick = { onPreset(); setViewport(width, height, preset) }) { Text(preset) }
         }
-        selectableItem(selected = false, onClick = { setViewport(width, height, "${height.text}×${width.text}") }) { Text("Swap W/H") }
+        selectableItem(selected = false, onClick = { onPreset(); setViewport(width, height, "${height.text}×${width.text}") }) { Text("Swap W/H") }
         selectableItem(selected = false, onClick = custom) { Text("Custom…") }
     }) { Text(dimensions, maxLines = 1) }
     Tooltip(tooltip = { Text("Preview theme · $theme") }) {

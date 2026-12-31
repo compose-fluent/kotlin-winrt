@@ -40,7 +40,7 @@ internal object WinUIXamlAttributeAnalysis {
 
     fun forAttribute(attribute: XmlAttribute): Member? {
         if (!WinUIXamlSymbols.isXaml(attribute.containingFile) || attribute.isNamespaceDeclaration ||
-            attribute.namespace == WinUIXamlCatalog.XAML || DumbService.isDumb(attribute.project)) return null
+            XamlDesign.recognizes(attribute) || attribute.namespace == WinUIXamlCatalog.XAML || DumbService.isDumb(attribute.project)) return null
         return CachedValuesManager.getCachedValue(attribute) {
             CachedValueProvider.Result.create(inspect(attribute.parent, attribute.name), PsiModificationTracker.MODIFICATION_COUNT,
                 ProjectRootModificationTracker.getInstance(attribute.project), attribute.project.service<WinUIXamlSnapshotService>(),
@@ -125,8 +125,14 @@ class WinUIXamlAttributeNavigation : com.intellij.codeInsight.navigation.actions
 class WinUIXamlAttributeAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val attribute = element as? XmlAttribute ?: return
-        if (!attribute.isNamespaceDeclaration && WinUIXamlSymbols.isXaml(attribute.containingFile) &&
-            !DumbService.isDumb(attribute.project)) {
+        if (!WinUIXamlSymbols.isXaml(attribute.containingFile)) return
+        if (attribute.isNamespaceDeclaration) return
+        if (XamlDesign.recognizes(attribute)) {
+            holder.newSilentAnnotation(HighlightSeverity.TEXT_ATTRIBUTES).range(attribute.nameElement ?: attribute)
+                .textAttributes(WinUIXamlMarkupColors.ATTRIBUTE).create()
+            return
+        }
+        if (!DumbService.isDumb(attribute.project)) {
             if (attribute.name == "Storyboard.TargetProperty" && dependentAnimation(attribute)) {
                 holder.newAnnotation(HighlightSeverity.WARNING,
                     "This dependent animation will not run without EnableDependentAnimation=\"True\".")

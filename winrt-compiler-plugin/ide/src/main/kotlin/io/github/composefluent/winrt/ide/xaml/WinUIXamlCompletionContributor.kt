@@ -68,7 +68,7 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                     result.addElement(LookupElementBuilder.create(name).withTailText(" — $detail", true))
                 }
                 val values = when {
-                    attribute.isNamespaceDeclaration -> listOf(WinUIXamlCatalog.PRESENTATION, WinUIXamlCatalog.XAML) +
+                    attribute.isNamespaceDeclaration -> listOf(WinUIXamlCatalog.PRESENTATION, WinUIXamlCatalog.XAML, XamlDesign.DESIGN, XamlDesign.COMPATIBILITY) +
                         catalog?.model?.namespaces.orEmpty().map { "using:${it.name}" } +
                         WinUIXamlSymbols.classNames(file).map { "using:${it.substringBeforeLast('.', "")}" }.filter { it != "using:" }
                     WinUIXamlSymbols.isDirective(attribute, "Class") -> WinUIXamlSymbols.classNames(file)

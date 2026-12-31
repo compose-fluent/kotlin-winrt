@@ -15,7 +15,10 @@ import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 
-internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<String>) {
+internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<String>,
+    val designWidth: Int? = null, val designHeight: Int? = null) {
+    fun defaultViewport() = (designWidth ?: 800) to (designHeight ?: 600)
+
     companion object {
         private const val DESIGN = "http://schemas.microsoft.com/expression/blend/2008"
         fun prepare(text: String, application: String? = null, packagePath: String = "Page.xaml", applicationPath: String = "App.xaml",
@@ -36,6 +39,11 @@ internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<
             fun parse(value: String) = factory.newDocumentBuilder().parse(InputSource(StringReader(value))).also { WinUIXamlDesignIdentity.mark(it, value, visualType) }
             val document = parse(text)
             var root = document.documentElement
+            fun dimension(name: String) = root.getAttributeNS(DESIGN, name).trim().toDoubleOrNull()
+                ?.takeIf { it in 64.0..io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.MAX_ARTBOARD_DIMENSION.toDouble() }
+                ?.let { kotlin.math.round(it).toInt() }
+            val designWidth = dimension("DesignWidth")
+            val designHeight = dimension("DesignHeight")
             val componentClass = root.getAttributeNS(WinUIXamlCatalog.XAML, "Class")
             if (projectBindings && bindingPage != null && bindingPage.className == componentClass) {
                 WinUIXamlDesignIdentity.markConnections(document, text, bindingPage)
@@ -291,7 +299,7 @@ internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<
                 .newTransformer().apply { setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes") }
             val markup = StringWriter().also { transformer.transform(DOMSource(viewport), StreamResult(it)) }.toString()
             require(markup.toByteArray().size <= 128 * 1024) { "This page and its application resources exceed the static preview limit." }
-            return WinUIXamlDesignDocument(markup, notes.toList())
+            return WinUIXamlDesignDocument(markup, notes.toList(), designWidth, designHeight)
         }
     }
 }

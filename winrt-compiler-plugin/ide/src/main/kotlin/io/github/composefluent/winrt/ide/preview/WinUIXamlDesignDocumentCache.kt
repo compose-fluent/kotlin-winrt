@@ -15,7 +15,8 @@ internal class WinUIXamlDesignDocumentCache(directory: Path, source: String) {
         val json = Json.parseToJsonElement(Files.readString(file)).jsonObject
         if (json["key"]?.jsonPrimitive?.content != key) return null
         WinUIXamlDesignDocument(json.getValue("markup").jsonPrimitive.content,
-            json.getValue("notes").jsonArray.map { it.jsonPrimitive.content })
+            json.getValue("notes").jsonArray.map { it.jsonPrimitive.content },
+            json["width"]?.jsonPrimitive?.int, json["height"]?.jsonPrimitive?.int)
     }.getOrNull()
     fun write(key: String, document: WinUIXamlDesignDocument) {
         Files.createDirectories(file.parent)
@@ -23,6 +24,8 @@ internal class WinUIXamlDesignDocumentCache(directory: Path, source: String) {
         try {
             Files.writeString(temporary, buildJsonObject {
                 put("key", key); put("markup", document.markup)
+                document.designWidth?.let { put("width", it) }
+                document.designHeight?.let { put("height", it) }
                 put("notes", JsonArray(document.notes.map(::JsonPrimitive)))
             }.toString())
             Files.move(temporary, file, REPLACE_EXISTING, ATOMIC_MOVE)
@@ -30,7 +33,7 @@ internal class WinUIXamlDesignDocumentCache(directory: Path, source: String) {
     }
     companion object {
         fun key(inputs: List<String>): String = digest(buildString {
-            append("native-design-document-v8;")
+            append("native-design-document-v9;")
             inputs.forEach { append(it.length); append(':'); append(it) }
         })
         private fun digest(text: String) = java.util.HexFormat.of().formatHex(
