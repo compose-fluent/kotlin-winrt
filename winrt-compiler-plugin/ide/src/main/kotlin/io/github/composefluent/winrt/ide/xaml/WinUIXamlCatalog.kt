@@ -25,12 +25,12 @@ class WinUIXamlCatalog(
     private val framework = if (model.namespaces.none { it.name.startsWith("Microsoft.UI.Xaml") } &&
         model.namespaces.any { it.name.startsWith("Windows.UI.Xaml") }) XamlFramework.UWP else XamlFramework.WinUI
 
-    fun candidates(uri: String): List<WinRTTypeDefinition> = WinUIXamlNamespaces.namespaces(uri, framework).flatMap { ns ->
+    fun candidates(uri: String): List<WinRTTypeDefinition> = WinUIXamlNamespaces.namespaces(uri.substringBefore('?'), framework).flatMap { ns ->
         model.namespaces.firstOrNull { it.name == ns }?.types.orEmpty()
     }.filter { !it.isProjectionInternal && it.genericParameterCount == 0 &&
         it.kind in setOf(WinRTTypeKind.RuntimeClass, WinRTTypeKind.Struct, WinRTTypeKind.Enum) }
 
-    fun resolve(uri: String, name: String): WinRTTypeDefinition? = WinUIXamlNamespaces.namespaces(uri, framework).firstNotNullOfOrNull { types["$it.$name"] }
+    fun resolve(uri: String, name: String): WinRTTypeDefinition? = WinUIXamlNamespaces.namespaces(uri.substringBefore('?'), framework).firstNotNullOfOrNull { types["$it.$name"] }
 
     /** The SDK hierarchy decides what can be retained inside a design-time
      * placeholder; brushes, templates and other object values are not visuals. */

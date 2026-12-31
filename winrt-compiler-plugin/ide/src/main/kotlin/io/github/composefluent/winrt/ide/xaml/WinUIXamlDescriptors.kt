@@ -121,7 +121,13 @@ private class WinUIXamlElementDescriptor(private val tag: XmlTag, private val el
             val alias = current.getPrefixByNamespace(uri)?.takeIf(String::isNotEmpty) ?: return@flatMap emptyList()
             names.map { WinUIXamlAttributeDescriptor(current, "$alias:$it", null) }
         }
-        return (members + directives + design + custom).distinctBy { it.name }.toTypedArray()
+        val conditional = current.knownNamespaces().filter {
+            '?' in it && it.substringBefore('?') == current.namespace.substringBefore('?')
+        }.flatMap { uri ->
+            val alias = current.getPrefixByNamespace(uri)?.takeIf(String::isNotEmpty) ?: return@flatMap emptyList()
+            WinUIXamlSymbols.members(current).map { WinUIXamlAttributeDescriptor(current, "$alias:${it.name}", it) }
+        }
+        return (members + directives + design + conditional + custom).distinctBy { it.name }.toTypedArray()
     }
     override fun getAttributeDescriptor(name: String, context: XmlTag?): XmlAttributeDescriptor? =
         getAttributesDescriptors(context).firstOrNull { it.name == name } ?:

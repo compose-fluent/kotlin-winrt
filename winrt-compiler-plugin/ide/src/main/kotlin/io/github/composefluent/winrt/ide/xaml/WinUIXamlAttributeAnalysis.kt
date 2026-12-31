@@ -57,7 +57,7 @@ internal object WinUIXamlAttributeAnalysis {
         val owner = if (attached) WinUIXamlSymbols.tagClass(tag, name.substringBefore('.'))
             else metadata?.owner?.let { WinUIXamlSymbols.kotlinClass(tag.containingFile, it) } ?: WinUIXamlSymbols.tagClass(tag)
         owner ?: return null
-        val property = if (!attached && metadata != null) metadata.name else name.substringAfter('.')
+        val property = if (!attached && metadata != null) metadata.name else name.substringAfter('.').substringAfter(':')
         if (property.contains(':')) return null
         return analyze(owner) {
             val symbol = owner.classSymbol as? KaNamedClassSymbol ?: return@analyze null
@@ -126,7 +126,15 @@ class WinUIXamlAttributeAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val attribute = element as? XmlAttribute ?: return
         if (!WinUIXamlSymbols.isXaml(attribute.containingFile)) return
-        if (attribute.isNamespaceDeclaration) return
+        if (attribute.isNamespaceDeclaration) {
+            val uri = attribute.value ?: return
+            if ('?' in uri && WinUIXamlCatalog.namespaces(uri).isNotEmpty()) {
+                XamlCondition.problem(uri.substringAfter('?'))?.let {
+                    holder.newAnnotation(HighlightSeverity.WARNING, it).range(attribute.valueElement ?: attribute).create()
+                }
+            }
+            return
+        }
         if (XamlDesign.recognizes(attribute)) {
             holder.newSilentAnnotation(HighlightSeverity.TEXT_ATTRIBUTES).range(attribute.nameElement ?: attribute)
                 .textAttributes(WinUIXamlMarkupColors.ATTRIBUTE).create()

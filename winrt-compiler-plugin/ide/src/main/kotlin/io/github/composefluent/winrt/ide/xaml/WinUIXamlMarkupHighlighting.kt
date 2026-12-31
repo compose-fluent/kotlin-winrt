@@ -48,7 +48,7 @@ internal object WinUIXamlMarkupHighlighting {
         val prefix = match.groupValues[1]
         val extension = match.groupValues[2]
         if (extension in setOf("Bind", "Null")) {
-            if (tag.getNamespaceByPrefix(prefix) != WinUIXamlCatalog.XAML) return null
+            if (tag.getNamespaceByPrefix(prefix).substringBefore('?') != WinUIXamlCatalog.XAML) return null
         } else if (prefix.isNotEmpty()) return null
         val start = content.startOffset + text.indexOf('{')
         val end = content.endOffset - text.length + text.trimEnd().length
@@ -121,6 +121,17 @@ internal object WinUIXamlMarkupHighlighting {
 class WinUIXamlMarkupAnnotator : Annotator, DumbAware {
     override fun annotate(element: com.intellij.psi.PsiElement, holder: AnnotationHolder) {
         val value = element as? XmlAttributeValue ?: return
+        val attribute = value.parent as? XmlAttribute ?: return
+        if (attribute.isNamespaceDeclaration && WinUIXamlSymbols.isXaml(value.containingFile)) {
+            val uri = value.value
+            val condition = uri.substringAfter('?', "").substringBefore('(')
+            if (condition in XamlCondition.predicates && WinUIXamlCatalog.namespaces(uri).isNotEmpty()) {
+                val start = value.textRange.startOffset + value.text.indexOf('?') + 1
+                holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(TextRange.from(start, condition.length))
+                    .textAttributes(WinUIXamlMarkupColors.METHOD).create()
+            }
+            return
+        }
         val markup = WinUIXamlMarkupHighlighting.parse(value) ?: return
         val base = value.textRange.startOffset
         // Remove the enclosing XML string style, including when the theme's

@@ -26,6 +26,20 @@ import java.nio.file.Path
 /** Uses the real XML completion/PSI pipeline and the existing WinMD writer/loader. */
 @OptIn(KaAllowAnalysisOnEdt::class)
 class WinUIXamlEditorTest : BasePlatformTestCase() {
+    fun testConditionalNamespacePredicates() {
+        for (query in listOf("IsApiContractPresent(A.B,1)", "IsApiContractNotPresent(A.B,2,0)",
+            "IsTypePresent(A.B)", "IsTypeNotPresent(A.B)", "IsPropertyPresent(A.B,Value)",
+            "IsEventPresent(A.B,Clicked)", "IsMethodPresent(A.B,Run,2)", "IsEnumNamedValuePresent(A.B,On)")) {
+            assertNull(query, XamlCondition.problem(query))
+            assertEquals(listOf("sample"), WinUIXamlCatalog.namespaces("using:sample?$query"))
+        }
+        for (query in listOf("IsUnknown(A)", "IsMethodPresent(A)", "IsApiContractPresent(A,x)", "IsTypePresent()"))
+            assertNotNull(query, XamlCondition.problem(query))
+        myFixture.configureByText("Conditional.xaml", """<Grid xmlns:local="using:sample?IsType<caret>"/>""")
+        val variants = allowAnalysisOnEdt { myFixture.completeBasic().orEmpty().map { it.lookupString } }
+        assertTrue(variants.toString(), variants.containsAll(listOf("IsTypePresent", "IsTypeNotPresent")))
+    }
+
     fun testUidResourcesAcrossLanguages() {
         val resources = listOf("en-US", "fr-FR").map { language ->
             myFixture.addFileToProject("Strings/$language/Labels.resw",

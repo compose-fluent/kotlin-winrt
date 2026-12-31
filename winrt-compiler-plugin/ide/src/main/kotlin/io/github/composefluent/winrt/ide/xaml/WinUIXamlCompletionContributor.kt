@@ -31,6 +31,14 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                         .forEach { result.addElement(LookupElementBuilder.create(it)) }
                     return
                 }
+                if (attribute.isNamespaceDeclaration) {
+                    val uri = value.value.substringBefore(CompletionUtilCore.DUMMY_IDENTIFIER_TRIMMED)
+                    if ('?' in uri && WinUIXamlCatalog.namespaces(uri).isNotEmpty()) {
+                        val matching = result.withPrefixMatcher(uri.substringAfter('?'))
+                        XamlCondition.predicates.forEach { matching.addElement(LookupElementBuilder.create(it)) }
+                        return
+                    }
+                }
                 val binding = WinUIXamlBindingAnalysis.forValue(value)
                 if (binding != null) {
                     val offset = parameters.offset - value.textRange.startOffset
