@@ -91,23 +91,25 @@ loading. Unsupported forms fail at build time; there is no runtime string-XAML
 fallback for pages. Target-specific execution and real UI acceptance are tracked separately
 in `winui-gallery/XAML_MIGRATION.md` for WinUI and the
 [UWP sample](../winrt-samples/uwp-app/README.md) for UWP. Current WinUI IDE features
-are described in the [IDE guide](../winrt-compiler-plugin/ide/README.md). UWP
-designer/preview, Hot Reload and packaged `--debug-output` are not implemented.
+are described in the [IDE guide](../winrt-compiler-plugin/ide/README.md). [Native UWP](../docs/UWP.md)
+supports preview, Hot Reload and packaged `--debug-output`. JVM UWP remains
+blocked by OpenJDK's AppContainer limitations.
 
 ## Library inputs and resources
 
 Ordinary Kotlin model libraries publish a XAML schema and compiled typed
 accessors through the existing Kotlin/WinRT library identity. Inferred public
-property types are exported by an isolated semantic compilation. These models
+property types and accessors are exported during the library compilation. These models
 do not have to be authored Windows Runtime components. Consumer compilations
 receive the schema and runtime registrar for both JVM and Native.
 Declarations with Kotlin `DeprecationLevel.ERROR` or `HIDDEN` are omitted,
 including unavailable accessors, constructors and enum entries. Warning-level
 declarations remain available.
 
-The export runs for every library without XAML that applies the toolkit, and
-compiles its sources a second time. A library whose classes no markup names
-switches it off with `windows { xaml { exportLibrarySchema = false } }` or
+For libraries without XAML, the toolkit scans Kotlin sources before configuring
+schema export. Function-only libraries and simple private or internal declarations
+can skip export. Ambiguous declarations retain it so the Kotlin compiler can
+determine visibility and inferred types. To disable export explicitly, use `windows { xaml { exportLibrarySchema = false } }` or
 `-PkotlinWinRT.xaml.exportLibrarySchema=false`.
 
 Classless XAML dictionaries can live in a library's resource source sets. They

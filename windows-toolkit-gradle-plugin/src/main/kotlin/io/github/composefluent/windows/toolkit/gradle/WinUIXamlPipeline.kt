@@ -18,6 +18,17 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 import java.io.File
 
+// Match every class/object token unless it is unambiguously non-public on
+// the same line. Comments, split modifiers and other ambiguous cases may
+// cause extra work, but must never hide an inferred public model.
+private val schemaDeclaration = Regex(
+    """\b(?:(private|internal)[ \t]+(?:(?:data|sealed|enum|abstract|open|final|value|actual|expect)[ \t]+)*)?(?:class|object)\b"""
+)
+
+internal fun File.mayDeclareXamlModel(): Boolean = useLines { lines ->
+    lines.any { line -> schemaDeclaration.findAll(line).any { it.groups[1] == null } }
+}
+
 internal fun isXamlSemanticTask(name: String) = name.startsWith("compileKotlinWinRTXamlSemantic") ||
     name.startsWith("compileKotlinWinRTXamlLibrarySemantic") ||
     name.startsWith("compileWinRTXamlLibrarySemantic") ||
@@ -64,7 +75,7 @@ internal fun configureWinUIXamlPipeline(
     val exportsLibrarySchema = project.provider { !extension.applicationEnabled.get() && !hasXaml.get() &&
         extension.xaml.exportLibrarySchema.get() &&
         sourceRoots.get().filterNot { isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(it.toPath()) }
-            .any { root -> root.isDirectory && root.walkTopDown().any { it.isFile && it.extension == "kt" } } }
+            .any { root -> root.isDirectory && root.walkTopDown().any { it.isFile && it.extension == "kt" && it.mayDeclareXamlModel() } } }
     // Removing the last XAML file removes its compilations from the graph. Their
     // tasks cannot clean previous output, so dispose only the owned XAML branches.
     // The plain Kotlin model-library exporter remains an independent producer.

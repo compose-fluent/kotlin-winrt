@@ -11,6 +11,23 @@ import org.junit.Test
 
 class WinUIXamlLibraryPipelineTest {
     @Test
+    fun utility_library_skips_export_until_a_public_model_appears() {
+        val root = writeLibrary("kotlin-winrt-xaml-utilities-")
+        val source = root.resolve("src/commonMain/kotlin/sample/Model.kt")
+        write(source, """
+            package sample
+            internal data class Detail(val title: String)
+            private object Helpers
+            fun title() = "title"
+        """)
+        val utilities = run(root, "inspectSchemaExport")
+        assertTrue(utilities.output, utilities.output.contains("schemaExport=;"))
+        write(source, "package sample\nclass Model { val title = \"title\" }")
+        val models = run(root, "inspectSchemaExport")
+        assertTrue(models.output, models.output.contains("schemaExport=generateWinRTXamlLibraryRegistrarLibraryDesktop;"))
+    }
+
+    @Test
     fun markup_rules_follow_the_named_jvm_target() {
         val root = writeLibrary("winrt-xaml-rules-")
         write(root.resolve("src/commonMain/kotlin/Theme.xaml"), """
