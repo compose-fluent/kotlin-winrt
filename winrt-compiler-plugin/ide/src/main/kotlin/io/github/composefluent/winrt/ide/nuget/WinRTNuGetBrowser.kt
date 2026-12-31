@@ -19,6 +19,7 @@ class WinRTNuGetSource(val name: String, val address: String, val config: Path?,
         else -> Path.of(address).toAbsolutePath().normalize().toUri()
     }
     val localDirectory: Path? get() = uri.takeIf { it.scheme == "file" }?.let(Path::of)
+    internal val hasCredentials: Boolean get() = authorization != null
     internal fun authorize(endpoint: URI): String? {
         if (authorization == null) return null
         val origin = uri
@@ -119,29 +120,82 @@ data class WinRTNuGetDependencyGroup(val framework: String, val dependencies: Li
 data class WinRTNuGetPackageDetails(val description: String, val authors: String, val projectUrl: String, val license: String,
     val published: String, val dependencies: List<WinRTNuGetDependencyGroup>, val deprecation: String = "")
 
+internal object WinRTNuGetHttp {
+    private val redirectCodes = setOf(301, 302, 303, 307, 308)
+
+    fun resolveRedirect(source: WinRTNuGetSource, current: URI, location: String): URI {
+        val next = current.resolve(location.trim())
+        require(next.scheme in listOf("https", "http") && next.userInfo == null) { "Invalid NuGet redirect target." }
+        require(!(current.scheme.equals("https", true) && next.scheme.equals("http", true))) {
+            "Refusing to follow insecure HTTP redirect from HTTPS NuGet source."
+        }
+        require(!source.hasCredentials || source.authorize(next) != null) {
+            "Refusing to follow cross-origin redirect for authenticated NuGet source '${source.name}'."
+        }
+        return next
+    }
+
+    fun fetch(
+        source: WinRTNuGetSource,
+        endpoint: URI,
+        accept: String,
+        maxBytes: Int,
+        allowNotFound: Boolean = false,
+        maxRedirects: Int = 5,
+    ): ByteArray? {
+        var current = endpoint
+        repeat(maxRedirects + 1) { hop ->
+            require(current.scheme in listOf("https", "http")) {
+                "This source requires the NuGet CLI. Enter an exact package ID/version to add it."
+            }
+            require(current.userInfo == null) { "Credentials in source URLs are not supported." }
+            var redirectTo: URI? = null
+            val bytes = try {
+                HttpRequests.request(current.toString())
+                    .connectTimeout(15_000)
+                    .readTimeout(15_000)
+                    .followRedirects(false)
+                    .accept(accept)
+                    .tuner { connection ->
+                        source.authorize(current)?.let { value -> connection.setRequestProperty("Authorization", value) }
+                    }
+                    .connect { request ->
+                        val http = request.connection as? java.net.HttpURLConnection
+                        val code = http?.responseCode ?: 200
+                        if (code in redirectCodes) {
+                            val location = http?.getHeaderField("Location")?.takeIf(String::isNotBlank)
+                                ?: error("NuGet source returned HTTP $code without a Location header.")
+                            redirectTo = resolveRedirect(source, current, location)
+                            null
+                        } else {
+                            request.inputStream.use { stream ->
+                                val data = stream.readNBytes(maxBytes + 1)
+                                require(data.size <= maxBytes) { "The NuGet response exceeds ${maxBytes / (1024 * 1024)} MiB." }
+                                data
+                            }
+                        }
+                    }
+            } catch (error: HttpRequests.HttpStatusException) {
+                if (allowNotFound && error.statusCode == 404) return null
+                throw error
+            }
+            val next = redirectTo ?: return bytes
+            require(hop < maxRedirects) { "Too many redirects while contacting NuGet source '${source.name}'." }
+            current = next
+        }
+        error("Too many redirects while contacting NuGet source '${source.name}'.")
+    }
+}
+
 class WinRTNuGetBrowser(private val source: WinRTNuGetSource,
     private val loadText: (URI) -> String? = { endpoint ->
-        require(endpoint.scheme in listOf("https", "http") && endpoint.userInfo == null) { "Invalid README URL." }
-        try {
-            HttpRequests.request(endpoint.toString()).connectTimeout(15_000).readTimeout(15_000).followRedirects(false)
-                .accept("text/markdown, text/plain").tuner { source.authorize(endpoint)?.let { value -> it.setRequestProperty("Authorization", value) } }
-                .connect { request -> request.inputStream.use { stream ->
-                    val bytes = stream.readNBytes(2 * 1024 * 1024 + 1)
-                    require(bytes.size <= 2 * 1024 * 1024) { "The package README exceeds 2 MiB." }
-                    bytes.toString(Charsets.UTF_8)
-                } }
-        } catch (error: HttpRequests.HttpStatusException) { if (error.statusCode == 404) null else throw error }
+        WinRTNuGetHttp.fetch(source, endpoint, "text/markdown, text/plain", 2 * 1024 * 1024, allowNotFound = true)
+            ?.toString(Charsets.UTF_8)
     }, private val load: (URI) -> JsonObject = { endpoint ->
-    require(endpoint.scheme in listOf("https", "http")) { "This source requires the NuGet CLI. Enter an exact package ID/version to add it." }
-    require(endpoint.userInfo == null) { "Credentials in source URLs are not supported." }
-    HttpRequests.request(endpoint.toString()).connectTimeout(15_000).readTimeout(15_000).followRedirects(false)
-        .accept("application/json").tuner { connection -> source.authorize(endpoint)?.let { connection.setRequestProperty("Authorization", it) } }
-        .connect { request ->
-            val bytes = request.inputStream.use { it.readNBytes(8 * 1024 * 1024 + 1) }
-            require(bytes.size <= 8 * 1024 * 1024) { "The NuGet response exceeds 8 MiB." }
-            JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject
-        }
-}) {
+        val text = requireNotNull(WinRTNuGetHttp.fetch(source, endpoint, "application/json", 8 * 1024 * 1024))
+            .toString(Charsets.UTF_8).removePrefix("\uFEFF")
+        JsonParser.parseString(text).asJsonObject
+    }) {
     private val local by lazy { source.localDirectory?.let(::WinRTNuGetLocalFeed) }
     private val index by lazy { load(source.uri) }
     private fun resourceAddress(name: String): String? = index["resources"].asJsonArray.filter { value ->

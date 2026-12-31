@@ -174,6 +174,8 @@ class WinRTTemplatesTest {
                 if (!ownsSdk) assertTrue(script.contains("project(\":winrt-projections\")"))
             }
             assertTrue(project.getValue("settings.gradle.kts").toString(Charsets.UTF_8).contains("kotlin(\"multiplatform\") version"))
+            val gradleProperties = project.getValue("gradle.properties").toString(Charsets.UTF_8)
+            assertEquals(mingw, gradleProperties.contains("kotlin.mpp.applyDefaultHierarchyTemplate=false"))
             val sourceSet = if (mingw) "winuiMain" else "main"
             assertTrue(project.getValue("app/src/$sourceSet/kotlin/sample/hello/MainWindow.xaml")
                 .toString(Charsets.UTF_8).contains("Title=\"hello\""))
@@ -214,6 +216,15 @@ class WinRTTemplatesTest {
         assertFalse(nativeScript.contains("runTask(\"runWindows\")"))
         assertTrue(native.getValue("gradle.properties").toString(Charsets.UTF_8).contains("-Xmx4g"))
         assertTrue(native.containsKey("app/src/winuiMain/kotlin/sample/native/MainWindow.xaml"))
+
+        val uwpControls = WinRTTemplates.project(WinRTTemplateOptions("uwpControls", "sample.uwpcontrols", WinRTTemplateKind.UWPControlLibrary, kar = true))
+        val uwpControlsScript = uwpControls.getValue("library/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpControlsScript.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\")"))
+        assertTrue(uwpControlsScript.contains("KotlinPublicationFormat.KOTLIN_ARCHIVE"))
+        assertFalse(uwpControlsScript.contains("WindowsApplicationModel.UWP"))
+        assertTrue(uwpControls.getValue("library/src/winuiMain/kotlin/sample/uwpcontrols/GreetingControl.kt").toString(Charsets.UTF_8)
+            .contains("import windows.ui.xaml.controls.UserControl"))
+        assertTrue(uwpControls.containsKey("library/src/winuiMain/kotlin/sample/uwpcontrols/GreetingControl.xaml"))
     }
 
 }

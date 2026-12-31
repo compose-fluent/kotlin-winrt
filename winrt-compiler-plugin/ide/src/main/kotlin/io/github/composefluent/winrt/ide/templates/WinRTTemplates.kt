@@ -68,6 +68,14 @@ enum class WinRTTemplateKind(
         badge = "XAML Controls",
         iconPath = "icons/preview/toolbox",
     ),
+    UWPControlLibrary(
+        title = "UWP Control Library",
+        xaml = true,
+        uwp = true,
+        description = "Reusable UWP Windows.UI.Xaml controls, styles, and WinUI 2 components.",
+        badge = "UWP Controls",
+        iconPath = "icons/preview/toolbox",
+    ),
     ResourceLibrary(
         title = "AppX Resource Library",
         description = "Shared localized strings, images, and packaged AppX assets.",
@@ -154,10 +162,13 @@ object WinRTTemplates {
 
     // Full WinUI JVM implementation compilation exceeds a 4 GiB in-process
     // compiler heap. Native-only and smaller WinRT projects retain that budget.
-    private fun projectGradleProperties(options: WinRTTemplateOptions) =
-        "org.gradle.jvmargs=-Xmx${if (options.jvm && options.includeWinUI) 8 else 4}g\n" +
-            "org.gradle.caching=true\norg.gradle.configuration-cache=true\n" +
-            "kotlin.compiler.execution.strategy=in-process"
+    private fun projectGradleProperties(options: WinRTTemplateOptions) = buildString {
+        appendLine("org.gradle.jvmargs=-Xmx${if (options.jvm && options.includeWinUI) 8 else 4}g")
+        appendLine("org.gradle.caching=true")
+        appendLine("org.gradle.configuration-cache=true")
+        if (options.mingwX64) appendLine("kotlin.mpp.applyDefaultHierarchyTemplate=false")
+        append("kotlin.compiler.execution.strategy=in-process")
+    }
 
     private fun projectBuildScript(bundledRepository: String? = null) = buildString {
         appendLine("allprojects {")
@@ -440,6 +451,22 @@ object WinRTTemplates {
                         </UserControl>
                     """.trimIndent())
                 }
+                WinRTTemplateKind.UWPControlLibrary -> {
+                    text("$root/GreetingControl.kt", """
+                        package ${options.packageName}
+
+                        import windows.ui.xaml.controls.UserControl
+
+                        class GreetingControl : UserControl()
+                    """.trimIndent())
+                    text("$root/GreetingControl.xaml", """
+                        <UserControl x:Class="${options.packageName}.GreetingControl"
+                                     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                            <TextBlock x:Name="Greeting" Text="Hello from Kotlin WinRT UWP" />
+                        </UserControl>
+                    """.trimIndent())
+                }
                 WinRTTemplateKind.ResourceLibrary -> text("$resources/Strings/en-US/Resources.resw", """
                     <?xml version="1.0" encoding="utf-8"?>
                     <root>
@@ -505,10 +532,10 @@ object WinRTTemplates {
             appendLine("import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi")
             appendLine("import org.jetbrains.kotlin.gradle.plugin.KotlinPublicationFormat")
         }
-        if (options.kind.uwp) {
+        if (options.kind.application && options.kind.uwp) {
             appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel")
             appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment")
-        } else {
+        } else if (!options.kind.uwp) {
             appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType")
             if (isWinUI3App && !options.packaged) {
                 appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment")

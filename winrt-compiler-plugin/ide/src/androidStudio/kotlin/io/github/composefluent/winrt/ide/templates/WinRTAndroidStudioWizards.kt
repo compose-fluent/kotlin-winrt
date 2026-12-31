@@ -117,7 +117,7 @@ internal class WinRTStudioProjectDialog(
 ) : DialogWrapper(true) {
     private val context = WizardContext(null, disposable)
     private val base = NewProjectWizardBaseStep(RootNewProjectWizardStep(context)).apply { name = "WinRTApplication" }
-    private val step = WinRTWizardStep(base, kind)
+    private val step = WinRTWizardStep(base, kind, compactTemplatePicker = true)
     private val form = panel { base.setupUI(this); step.setupUI(this) }
 
     init {

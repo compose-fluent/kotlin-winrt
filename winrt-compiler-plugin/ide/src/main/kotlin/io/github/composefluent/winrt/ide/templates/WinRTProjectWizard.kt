@@ -162,6 +162,7 @@ private fun WinRTBuildSystemCard(
 internal class WinRTWizardStep(
     private val base: NewProjectWizardBaseStep,
     initialKind: WinRTTemplateKind = WinRTTemplateKind.WinUIApplication,
+    private val compactTemplatePicker: Boolean = false,
 ) : AbstractNewProjectWizardStep(base) {
     private val checkout = TextFieldState(PropertiesComponent.getInstance().getValue("kotlin.winrt.toolchain.checkout", ""))
     private val packageName = TextFieldState("io.github.composefluent.winrt.app")
@@ -262,7 +263,7 @@ internal class WinRTWizardStep(
                             ?: error("No HTTPS NuGet source is configured. Choose a cached Windows App SDK version.")
                         WinRTNuGetBrowser(feed).versions("Microsoft.WindowsAppSDK", appSdkPrerelease)
                     }
-                    appSdkVersions = (available + appSdk.text.toString()).distinct()
+                    appSdkVersions = (available + appSdk.text.toString()).filter(String::isNotBlank).distinct()
                 } catch (error: kotlinx.coroutines.CancellationException) { throw error }
                 catch (error: Exception) { appSdkError = "Cannot refresh Windows App SDK versions: ${error.message}. The template default remains available." }
                 finally { appSdkLoading = false }
@@ -272,21 +273,49 @@ internal class WinRTWizardStep(
                     .collect { validate(); validationChanged() }
             }
             val scrollState = rememberScrollState()
+            var showAllTemplates by remember { mutableStateOf(!compactTemplatePicker) }
+            val selectTemplate: (WinRTTemplateKind) -> Unit = { next ->
+                kind = next
+                jvm = next.defaultJvm
+                mingwX64 = true
+                if (next.uwp) packaged = true
+                if (compactTemplatePicker) showAllTemplates = false
+            }
             Box(Modifier.fillMaxSize()) {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = 8.dp, bottom = 12.dp, end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Template", style = WinRTUiTokens.sectionTitleStyle)
-                    WinRTTemplateCardGrid(
-                        selectedKind = kind,
-                        onSelectKind = { next ->
-                            kind = next
-                            jvm = next.defaultJvm
-                            mingwX64 = true
-                            if (next.uwp) packaged = true
-                        },
-                    )
+                    if (compactTemplatePicker && !showAllTemplates) {
+                        WinRTCard {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(winRTIcon(kind.iconPath), null, Modifier.size(16.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(kind.title, style = WinRTUiTokens.sectionTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (kind.badge.isNotEmpty()) {
+                                            val badgeKind = when {
+                                                !kind.defaultJvm -> WinRTStatusKind.Success
+                                                kind.xaml -> WinRTStatusKind.Info
+                                                else -> WinRTStatusKind.Neutral
+                                            }
+                                            WinRTStatusBadge(kind.badge, badgeKind)
+                                        }
+                                    }
+                                    if (kind.description.isNotEmpty()) {
+                                        Text(kind.description, color = WinRTUiTokens.secondaryTextColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                OutlinedButton(onClick = { showAllTemplates = true }) { Text("Change…") }
+                            }
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Template", style = WinRTUiTokens.sectionTitleStyle)
+                            if (compactTemplatePicker) OutlinedButton(onClick = { showAllTemplates = false }) { Text("Done") }
+                        }
+                        WinRTTemplateCardGrid(selectedKind = kind, onSelectKind = selectTemplate)
+                    }
                     if (context.isCreatingNewProject) {
                         WinRTCard {
                             Text("Build System", style = WinRTUiTokens.sectionTitleStyle)
