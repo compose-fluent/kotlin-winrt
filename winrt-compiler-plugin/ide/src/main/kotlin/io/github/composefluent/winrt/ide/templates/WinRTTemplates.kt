@@ -9,6 +9,7 @@ import java.util.zip.ZipInputStream
 enum class WinRTTemplateKind(val title: String, val application: Boolean = false, val xaml: Boolean = false) {
     ConsoleApplication("WinRT Console Application", application = true),
     WinUIApplication("WinUI XAML Application", application = true, xaml = true),
+    AuthoredComponent("Authored WinRT Component"),
     WinRTLibrary("WinRT Library"),
     WinUIControlLibrary("WinUI Control Library", xaml = true),
     ResourceLibrary("AppX Resource Library"),
@@ -28,10 +29,19 @@ data class WinRTTemplateOptions(
     val includeWinUI: Boolean = kind.xaml,
     val jvm: Boolean = true,
     val mingwX64: Boolean = true,
+    val kar: Boolean = false,
 ) {
+    // Preserve the original JVM constructor used by installed wizard integrations.
+    constructor(name: String, packageName: String, kind: WinRTTemplateKind, sdkVersion: String,
+        appSdkVersion: String, packaged: Boolean, dependencies: List<String>, displayName: String,
+        projectionModule: String, includeWinUI: Boolean, jvm: Boolean, mingwX64: Boolean) :
+        this(name, packageName, kind, sdkVersion, appSdkVersion, packaged, dependencies, displayName,
+            projectionModule, includeWinUI, jvm, mingwX64, kar = false)
+
     val mainSourceSet: String get() = if (mingwX64) "winuiMain" else "main"
 
     fun validate() {
+        require(!kar || (mingwX64 && !kind.application)) { "KAR requires a multiplatform library." }
         require(jvm || mingwX64) { "Select at least one target: JVM or mingwX64." }
         require(name.matches(Regex("[A-Za-z](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?")) && name.substringBefore('.').uppercase() !in reservedNames) {
             "Use a project/module name starting with a letter and containing letters, digits, dots, hyphens or underscores."
@@ -59,6 +69,22 @@ data class WinRTTemplateOptions(
 
 /** Templates consume the Gradle/runtime/compiler owners; no generated projection is maintained here. */
 object WinRTTemplates {
+    fun toolchainProject(): Map<String, ByteArray> = listOf(
+        "project.yaml", "kotlin.bat", "jvm-app/module.yaml", "jvm-app/src/main.kt",
+        "windows-app/module.yaml", "windows-app/src/main.kt", "shared/module.yaml",
+        "shared/src/WindowsSmoke.kt", "shared/test/WindowsSmokeTest.kt", "winrt/module.yaml",
+        "winrt/plugin.yaml", "winrt/src/Projection.kt",
+    ).associateWith { file ->
+        requireNotNull(javaClass.getResourceAsStream("/templates/toolchain/$file")) { "Missing starter file $file" }
+            .use { it.readBytes() }
+    } + ("README.md" to """
+        # Experimental Kotlin Toolchain 0.15.0 (Kotlin 2.5.0)
+        Use JDK 25 and the local 0.1.0-b16 KAR publications from the Kotlin WinRT checkout.
+        Follow docs/KOTLIN_TOOLCHAIN.md to publish and set maven.repo.local, then copy the
+        10.0.26100.0 union Windows.winmd to .kotlin/sdk/Windows.winmd in this directory.
+        Run .\kotlin.bat build -m jvm-app -p jvm or .\kotlin.bat build -m windows-app -p mingwX64.
+    """.trimIndent().toByteArray())
+
     // Full WinUI JVM implementation compilation exceeds a 4 GiB in-process
     // compiler heap. Native-only and smaller WinRT projects retain that budget.
     private fun projectGradleProperties(options: WinRTTemplateOptions) =
@@ -101,7 +127,7 @@ object WinRTTemplates {
                 }
                 rootProject.name = ${kotlinString(options.name)}
                 include(":$module")
-                ${if (module != "winrt-projections") "include(\":winrt-projections\")" else ""}
+                ${if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) "include(\":winrt-projections\")" else ""}
             """.trimIndent())
             text("build.gradle.kts", projectBuildScript("""
                 exclusiveContent {
@@ -112,7 +138,7 @@ object WinRTTemplates {
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
-            if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
+            if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
@@ -140,7 +166,7 @@ object WinRTTemplates {
                 }
                 rootProject.name = ${kotlinString(options.name)}
                 include(":$module")
-                ${if (module != "winrt-projections") "include(\":winrt-projections\")" else ""}
+                ${if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) "include(\":winrt-projections\")" else ""}
                 includeBuild($toolkit) {
                     name = "winrt-toolchain"
                     dependencySubstitution {
@@ -156,7 +182,7 @@ object WinRTTemplates {
             listOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties")
                 .forEach { put(it, Files.readAllBytes(checkout.resolve(it))) }
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
-            if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
+            if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
@@ -245,6 +271,16 @@ object WinRTTemplates {
                         </Window>
                     """.trimIndent())
                 }
+                WinRTTemplateKind.AuthoredComponent -> text("$root/Greeter.kt", """
+                    package ${options.packageName}
+
+                    import io.github.composefluent.winrt.runtime.WinRTAuthoredRuntimeClass
+
+                    @WinRTAuthoredRuntimeClass(interfaceNames = ["windows.foundation.IStringable"])
+                    class Greeter {
+                        override fun toString(): String = "Hello from Kotlin WinRT"
+                    }
+                """.trimIndent())
                 WinRTTemplateKind.WinRTLibrary -> text("$root/Library.kt", """
                     package ${options.packageName}
 
@@ -292,8 +328,12 @@ object WinRTTemplates {
 
     private fun buildScript(options: WinRTTemplateOptions): String = buildString {
         val dependencies = (options.dependencies + listOfNotNull(options.projectionModule.takeIf {
-            it.isNotEmpty() && options.kind != WinRTTemplateKind.ProjectionLibrary
+            it.isNotEmpty() && options.kind != WinRTTemplateKind.ProjectionLibrary && options.kind != WinRTTemplateKind.AuthoredComponent
         })).distinct()
+        if (options.kar) {
+            appendLine("import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi")
+            appendLine("import org.jetbrains.kotlin.gradle.plugin.KotlinPublicationFormat")
+        }
         appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType")
         if (options.kind == WinRTTemplateKind.WinUIApplication && !options.packaged) {
             appendLine("import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment")
@@ -301,10 +341,15 @@ object WinRTTemplates {
         appendLine()
         appendLine("plugins {")
         appendLine("    kotlin(\"${if (options.mingwX64) "multiplatform" else "jvm"}\")")
+        if (options.kar) appendLine("    `maven-publish`")
         appendLine("    id(\"io.github.compose-fluent.windows-toolkit\")")
         appendLine("}")
         appendLine()
         appendLine("kotlin {")
+        if (options.kar) {
+            appendLine("    @OptIn(ExperimentalKotlinGradlePluginApi::class)")
+            appendLine("    publishing { publicationFormat = KotlinPublicationFormat.KOTLIN_ARCHIVE }")
+        }
         if (options.jvm) appendLine("    jvmToolchain(25)")
         if (options.mingwX64) {
             if (options.jvm) {
@@ -314,6 +359,8 @@ object WinRTTemplates {
             }
             if (options.kind.application) {
                 appendLine("    mingwX64 { binaries { executable { entryPoint = ${kotlinString("${options.packageName}.main")} } } }")
+            } else if (options.kind == WinRTTemplateKind.AuthoredComponent) {
+                appendLine("    mingwX64 { binaries { sharedLib() } }")
             } else appendLine("    mingwX64()")
             if (dependencies.isNotEmpty()) {
                 appendLine("    sourceSets {")
@@ -348,7 +395,7 @@ object WinRTTemplates {
         }
         if (!options.kind.xaml) appendLine("    xaml { exportLibrarySchema = false }")
         appendLine("    packageReferences {")
-        val ownsProjections = options.kind == WinRTTemplateKind.ProjectionLibrary
+        val ownsProjections = options.kind == WinRTTemplateKind.ProjectionLibrary || options.kind == WinRTTemplateKind.AuthoredComponent
         appendLine("        windowsSdk(${kotlinString(options.sdkVersion)}, includeExtensions = false, generateProjection = $ownsProjections)")
         if (!ownsProjections && options.projectionModule.isNotEmpty()) {
             // Like CsWinRT's component -> SDK projection ProjectReferences, consumers
@@ -358,13 +405,15 @@ object WinRTTemplates {
                 appendLine("        excludeAdditionNamespace(${kotlinString(it)})")
             }
         }
-        if (options.kind.xaml || (ownsProjections && options.includeWinUI)) {
+        if (options.kind.xaml || (options.kind == WinRTTemplateKind.ProjectionLibrary && options.includeWinUI)) {
             appendLine("        nugetPackage(\"Microsoft.WindowsAppSDK\", ${kotlinString(options.appSdkVersion)}) { generateProjection = $ownsProjections }")
             appendLine("        namespace(\"Microsoft.UI.Xaml\")")
             appendLine("        namespace(\"Microsoft.UI.Xaml.Controls\")")
             appendLine("        type(\"Microsoft.UI.Xaml.Media.MicaBackdrop\")")
         }
-        if (ownsProjections || options.projectionModule.isEmpty()) appendLine("        type(\"Windows.Foundation.Uri\")")
+        if (options.kind == WinRTTemplateKind.AuthoredComponent)
+            appendLine("        type(\"Windows.Foundation.IStringable\")")
+        if (options.kind != WinRTTemplateKind.AuthoredComponent && (ownsProjections || options.projectionModule.isEmpty())) appendLine("        type(\"Windows.Foundation.Uri\")")
         appendLine("    }")
         appendLine("}")
     }

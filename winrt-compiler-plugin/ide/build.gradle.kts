@@ -69,8 +69,10 @@ kotlin {
         if (androidStudioSdk) kotlin.srcDir("src/androidStudio/kotlin")
         // Compile the packaging owner's pure Kotlin sources, as with the FIR adapter.
         // Selection, package-path checks and manifest validation have one source of truth.
+        kotlin.srcDir("../callsite-contract/src/main/kotlin")
         kotlin.srcDir("../../windows-toolkit-gradle-plugin/src/main/kotlin")
         kotlin.include("io/github/composefluent/winrt/ide/**",
+            "io/github/composefluent/winrt/compiler/XamlAttachedProperty.kt",
             "io/github/composefluent/windows/toolkit/gradle/AppxResourceLayout.kt",
             "io/github/composefluent/windows/toolkit/gradle/PackageResourcePaths.kt",
             "io/github/composefluent/windows/toolkit/gradle/ProjectPriManifestSupport.kt",
@@ -291,7 +293,14 @@ val prepareToolchainIdentity by tasks.registering {
         output.get().file("templates/toolchain-content-sha256.txt").asFile.writeText(toolchainContentIdentity(archive.get().asFile))
     }
 }
-tasks.processResources { from(prepareToolchainIdentity) }
+tasks.processResources {
+    from(prepareToolchainIdentity)
+    // Ship the verified CLI starter verbatim, without caches or local SDK files.
+    from("../../winrt-samples/kotlin-toolchain-sample") {
+        include("project.yaml", "kotlin.bat", "*/module.yaml", "winrt/plugin.yaml", "*/src/*.kt", "shared/test/*.kt")
+        into("templates/toolchain")
+    }
+}
 
 
 tasks.named<PrepareSandboxTask>("prepareTestSandbox") {

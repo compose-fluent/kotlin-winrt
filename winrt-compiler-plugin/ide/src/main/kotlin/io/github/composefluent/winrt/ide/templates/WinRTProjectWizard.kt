@@ -96,6 +96,8 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private var jvm by mutableStateOf(true)
     private var mingwX64 by mutableStateOf(true)
     private var packaged by mutableStateOf(true)
+    private var kar by mutableStateOf(false)
+    private var cliProject by mutableStateOf(false)
     private var prepare by mutableStateOf(true)
     private var useSourceToolchain by mutableStateOf(false)
     private var includeWinUI by mutableStateOf(true)
@@ -107,12 +109,13 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private fun options() = WinRTTemplateOptions(base.name, packageName.text.toString().trim(), kind,
         sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged,
         dependencies.text.toString().split(',').map(String::trim).filter(String::isNotEmpty),
-        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64)
+        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64, kar = kar && mingwX64 && !kind.application)
 
     private fun manifestExecutable(): Path? = manifestCli.text.toString().trim()
         .takeIf { kind.application && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() }
 
     private fun error(): String? = runCatching {
+        if (cliProject) return null
         require(!installedSdks.state.value.loading) { "Detecting locally installed Windows SDK versions…" }
         require(installedSdks.state.value.sdks.any { it.version == sdk.text.toString() }) {
             "Install the selected Windows SDK on this machine, then refresh the SDK list. NuGet metadata alone is insufficient."
@@ -166,14 +169,21 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
                 finally { appSdkLoading = false }
             }
             LaunchedEffect(Unit) {
-                snapshotFlow { listOf(checkout.text, packageName.text, jdk.text, sdk.text, appSdk.text, dependencies.text, buildRoot.text, projections.text, kind, packaged, includeWinUI, useSourceToolchain, jvm, mingwX64) }
+                snapshotFlow { listOf(checkout.text, packageName.text, jdk.text, sdk.text, appSdk.text, dependencies.text, buildRoot.text, projections.text, kind, packaged, includeWinUI, useSourceToolchain, jvm, mingwX64, cliProject, kar) }
                     .collect { validate(); validationChanged() }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Template")
                 WinRTTemplateKind.entries.forEach { template ->
-                    RadioButtonRow(template.title, selected = kind == template, onClick = { kind = template })
+                    RadioButtonRow(template.title, selected = !cliProject && kind == template, onClick = { cliProject = false; kind = template })
                 }
+                if (context.isCreatingNewProject) RadioButtonRow("Kotlin Toolchain 0.15.0 (experimental)",
+                    selected = cliProject, onClick = { cliProject = true })
+                if (cliProject) {
+                    Text("Kotlin 2.5.0 preview for JVM and mingwX64. Requires JDK 25, local KAR publications and Windows.winmd. See the generated README.")
+                    return@Column
+                }
+                if (!kind.application && mingwX64) CheckboxRow("Publish Kotlin Archive (KAR)", kar, { kar = it })
                 Text("Targets")
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     CheckboxRow("JVM", checked = jvm, onCheckedChange = { jvm = it })
@@ -223,7 +233,7 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
                     TextField(buildRoot, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Existing Gradle build root" })
                 }
                 if (!context.isCreatingNewProject) {
-                    if (kind != WinRTTemplateKind.ProjectionLibrary) {
+                    if (kind != WinRTTemplateKind.ProjectionLibrary && kind != WinRTTemplateKind.AuthoredComponent) {
                         Text("Shared SDK projection module")
                         TextField(projections, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Shared SDK projection module" })
                     }
@@ -249,6 +259,10 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
 
     override fun setupProject(project: Project) {
         error()?.let { error(it) }
+        if (cliProject) {
+            WinRTTemplateWriter.create(project, target(), WinRTTemplates.toolchainProject())
+            return
+        }
         val selected = options()
         val newProject = context.isCreatingNewProject
         val target = target()

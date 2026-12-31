@@ -13,6 +13,41 @@ import javax.imageio.ImageIO
 import javax.xml.parsers.DocumentBuilderFactory
 
 class WinRTTemplatesTest {
+    @Test fun componentAndKarUseThePublishedDsl() {
+        val files = WinRTTemplates.module(WinRTTemplateOptions("component", "sample.component",
+            WinRTTemplateKind.AuthoredComponent, kar = true))
+        val script = files.getValue("build.gradle.kts").decodeToString()
+        assertTrue(script.contains("publicationFormat = KotlinPublicationFormat.KOTLIN_ARCHIVE"))
+        assertTrue(script.contains("maven-publish"))
+        assertTrue(script.contains("sharedLib()"))
+        assertTrue(script.contains("Windows.Foundation.IStringable"))
+        assertFalse(script.contains(".set("))
+        assertTrue(files.getValue("src/winuiMain/kotlin/sample/component/Greeter.kt").decodeToString()
+            .contains("@WinRTAuthoredRuntimeClass"))
+    }
+
+    @Test fun experimentalToolchainProjectUsesTheVerifiedStarter() {
+        val files = WinRTTemplates.toolchainProject()
+        assertTrue(files.getValue("project.yaml").decodeToString().contains("  - ./winrt"))
+        assertTrue(files.getValue("shared/module.yaml").decodeToString().contains("platforms: [jvm, mingwX64]"))
+        assertTrue(files.getValue("kotlin.bat").decodeToString().contains("0.15.0"))
+        assertTrue(files.containsKey("winrt/src/Projection.kt"))
+        assertFalse(files.containsKey("build.gradle.kts"))
+    }
+
+    @Test fun dependencyPropertyTemplates() {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(
+            javaClass.getResourceAsStream("/liveTemplates/KotlinWinRT.xml"))
+        val entries = document.getElementsByTagName("template")
+        assertEquals(2, entries.length)
+        listOf("winrtdp", "winrtap").forEachIndexed { index, name ->
+            val entry = entries.item(index) as org.w3c.dom.Element
+            assertEquals(name, entry.getAttribute("name"))
+            assertTrue(entry.getAttribute("value").contains("DependencyProperty.register"))
+            assertTrue(entry.getElementsByTagName("option").item(0).attributes.getNamedItem("name").nodeValue.startsWith("KOTLIN"))
+        }
+    }
+
     @Test fun normalProjectUsesAPortableMavenToolchain() {
         val files = WinRTTemplates.project(WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication))
         val settings = files.getValue("settings.gradle.kts").toString(Charsets.UTF_8)
