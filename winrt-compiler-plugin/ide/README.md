@@ -374,9 +374,11 @@ the application dictionary. `MainWindow.xaml` uses the project's display name
 as its title and declares `MicaBackdrop` through `Window.SystemBackdrop`.
 Consumers exclude
 SDK interop additions from local generation as well as using metadata-only SDK
-references. New projects use the plugin's bundled Maven toolchain and Gradle
-wrapper and select a full JDK 25. An optional local toolchain checkout is available
-under Advanced for toolchain development. New modules add a
+references. New Gradle projects include the Gradle wrapper and use a full JDK 25.
+The wizard selects the latest stable Kotlin WinRT version on Maven Central,
+with the plugin default (0.2.0) as a floor and offline fallback. Gradle still
+needs access to the selected artifacts. Advanced offers Maven Local or a
+local toolchain checkout for development. New modules add a
 literal Gradle include to the existing settings document through an IDE command;
 existing files are rejected. Module references use explicit Gradle project paths.
 Gradle synchronization and project startup import permanent **Kotlin WinRT
@@ -568,11 +570,8 @@ fall back to Gradle. A successful first build records the resulting generated so
 when user inputs remain unchanged; the Gradle model identifies the owning generation
 tasks. Later edits to those generated files still invalidate reuse. Older workspace
 models use conservative full-source validation until synchronization.
-The bundled toolchain reuse key hashes payloads and dependency descriptors, while
-ignoring ZIP headers, Maven publication timestamps and redundant checksums.
-Republishing identical artifacts does not force a Native rebuild; changing an
-artifact or dependency descriptor does. The exact archive checksum remains separate.
-`verifyToolchainContentIdentity` checks those invalidation boundaries.
+The preview cache key includes the bundled Gradle wrapper, default toolkit
+version and compiler version matrix.
 **Rebuild project code** always bypasses this cache. First builds,
 UWP activation and JVM launch configuration still use Gradle. Startup and render
 durations are recorded as `XAML preview connected`, `XAML preview rendered` and

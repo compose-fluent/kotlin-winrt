@@ -1,11 +1,7 @@
-import java.security.MessageDigest
-import java.util.HexFormat
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.tasks.ComposedJarTask
 import org.jetbrains.intellij.platform.gradle.tasks.PatchPluginXmlTask
 import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
-import java.util.zip.ZipOutputStream
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
@@ -157,19 +153,15 @@ tasks.processResources {
     if (!androidStudioSdk) exclude("META-INF/kotlin-winrt-android-studio.xml")
 }
 
-val toolchainDirectory = if (providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE")
-    "repository-kar" else "repository"
-val toolchainRepository = providers.gradleProperty("winrt.ide.repository").map { file(it) }
-    .orElse(layout.projectDirectory.dir("../../.gradle/ide-toolchain/$toolchainDirectory").asFile)
-val bundledToolchainVersion = providers.gradleProperty("kotlinWinRT.ide.toolchainVersion").orElse("0.1.0-SNAPSHOT")
+val defaultToolkitVersion = providers.gradleProperty("kotlinWinRT.ide.toolchainVersion").orElse("0.2.0")
 val prepareToolchainVersion by tasks.registering {
     val output = layout.buildDirectory.dir("toolchain-version")
-    inputs.property("version", bundledToolchainVersion)
+    inputs.property("version", defaultToolkitVersion)
     outputs.dir(output)
     doLast {
         output.get().file("templates/toolchain-version.txt").asFile.apply {
             parentFile.mkdirs()
-            writeText(bundledToolchainVersion.get())
+            writeText(defaultToolkitVersion.get())
         }
     }
 }
@@ -177,125 +169,18 @@ tasks.processResources {
     from(prepareToolchainVersion)
     from("../compiler-versions.properties") { into("templates") }
 }
-val bundleWinRTToolchain by tasks.registering(Zip::class) {
-    val producer = gradle.includedBuild("winrt-toolchain")
-    dependsOn(producer.task(":publishPluginMavenPublicationToIdeToolchainRepository"),
-        producer.task(":publishKotlinWindowsToolkitPluginMarkerMavenPublicationToIdeToolchainRepository"))
-    listOf("winrt-runtime:contracts", "winrt-runtime", "winrt-authoring").forEach { module ->
-        dependsOn(producer.task(":$module:publishAllPublicationsToIdeToolchainRepository"))
-    }
-    dependsOn(producer.task(":publishToolchainLibrariesToIdeToolchainRepository"))
-    archiveFileName.set("toolchain.zip")
-    destinationDirectory.set(layout.buildDirectory.dir("bundled-toolchain/templates"))
-    from(toolchainRepository) {
-        into("repository")
-        // Do not leak old local snapshot/release publications into a new ZIP.
-        include("**/${bundledToolchainVersion.get()}/**")
-    }
+val bundleGradleWrapper by tasks.registering(Zip::class) {
+    archiveFileName = "gradle-wrapper.zip"
+    destinationDirectory = layout.buildDirectory.dir("wrapper-template")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
     from(layout.projectDirectory.dir("../..")) {
         include("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties")
     }
-    // Keep just the most recently published timestamp for each SNAPSHOT, so
-    // rebuilding distributions does not accumulate old toolchains in the ZIP.
-    eachFile {
-        if (relativePath.segments.firstOrNull() == "repository" && name.matches(Regex(".*-\\d{8}\\.\\d{6}-\\d+.*"))) {
-            val metadata = file.parentFile.resolve("maven-metadata.xml")
-            if (metadata.isFile) {
-                val current = Regex("<value>([^<]+)</value>").find(metadata.readText())?.groupValues?.get(1)
-                if (current != null && current !in name) exclude()
-            }
-        }
-    }
-}
-// The tooling publisher also builds this physical model module. Finish its
-// output cleanup before the IDE variant's producer checks/reuses its classes.
-project(":ide-model").tasks.configureEach { mustRunAfter(bundleWinRTToolchain) }
-tasks.processResources { from(bundleWinRTToolchain.map { it.destinationDirectory.dir("..") }) }
-
-// Maven publication timestamps and ZIP headers do not change the compiler/runtime.
-// Keep the exact archive checksum separately; reuse keys cover every payload and
-// dependency descriptor, excluding only publication routing/checksum metadata.
-fun toolchainContentIdentity(archive: java.io.File): String {
-    val entries = sortedMapOf<String, String>()
-    ZipFile(archive).use { zip ->
-        zip.entries().asSequence().filterNot { it.isDirectory }.forEach { entry ->
-            val name = entry.name.substringAfterLast('/')
-            if (name.startsWith("maven-metadata") || name.endsWith(".sha1") ||
-                name.endsWith(".sha256") || name.endsWith(".sha512") || name.endsWith(".md5")) return@forEach
-            val path = entry.name.replace(Regex("-\\d{8}\\.\\d{6}-\\d+(?=[.-])"), "-SNAPSHOT")
-            val hash = MessageDigest.getInstance("SHA-256")
-            zip.getInputStream(entry).use { stream ->
-                val buffer = ByteArray(65536)
-                while (true) {
-                    val count = stream.read(buffer)
-                    if (count < 0) break
-                    hash.update(buffer, 0, count)
-                }
-            }
-            check(entries.put(path, HexFormat.of().formatHex(hash.digest())) == null) {
-                "Ambiguous toolchain publication: $path"
-            }
-        }
-    }
-    val hash = MessageDigest.getInstance("SHA-256")
-    hash.update("toolchain-content-v1\n".toByteArray())
-    entries.forEach { (path, digest) -> hash.update("$path\u0000$digest\n".toByteArray()) }
-    return HexFormat.of().formatHex(hash.digest())
 }
 
-val verifyToolchainContentIdentity by tasks.registering {
-    doLast {
-        val directory = temporaryDir
-        fun archive(name: String, stamp: String, payload: String = "compiler", pom: String = "dependencies",
-                    kar: String = "native") =
-            directory.resolve(name).also { file ->
-                ZipOutputStream(file.outputStream()).use { zip ->
-                    mapOf("repository/a/1-SNAPSHOT/a-1-$stamp.jar" to payload,
-                        "repository/a/1-SNAPSHOT/a-1-$stamp.kar.xz" to kar,
-                        "repository/a/1-SNAPSHOT/a-1-$stamp.kar.xz.sha256" to stamp,
-                        "repository/a/1-SNAPSHOT/a-1-$stamp.pom" to pom,
-                        "repository/a/1-SNAPSHOT/maven-metadata.xml" to stamp,
-                        "repository/a/1-SNAPSHOT/a-1-$stamp.jar.sha1" to stamp).forEach { (path, text) ->
-                        zip.putNextEntry(ZipEntry(path)); zip.write(text.toByteArray()); zip.closeEntry()
-                    }
-                }
-            }
-        val baseline = toolchainContentIdentity(archive("first.zip", "20261025.120000-1"))
-        check(baseline == toolchainContentIdentity(archive("republished.zip", "20261026.130000-2")))
-        check(baseline != toolchainContentIdentity(archive("compiler-changed.zip", "20261026.130000-2", payload = "new compiler")))
-        check(baseline != toolchainContentIdentity(archive("native-changed.zip", "20261026.130000-2", kar = "new native")))
-        check(baseline != toolchainContentIdentity(archive("dependencies-changed.zip", "20261026.130000-2", pom = "new dependency")))
-    }
-}
-
-tasks.check { dependsOn(verifyToolchainContentIdentity) }
-
-// The bundle is immutable inside a plugin distribution. Compute its identity at
-// packaging time, rather than inflating and hashing it during every IDE startup.
-val prepareToolchainIdentity by tasks.registering {
-    val archive = bundleWinRTToolchain.flatMap { it.archiveFile }
-    val output = layout.buildDirectory.dir("toolchain-identity")
-    inputs.file(archive)
-    outputs.dir(output)
-    doLast {
-        val hash = MessageDigest.getInstance("SHA-256")
-        archive.get().asFile.inputStream().use { stream ->
-            val buffer = ByteArray(65536)
-            while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                hash.update(buffer, 0, count)
-            }
-        }
-        output.get().file("templates/toolchain-sha256.txt").asFile.apply {
-            parentFile.mkdirs()
-            writeText(HexFormat.of().formatHex(hash.digest()))
-        }
-        output.get().file("templates/toolchain-content-sha256.txt").asFile.writeText(toolchainContentIdentity(archive.get().asFile))
-    }
-}
 tasks.processResources {
-    from(prepareToolchainIdentity)
+    from(bundleGradleWrapper) { into("templates") }
     // Ship the verified CLI starter verbatim, without caches or local SDK files.
     from("../../winrt-samples/kotlin-toolchain-sample") {
         include("project.yaml", "kotlin.bat", "*/module.yaml", "winrt/plugin.yaml", "*/src/*.kt", "shared/test/*.kt")

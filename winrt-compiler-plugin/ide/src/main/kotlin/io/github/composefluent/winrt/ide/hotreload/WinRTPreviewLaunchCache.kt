@@ -273,24 +273,14 @@ internal class WinRTPreviewLaunchCache(
         // A new bundle may resolve newer artifacts than the old Gradle receipt.
         // Packaging records payload identity without Maven publication timestamps; UI-only changes need not
         // rebuild Native. Older development bundles retain the streaming fallback.
-        private val bundledToolchainIdentity: String by lazy {
-            val started = System.nanoTime()
-            val type = WinRTPreviewLaunchCache::class.java
-            val packaged = type.getResourceAsStream("/templates/toolchain-content-sha256.txt")?.bufferedReader()?.use {
-                it.readText().trim().takeIf { value -> value.matches(Regex("[0-9a-f]{64}")) }
+        internal val bundledToolchainIdentity: String by lazy {
+            val hash = MessageDigest.getInstance("SHA-256")
+            for (file in listOf("gradle-wrapper.zip", "toolchain-version.txt", "compiler-versions.properties")) {
+                requireNotNull(WinRTPreviewLaunchCache::class.java.getResourceAsStream("/templates/$file")).use {
+                    hash.update(it.readBytes())
+                }
             }
-            packaged ?: type.getResourceAsStream("/templates/toolchain.zip")?.use { stream ->
-                val hash = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(65536)
-                while (true) {
-                    val count = stream.read(buffer)
-                    if (count < 0) break
-                    hash.update(buffer, 0, count)
-                }
-                java.util.HexFormat.of().formatHex(hash.digest()).also {
-                    com.intellij.openapi.diagnostic.Logger.getInstance(type).info("Preview toolchain identity: ${(System.nanoTime() - started) / 1_000_000}ms")
-                }
-            } ?: type.protectionDomain.codeSource?.location?.toString().orEmpty()
+            java.util.HexFormat.of().formatHex(hash.digest())
         }
     }
 

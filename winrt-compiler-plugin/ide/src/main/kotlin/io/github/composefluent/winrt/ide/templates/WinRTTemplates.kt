@@ -105,6 +105,8 @@ data class WinRTTemplateOptions(
     val mingwX64: Boolean = true,
     val kar: Boolean = false,
     val includeUwp: Boolean = kind.uwp,
+    val toolkitVersion: String = WinRTBundledToolchain.VERSION,
+    val useMavenLocal: Boolean = false,
 ) {
     // Preserve the original JVM constructor used by installed wizard integrations.
     constructor(name: String, packageName: String, kind: WinRTTemplateKind, sdkVersion: String,
@@ -116,6 +118,7 @@ data class WinRTTemplateOptions(
     val mainSourceSet: String get() = if (mingwX64) "winuiMain" else "main"
 
     fun validate() {
+        require(WinRTBundledToolchain.versionPattern.matches(toolkitVersion)) { "Invalid Kotlin WinRT version." }
         require(!kar || (mingwX64 && !kind.application)) { "KAR requires a multiplatform library." }
         require(jvm || mingwX64) { "Select at least one target: JVM or mingwX64." }
         require(name.matches(Regex("[A-Za-z](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?")) && name.substringBefore('.').uppercase() !in reservedNames) {
@@ -170,49 +173,40 @@ object WinRTTemplates {
         append("kotlin.compiler.execution.strategy=in-process")
     }
 
-    private fun projectBuildScript(bundledRepository: String? = null) = buildString {
+    private fun projectBuildScript(useMavenLocal: Boolean = false) = buildString {
         appendLine("allprojects {")
         appendLine("    repositories {")
-        bundledRepository?.let { appendLine(it.prependIndent("        ")) }
+        if (useMavenLocal) appendLine("        mavenLocal()")
         appendLine("        mavenCentral()")
         appendLine("    }")
         appendLine("}")
     }
 
-    /** Normal projects resolve the packaged Maven toolchain without a source checkout. */
+    /** Normal projects resolve Kotlin WinRT from Maven Central without a source checkout. */
     @JvmOverloads
     fun project(options: WinRTTemplateOptions, checkout: Path? = null, winAppExecutable: Path? = null): Map<String, ByteArray> {
         options.validate()
         if (checkout != null) return projectFromCheckout(options, checkout, winAppExecutable)
         val module = primaryModule(options.kind)
-        val repository = "${WinRTBundledToolchain.DIRECTORY}/repository"
-        val groups = listOf("io.github.compose-fluent", "io.github.compose-fluent.windows-toolkit", "io.github.composefluent.winrt")
-            .joinToString("; ") { "includeGroup(${kotlinString(it)})" }
         return buildMap {
             putAll(WinRTBundledToolchain.files())
             text("settings.gradle.kts", """
                 pluginManagement {
                     repositories {
-                        maven(url = uri("$repository")) { content { $groups } }
-                        mavenCentral()
+                        ${if (options.useMavenLocal) "mavenLocal()\n                        " else ""}mavenCentral()
                         gradlePluginPortal()
                     }
                     plugins {
                         kotlin("jvm") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
                         kotlin("multiplatform") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
-                        id("io.github.compose-fluent.windows-toolkit") version "${WinRTBundledToolchain.VERSION}"
+                        id("io.github.compose-fluent.windows-toolkit") version "${options.toolkitVersion}"
                     }
                 }
                 rootProject.name = ${kotlinString(options.name)}
                 include(":$module")
                 ${if (module != "winrt-projections" && options.kind != WinRTTemplateKind.AuthoredComponent) "include(\":winrt-projections\")" else ""}
             """.trimIndent())
-            text("build.gradle.kts", projectBuildScript("""
-                exclusiveContent {
-                    forRepository { maven(url = rootProject.uri("$repository")) }
-                    filter { $groups }
-                }
-            """.trimIndent()))
+            text("build.gradle.kts", projectBuildScript(options.useMavenLocal))
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }

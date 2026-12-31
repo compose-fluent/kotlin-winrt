@@ -187,6 +187,11 @@ internal class WinRTWizardStep(
     private var kar by mutableStateOf(false)
     private var cliProject by mutableStateOf(false)
     private var prepare by mutableStateOf(true)
+    private var toolkitVersion by mutableStateOf(WinRTBundledToolchain.VERSION)
+    private var toolkitVersions by mutableStateOf(listOf(toolkitVersion))
+    private var toolkitLoading by mutableStateOf(false)
+    private var toolkitRefresh by mutableStateOf(0)
+    private var useMavenLocal by mutableStateOf(false)
     private var useSourceToolchain by mutableStateOf(false)
     private var includeWinUI by mutableStateOf(true)
     private var validate: () -> Unit = {}
@@ -198,7 +203,8 @@ internal class WinRTWizardStep(
         sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged || kind.uwp,
         dependencies.text.toString().split(',').map(String::trim).filter(String::isNotEmpty),
         projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI && !kind.uwp,
-        jvm = jvm, mingwX64 = mingwX64, kar = kar && mingwX64 && !kind.application, includeUwp = kind.uwp)
+        jvm = jvm, mingwX64 = mingwX64, kar = kar && mingwX64 && !kind.application, includeUwp = kind.uwp,
+        toolkitVersion = toolkitVersion, useMavenLocal = useMavenLocal)
 
     private fun manifestExecutable(): Path? = manifestCli.text.toString().trim()
         .takeIf { kind.application && !kind.uwp && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() }
@@ -218,7 +224,7 @@ internal class WinRTWizardStep(
         }
         if (context.isCreatingNewProject) {
             if (useSourceToolchain) WinRTTemplates.validateToolchain(Path.of(checkout.text.toString().trim()))
-            else require(WinRTBundledToolchain.available()) { "The bundled Kotlin WinRT toolchain is missing. Reinstall the IDE plugin." }
+            else require(WinRTBundledToolchain.available()) { "The bundled Gradle wrapper is missing. Reinstall the IDE plugin." }
         } else {
             val root = Path.of(buildRoot.text.toString().trim()).toAbsolutePath().normalize()
             require(java.nio.file.Files.isRegularFile(root.resolve("settings.gradle.kts"))) { "Select the existing Gradle build root." }
@@ -269,7 +275,7 @@ internal class WinRTWizardStep(
                 finally { appSdkLoading = false }
             }
             LaunchedEffect(Unit) {
-                snapshotFlow { listOf(checkout.text, packageName.text, jdk.text, sdk.text, appSdk.text, dependencies.text, buildRoot.text, projections.text, kind, packaged, includeWinUI, useSourceToolchain, jvm, mingwX64, cliProject, kar) }
+                snapshotFlow { listOf(checkout.text, packageName.text, jdk.text, sdk.text, appSdk.text, dependencies.text, buildRoot.text, projections.text, kind, packaged, includeWinUI, useSourceToolchain, toolkitVersion, useMavenLocal, jvm, mingwX64, cliProject, kar) }
                     .collect { validate(); validationChanged() }
             }
             val scrollState = rememberScrollState()
@@ -379,6 +385,28 @@ internal class WinRTWizardStep(
 
                     WinRTCard {
                         Text("SDKs & Toolchain", style = WinRTUiTokens.sectionTitleStyle)
+                        if (context.isCreatingNewProject && !useSourceToolchain) {
+                            LaunchedEffect(toolkitRefresh) {
+                                toolkitLoading = true
+                                try {
+                                    val versions = withContext(Dispatchers.IO) { WinRTPluginVersionResolver.fetchVersions() }
+                                    toolkitVersions = WinRTPluginVersionResolver.selectableVersions(versions)
+                                    toolkitVersion = WinRTPluginVersionResolver.resolveDefault(versions)
+                                } finally {
+                                    toolkitLoading = false
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Kotlin WinRT version", Modifier.weight(1f), color = WinRTUiTokens.secondaryTextColor)
+                                    if (toolkitLoading) CircularProgressIndicator(Modifier.size(14.dp))
+                                    WinRTIconButton("Refresh Kotlin WinRT versions", "actions/refresh", enabled = !toolkitLoading) { toolkitRefresh++ }
+                                }
+                                WinRTComboBox("Kotlin WinRT version", toolkitVersions.map { it to it }, toolkitVersion, Modifier.fillMaxWidth()) {
+                                    toolkitVersion = it
+                                }
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("JDK 25 installation", color = WinRTUiTokens.secondaryTextColor)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -471,6 +499,8 @@ internal class WinRTWizardStep(
                     if (context.isCreatingNewProject) {
                         WinRTCollapsibleSection("Advanced") {
                             CheckboxRow("Use a local toolchain checkout (advanced)", useSourceToolchain, { useSourceToolchain = it })
+                            CheckboxRow("Include mavenLocal() repository (for local builds)", useMavenLocal,
+                                { useMavenLocal = it }, enabled = !useSourceToolchain)
                             if (useSourceToolchain) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Kotlin WinRT toolchain checkout", color = WinRTUiTokens.secondaryTextColor)

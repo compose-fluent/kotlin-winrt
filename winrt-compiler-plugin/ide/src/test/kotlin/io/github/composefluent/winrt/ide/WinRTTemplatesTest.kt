@@ -48,7 +48,7 @@ class WinRTTemplatesTest {
         }
     }
 
-    @Test fun normalProjectUsesAPortableMavenToolchain() {
+    @Test fun normalProjectUsesMavenCentralAndOnlyBundlesTheWrapper() {
         val files = WinRTTemplates.project(WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication))
         val settings = files.getValue("settings.gradle.kts").toString(Charsets.UTF_8)
         listOf("jvm", "multiplatform").forEach { plugin ->
@@ -57,22 +57,34 @@ class WinRTTemplatesTest {
         assertFalse(settings.contains("includeBuild"))
         assertFalse(settings.contains("google {"))
         val repositories = files.getValue("build.gradle.kts").toString(Charsets.UTF_8)
-        assertTrue(repositories.contains("exclusiveContent {"))
+        assertFalse(repositories.contains("exclusiveContent"))
+        assertTrue("gradlePluginPortal()" in settings)
+        for (script in listOf(settings, repositories)) {
+            assertTrue("mavenCentral()" in script)
+            assertFalse("mavenLocal()" in script)
+            assertFalse(".kotlin-winrt" in script)
+        }
         assertFalse(repositories.contains("google {"))
         assertFalse(repositories.contains("androidx.collection"))
         assertFalse(repositories.contains("androidx.annotation"))
-        assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version"))
-        assertTrue(files.keys.any { it.contains("winrt-runtime-jvm/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
-        listOf("winrt-compiler-plugin", "callsite-lowering").forEach { module ->
-            listOf("", "-kotlin-2.4.0", "-kotlin-2.4.20").forEach { suffix ->
-                assertTrue(files.keys.any { "/$module$suffix/${WinRTBundledToolchain.VERSION}/" in it && it.endsWith(".jar") })
-            }
-        }
-        listOf("winrt-runtime", "winrt-authoring").forEach { module ->
-            assertTrue(files.keys.any { it.contains("$module-mingwx64/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".klib") })
-        }
+        assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version \"${WinRTBundledToolchain.VERSION}\""))
+        assertEquals(setOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar",
+            "gradle/wrapper/gradle-wrapper.properties"), WinRTBundledToolchain.files().keys)
+        assertFalse(files.keys.any { ".kotlin-winrt/toolchain" in it })
         assertTrue(files.keys.none { it.endsWith(".java") })
         assertTrue(files.keys.none { "/winrt-projections-" in it })
+    }
+
+    @Test fun explicitVersionAndLocalRepositoryAreOptIn() {
+        val options = WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.ConsoleApplication,
+            toolkitVersion = "0.3.1-rc.2", useMavenLocal = true)
+        val files = WinRTTemplates.project(options)
+        for (path in listOf("settings.gradle.kts", "build.gradle.kts")) {
+            val script = files.getValue(path).decodeToString()
+            assertTrue(script.indexOf("mavenLocal()") in 0 until script.indexOf("mavenCentral()"))
+        }
+        assertTrue("version \"0.3.1-rc.2\"" in files.getValue("settings.gradle.kts").decodeToString())
+        assertThrows(IllegalArgumentException::class.java) { options.copy(toolkitVersion = "1.0.+").validate() }
     }
 
     @Test fun applicationTemplatesPreserveQualifiedIconsAndManifestReferences() {

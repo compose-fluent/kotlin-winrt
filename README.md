@@ -150,7 +150,7 @@ Install one Gallery variant at a time; both use the same application identity. T
 
 ## Optional IDE plugin
 
-The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its **WinUI XAML Application** template creates the application and projection modules, shared sources, manifest, icons and bundled Maven toolchain; enable both targets.
+The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its **WinUI XAML Application** template creates the application and projection modules, shared sources, manifest, icons and Gradle wrapper. Enable both targets and select a Kotlin WinRT version available from Maven Central or your local build.
 
 | ZIP variant | IDE SDK used to build and validate it |
 | --- | --- |
