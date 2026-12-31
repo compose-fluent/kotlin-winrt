@@ -34,7 +34,7 @@
   </Resources>
 
   <Applications>
-    <Application Id="kotlin.WinRT.Template"
+    <Application Id="Kotlin.WinRT.Template"
       Executable="$targetnametoken$.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements

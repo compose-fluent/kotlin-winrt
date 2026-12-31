@@ -511,7 +511,7 @@ misspelled keys still produce the normal unresolved-resource diagnostic.
 
 ## Preview and Visual Tree
 
-For a live WinUI 3 session, select a control in the inspector and expand **WinApp DevTools**. Use its XAML name, AutomationId or DevTools handle. **Diagnose binding** shows WinApp's binding report when a managed agent is available. For Kotlin/JVM and Native hosts it reads the live property value and value source, and reports the native binding path when the running DevTools engine can inspect it. **Open runtime XAML declaration** opens a declaration when WinApp confirms the file and coordinates on disk. The inspector can resolve packaged XAML against the module's Gradle source roots. Launch with DevTools enabled to capture early source information. **Save comment** persists an element-anchored comment and **Project comments** reads the project's saved reviews. [DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools-advanced.md)
+For a live WinUI 3 session, select a control in the inspector and expand **WinApp DevTools**. Use its XAML name, AutomationId or DevTools handle. **Diagnose binding** shows WinApp's binding report when a managed agent is available. For Kotlin/JVM and Native hosts it reads the live property value and value source, and reports the native binding path when the running DevTools engine can inspect it. **Open runtime XAML declaration** opens a declaration when WinApp confirms the file and coordinates on disk. The inspector can resolve packaged XAML against the module's Gradle source roots. Launch with DevTools enabled to capture early source information. **Save comment** persists an element-anchored comment and **Project comments** reads the project's saved reviews. [DevTools guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/devtools-advanced.md)
 
 The **Preview** tool-window tab and XAML **Code / Split / Preview** editor modes are enabled.
 **Visual Tree** connects
@@ -838,7 +838,11 @@ desktop Native startup checks also reach source breakpoints before application
 entry continues. Interactive Debug tool-window acceptance remains distinct from
 these backend and platform tests.
 
-Application wizards generate a desktop manifest with a local WinApp CLI or use the bundled 0.8.0 manifest when offline. The manifest designer's **Application** tab adds an execution alias to the selected application as an undoable document edit. Its **Packaging** tab creates and inspects local development certificates under the module's build directory. WinApp uses its development-only password for the local PFX.
+In the inspector, **Layout** combines measured sizes and screen bounds with the element’s margin and padding when available. Select a property to list compatible resource keys, resolve a key at the element or window root in a .NET app, or apply a literal, ThemeResource or StaticResource. **Refresh Reactor logs** requests a snapshot from a Reactor app. Native WinUI apps may have no Reactor logs.
+
+In the toolbox, **Learn / Samples** sends the displayed query to Microsoft Learn and searches WinUI samples. Use **Find XAML examples** for sample lookup without sending the query to Learn.
+
+Application wizards generate a desktop manifest with a local WinApp CLI or use the bundled 0.9.0 manifest when offline. The manifest designer's **Application** tab adds an execution alias to the selected application as an undoable document edit. Its **Packaging** tab creates and inspects local development certificates under the module's build directory. Certificate details include the subject, issuer, thumbprint, serial number, validity dates and private key presence. WinApp uses its development-only password for the local PFX.
 
 ## Running WinUI apps
 
@@ -890,7 +894,7 @@ windows.application {
 A named variant can override `devTools`. Use `devTools = WinAppDevToolsMode.Headless`
 for CLI inspection. DevTools can inspect the same visual tree while the Hot Reload
 tab applies source XAML edits. See the
-[WinApp CLI 0.8.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools.md).
+[WinApp CLI 0.9.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/devtools.md).
 
 The IDE workspace saves the confirmed launch's module, task, session directory,
 process ID and start time, without its authentication token. After reopening a

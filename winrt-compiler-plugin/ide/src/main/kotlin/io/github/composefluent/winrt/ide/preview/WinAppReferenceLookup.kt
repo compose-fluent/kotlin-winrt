@@ -13,9 +13,37 @@ import com.intellij.openapi.project.Project
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinAppClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.Text
+
+internal fun askArguments(query: String) = listOf("ask", query.trim(), "--json")
+
+internal data class ReferenceResults(val scenarios: List<Pair<String, String>>, val report: String)
+
+internal fun referenceResults(json: String): ReferenceResults {
+    val data = JsonParser.parseString(json).asJsonObject
+    val scenarios = data.getAsJsonArray("matches").flatMap { match ->
+        match.asJsonObject.getAsJsonArray("scenarios").map { item ->
+            val scenario = item.asJsonObject
+            scenario["id"].asString to scenario["header"].asString
+        }
+    }
+    val report = buildList {
+        data.getAsJsonArray("docs")?.forEach { doc ->
+            add(listOf("title", "url", "excerpt").mapNotNull { key ->
+                doc.asJsonObject[key]?.takeIf { it.isJsonPrimitive }?.asString
+            }.joinToString("\n"))
+        }
+        for (key in listOf("docsError", "samplesError")) {
+            data[key]?.takeIf { it.isJsonPrimitive }?.let { add(it.asString) }
+        }
+        if (isEmpty() && scenarios.isEmpty()) add("No results found.")
+    }
+    return ReferenceResults(scenarios, report.joinToString("\n\n"))
+}
 
 @Composable
 internal fun WinAppReferenceLookup(project: Project, module: WinRTModuleData, query: String) {
@@ -35,17 +63,22 @@ internal fun WinAppReferenceLookup(project: Project, module: WinRTModuleData, qu
                 finally { busy = false }
             }
         }
+        fun lookup(args: List<String>) {
+            scenarios = emptyList()
+            fetch {
+                val json = client.run(module, args)
+                val results = withContext(Dispatchers.Default) { referenceResults(json) }
+                scenarios = results.scenarios
+                results.report
+            }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Link("Find XAML examples", enabled = !busy, onClick = { fetch {
-                val json = client.run(module, listOf("find-ui", query, "--max", "3", "--json"))
-                scenarios = JsonParser.parseString(json).asJsonObject.getAsJsonArray("matches").flatMap { match ->
-                    match.asJsonObject.getAsJsonArray("scenarios").map { item ->
-                        val scenario = item.asJsonObject
-                        scenario["id"].asString to scenario["header"].asString
-                    }
-                }
-                if (scenarios.isEmpty()) "No XAML examples found." else ""
-            } })
+            Link("Find XAML examples", enabled = !busy, onClick = {
+                lookup(listOf("find-ui", query, "--max", "3", "--json"))
+            })
+            Link("Learn / Samples (sends query to Microsoft Learn)", enabled = !busy, onClick = {
+                lookup(askArguments(query))
+            })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((label, verb) in listOf("SDK search" to "", "Members" to "members", "Enum values" to "enums")) {
                     Link(label, enabled = !busy, onClick = { fetch {

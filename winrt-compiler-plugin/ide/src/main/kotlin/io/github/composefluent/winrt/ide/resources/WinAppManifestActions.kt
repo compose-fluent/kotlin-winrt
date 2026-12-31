@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.ide.resources
 
+import com.google.gson.JsonParser
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
@@ -12,6 +13,19 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 internal object WinAppManifestActions {
+    fun certificateArguments(path: Path) = listOf("cert", "info", path.toString(), "--json")
+
+    fun certificateReport(json: String): String {
+        val cert = JsonParser.parseString(json).asJsonObject
+        val fields = listOf("subject" to "Subject", "issuer" to "Issuer", "thumbprint" to "Thumbprint",
+            "serialNumber" to "Serial number", "notBefore" to "Valid from", "notAfter" to "Expires",
+            "hasPrivateKey" to "Private key")
+        return fields.joinToString("\n") { (key, label) ->
+            val value = requireNotNull(cert[key]?.takeIf { it.isJsonPrimitive }) { "Missing certificate field $key." }
+            "$label · ${value.asString}"
+        }
+    }
+
     suspend fun addAlias(project: Project, module: WinRTModuleData, text: String, appId: String, alias: String): String =
         withContext(Dispatchers.IO) {
             val directory = Files.createTempDirectory("winrt-manifest-alias-")
@@ -43,7 +57,7 @@ internal object WinAppManifestActions {
                 } finally { Files.deleteIfExists(copy) }
             }
             require(Files.isRegularFile(pfx)) { "Create the development certificate first." }
-            val info = client.run(module, listOf("cert", "info", pfx.toString()), dir)
-            "$pfx\n$info"
+            val info = client.run(module, certificateArguments(pfx), dir)
+            "$pfx\n${certificateReport(info)}"
         }
 }

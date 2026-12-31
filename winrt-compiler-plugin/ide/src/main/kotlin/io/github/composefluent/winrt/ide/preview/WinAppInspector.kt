@@ -30,6 +30,71 @@ import org.jetbrains.jewel.ui.component.*
 import java.nio.file.Files
 import java.nio.file.Path
 
+internal fun devToolsArgs(pid: Long, vararg args: String): List<String> =
+    listOf("devtools") + args + listOf("--app", pid.toString(), "--json")
+
+internal fun resourceArgs(key: String, target: String, vararg scope: String): Array<String> =
+    arrayOf("get-resource", key.trim(), *listOf(target).filter(String::isNotEmpty).toTypedArray(), *scope)
+
+internal fun livePropertyArgs(target: String, property: String, value: String, mode: String): Array<String> {
+    require(listOf(target, property, value).none { '|' in it }) { "WinApp does not allow | in live property edits." }
+    require(mode in listOf("literal", "theme", "static"))
+    require(mode == "literal" || value.isNotBlank()) { "Enter a resource key." }
+    return if (mode == "literal") arrayOf("set-property", target, property, value)
+    else arrayOf("set-property", target, property, "--resource", mode, value)
+}
+
+private fun JsonObject.details(): JsonObject = get("result")?.takeIf { it.isJsonObject }?.asJsonObject ?: this
+
+private fun JsonObject.field(name: String): String? =
+    get(name)?.takeUnless { it.isJsonNull }?.let { if (it.isJsonPrimitive) it.asString else it.toString() }
+
+internal fun propertyReport(result: JsonObject): String = buildList {
+    for (key in listOf("property", "resourceKind", "resourceKey", "requested", "before", "after", "valueSource", "matchesRequested")) {
+        result.field(key)?.let { add("$key · $it") }
+    }
+}.joinToString("\n").ifEmpty { result.toString() }
+
+internal fun layoutReport(layout: JsonObject, properties: JsonObject): String = buildList {
+    val box = layout.details()
+    for (name in listOf("screen", "actual", "desired", "render", "offset", "inParent", "grid", "parent")) {
+        val item = box[name]?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+        val position = if (item.has("x")) "(${item.field("x")}, ${item.field("y")})" else ""
+        val size = if (item.has("w")) "${item.field("w")} × ${item.field("h")}" else ""
+        val metrics = listOf(position, size).filter(String::isNotEmpty).joinToString(" ")
+        val label = if (name == "screen") "Screen bounds" else name
+        val details = if (name == "parent" || metrics.isEmpty()) {
+            item.entrySet().joinToString(", ") { "${it.key} = ${item.field(it.key)}" }
+        } else metrics
+        add("$label · $details")
+    }
+    for (item in properties.getAsJsonArray("properties")) {
+        val row = item.asJsonObject
+        val name = row.field("name")
+        if (name == "Margin" || name == "Padding") add("$name · ${row.field("value")}")
+    }
+}.joinToString("\n").ifEmpty { "No layout metrics available." }
+
+internal fun resourceReport(response: JsonObject): String = with(response.details()) {
+    val keys = getAsJsonArray("keys")?.map { it.asString }
+    if (keys != null) buildString {
+        append("${field("prop")} · ${field("valueType")}")
+        if (get("partial")?.asBoolean == true) append(" (partial scan)")
+        append("\n" + keys.joinToString("\n").ifEmpty { "No compatible keys." })
+    } else entrySet().filter { it.key !in listOf("ok", "processId") }
+        .joinToString("\n") { "${it.key} · ${field(it.key)}" }
+}
+
+internal fun logReport(response: JsonObject): String = with(response.details()) {
+    val entries = getAsJsonArray("entries") ?: return field("reason") ?: "No Reactor logs available."
+    val lines = entries.toList().takeLast(80).map { entry ->
+        val row = entry.asJsonObject
+        listOf("time", "level", "kind", "component", "message", "exception", "detail")
+            .mapNotNull(row::field).joinToString(" · ").ifBlank { row.toString() }
+    }
+    (listOfNotNull(field("reason")) + lines).joinToString("\n").ifEmpty { "No Reactor log entries." }
+}
+
 internal data class WinAppSource(val path: Path, val line: Int, val column: Int)
 
 internal fun winAppXamlSourceRoot(file: String, moduleRoot: Path, sourceRoots: List<String>): Path? {
@@ -63,7 +128,14 @@ internal fun winAppTreeElements(elements: JsonArray): List<WinAppTreeElement> = 
             val node = entry.asJsonObject
             val handle = node["handle"]?.asString ?: continue
             val type = node["type"]?.asString?.substringAfterLast('.').orEmpty()
-            val name = node["name"]?.asString ?: node["preview"]?.asString.orEmpty()
+            val preview = node["preview"]
+            val name = node.field("name")?.takeIf(String::isNotBlank) ?: when {
+                preview?.isJsonArray == true -> preview.asJsonArray.firstNotNullOfOrNull {
+                    it.asJsonObject.field("value")?.takeIf(String::isNotBlank)
+                }.orEmpty()
+                preview?.isJsonPrimitive == true -> preview.asString
+                else -> ""
+            }
             add(WinAppTreeElement(handle, listOf(type, name.take(55)).filter(String::isNotBlank).joinToString(" · "), depth))
             node["children"]?.takeIf { it.isJsonArray }?.let { visit(it.asJsonArray, depth + 1) }
         }
@@ -120,6 +192,8 @@ internal fun WinAppInspector(project: Project, module: WinRTModuleData, pid: Lon
     val selector = remember { TextFieldState(elementName) }
     val property = remember { TextFieldState("Text") }
     val comment = remember { TextFieldState() }
+    val resourceKey = remember { TextFieldState() }
+    var valueMode by remember { mutableStateOf("literal") }
     val newValue = remember { TextFieldState() }
     var windows by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var windowRoot by remember { mutableStateOf<String?>(null) }
@@ -139,9 +213,9 @@ internal fun WinAppInspector(project: Project, module: WinRTModuleData, pid: Lon
         }
     }
     suspend fun command(vararg args: String, acceptedError: String? = null): JsonObject {
-        val output = client.run(module, listOf("devtools") + args + listOf("--app", pid.toString(), "--json"),
+        val output = client.run(module, devToolsArgs(pid, *args),
             acceptedJsonError = acceptedError)
-        val result = JsonParser.parseString(output).asJsonObject
+        val result = withContext(Dispatchers.Default) { JsonParser.parseString(output).asJsonObject }
         check(result["processId"]?.asLong == pid) { "The selected process has changed. Refresh running apps." }
         return result
     }
@@ -205,7 +279,11 @@ internal fun WinAppInspector(project: Project, module: WinRTModuleData, pid: Lon
                 tree = winAppTreeElements(command("inspect", target, "--all", "--depth", "3", *scopeArgs).getAsJsonArray("elements"))
                 "${tree.size} elements"
             } })
-            Link("Layout", enabled = canInspect, onClick = { action { command("get-layout", target, *scopeArgs)["result"].toString() } })
+            Link("Layout", enabled = canInspect, onClick = { action {
+                val layout = command("get-layout", target, *scopeArgs)
+                val values = command("get-property", layout["handle"].asString, "--all", *scopeArgs)
+                withContext(Dispatchers.Default) { layoutReport(layout, values) }
+            } })
             Link("Highlight", enabled = canInspect, onClick = { action {
                 if (!toolbarOpen) openToolbar()
                 native("Overlay.highlight", "handle=" + handle())
@@ -264,17 +342,36 @@ internal fun WinAppInspector(project: Project, module: WinRTModuleData, pid: Lon
             listOf("state", "path", "reason", "error").mapNotNull { field -> details[field]?.let { "$field · $it" } }
                 .joinToString("\n").ifEmpty { details.toString().take(4000) }
         } })
-        Text("Live value")
+        Link("List compatible resource keys", enabled = canInspect && propertyName.isNotEmpty(), onClick = { action {
+            val result = native("Resource.list", "handle=" + handle(), "prop=$propertyName", *scopeArgs)
+            withContext(Dispatchers.Default) { resourceReport(result) }
+        } })
+        Text("Resource key (.NET lookup)")
+        TextField(resourceKey, modifier = Modifier.fillMaxWidth())
+        Link(if (target.isEmpty()) "Resolve from window root" else "Resolve from element",
+            enabled = !busy && resourceKey.text.isNotBlank(), onClick = { action {
+                val result = command(*resourceArgs(resourceKey.text.toString(), target, *scopeArgs))
+                withContext(Dispatchers.Default) { resourceReport(result) }
+            } })
+        WinRTComboBox("Live value", listOf("literal" to "Literal", "theme" to "ThemeResource",
+            "static" to "StaticResource"), valueMode, Modifier.fillMaxWidth()) { valueMode = it }
+        Text(if (valueMode == "literal") "Live value" else "Resource key to apply")
         TextField(newValue, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Link("Apply value", enabled = canInspect && propertyName.isNotEmpty(), onClick = { action {
-                command("set-property", target, propertyName, newValue.text.toString(), *scopeArgs).toString()
+                val args = livePropertyArgs(target, propertyName, newValue.text.toString(), valueMode)
+                val result = command(*args, *scopeArgs)
+                propertyReport(result)
             } })
             Link("Clear local value", enabled = canInspect && propertyName.isNotEmpty(), onClick = { action {
                 native("HotReload.clearProperty", "handle=" + handle(), "prop=$propertyName")
                 command("get-property", target, propertyName, *scopeArgs).toString()
             } })
         }
+        Link("Refresh Reactor logs", enabled = !busy, onClick = { action {
+            val logs = command("logs")
+            withContext(Dispatchers.Default) { logReport(logs) }
+        } })
         Text("Review comment")
         TextField(comment, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
