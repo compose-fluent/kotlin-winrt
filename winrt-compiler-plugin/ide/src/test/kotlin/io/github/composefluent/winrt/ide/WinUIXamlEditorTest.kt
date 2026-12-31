@@ -231,6 +231,52 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         return file
     }
 
+    fun testAnimationFixAndPropertyMetadata() {
+        val file = configure("""
+            <Grid xmlns="${WinUIXamlCatalog.PRESENTATION}" xmlns:x="${WinUIXamlCatalog.XAML}">
+              <Button x:Name="item" Opacity="0.5"/>
+              <DoubleAnimation Storyboard.TargetName="item" Storyboard.TargetProperty="Width"/>
+              <DoubleAnimation Storyboard.TargetName="item" Storyboard.TargetProperty="Opacity"/>
+              <DoubleAnimation Storyboard.TargetName="missing" Storyboard.TargetProperty="Width"/>
+              <DoubleAnimation Storyboard.TargetProperty="(Button.Width)" EnableDependentAnimation="True"/>
+              <PointAnimation Storyboard.TargetProperty="(Button.Transform).(Button.X)"/>
+              <ColorAnimation Storyboard.TargetProperty="(Unknown.Width)"/>
+              <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(Button.Width)"/>
+            </Grid>
+        """.trimIndent())
+        val ns = "Microsoft.UI.Xaml.Controls"
+        val animation = "Microsoft.UI.Xaml.Media.Animation"
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass,
+            availability = WinRTAvailabilityMetadata(marshalingBehavior = 1L),
+            methods = listOf(WinRTMethodDefinition("get_OpacityProperty", "DependencyProperty", isStatic = true,
+                customAttributes = listOf(WinRTCustomAttributeDefinition("$animation.IndependentlyAnimatableAttribute")))),
+            properties = listOf(
+                WinRTPropertyDefinition("Opacity", "Double", setterMethodName = "put_Opacity", customAttributes = listOf(
+                    WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.VariantAttribute"),
+                    WinRTCustomAttributeDefinition("Microsoft.UI.Xaml.CustomAttributes.MUXPropertyDefaultValueAttribute",
+                        listOf(WinRTCustomAttributeValue.StringValue("1.0f"))))),
+                WinRTPropertyDefinition("Width", "Double", setterMethodName = "put_Width"),
+                WinRTPropertyDefinition("Transform", "Button"),
+                WinRTPropertyDefinition("X", "Double", customAttributes = listOf(
+                    WinRTCustomAttributeDefinition("$animation.ConditionallyIndependentlyAnimatableAttribute")))))
+        val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button)))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        val tags = file.rootTag!!.subTags
+        val doc = WinUIXamlDocumentationProvider().generateDoc(tags.first().getAttribute("Opacity")!!, null).orEmpty()
+        for (note in listOf("Independently animatable", "Default value", "1.0", "PropertyValue", "MarshalingBehavior.None"))
+            assertTrue(doc, note in doc)
+        val properties = io.github.composefluent.winrt.ide.preview.WinUIXamlDesignerEditing.properties(tags.first(), catalog)
+        assertEquals("1.0", properties.single { it.name == "Opacity" }.defaultValue)
+        myFixture.editor.caretModel.moveToOffset(tags[1].getAttribute("Storyboard.TargetProperty")!!.valueElement!!.textOffset + 1)
+        allowAnalysisOnEdt {
+            fun warnings() = myFixture.doHighlighting().count { it.description?.startsWith("This dependent animation") == true }
+            assertEquals(2, warnings())
+            myFixture.launchAction(myFixture.findSingleIntention("Set EnableDependentAnimation to True"))
+            assertEquals("True", file.rootTag!!.subTags[1].getAttributeValue("EnableDependentAnimation"))
+            assertEquals(1, warnings())
+        }
+    }
+
     fun testMigratedPropertyAndIntegerRange() {
         val ns = "Microsoft.UI.Xaml.Controls"
         configure("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" Level="9" Limit="4" Dynamic="{Binding Level}"/>""",

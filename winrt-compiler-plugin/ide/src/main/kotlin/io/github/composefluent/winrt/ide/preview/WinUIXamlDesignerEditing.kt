@@ -17,7 +17,8 @@ import kotlin.math.round
  * Setter availability comes from the existing normalized WinMD catalog (CsWinRT
  * class-member/interface ownership). Visual snapshots never become editable state. */
 internal data class DesignerProperty(val name: String, val type: String, val value: String?,
-    val choices: List<String>, val writable: Boolean, val elementValue: Boolean, val dependencyProperty: Boolean = false)
+    val choices: List<String>, val writable: Boolean, val elementValue: Boolean, val dependencyProperty: Boolean = false,
+    val defaultValue: String? = null)
 internal data class DesignerSelection(val pointer: SmartPsiElementPointer<XmlTag>, val text: String,
     val properties: List<DesignerProperty>, val bounds: WinUIXamlVisualBounds, val parent: String,
     val attributes: Map<String, String>, val resourceKeys: List<String> = emptyList(), val structure: DesignerStructure? = null, val state: DesignerStateEdit? = null, val style: DesignerStyleEdit? = null, val sharedTemplate: String? = null)
@@ -60,7 +61,8 @@ internal object WinUIXamlDesignerEditing {
             val choices = if (member.typeName in setOf("Boolean", "System.Boolean", "boolean")) listOf("True", "False")
                 else catalog.types[member.typeName]?.enumMembers?.map { it.name }.orEmpty()
             DesignerProperty(member.name, member.typeName, sourceValue(tag, member.name), choices,
-                member.isWritable, tag.subTags.any { it.localName.substringAfter('.', "") == member.name.substringAfter('.') }, catalog.isDependencyProperty(member))
+                member.isWritable, tag.subTags.any { it.localName.substringAfter('.', "") == member.name.substringAfter('.') }, catalog.isDependencyProperty(member),
+                member.defaultValue)
         }.sortedWith(compareBy({ it.name !in layoutProperties }, { it.name }))
     }
 

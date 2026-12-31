@@ -4,7 +4,8 @@ import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.XamlFramework
 
 data class WinUIXamlMember(val name: String, val typeName: String, val owner: String, val isEvent: Boolean = false, val isWritable: Boolean = false,
-    val requirement: XamlRequirement? = null, val range: IntRange? = null)
+    val requirement: XamlRequirement? = null, val range: IntRange? = null,
+    val defaultValue: String? = null, val isVariant: Boolean = false)
 data class WinUIXamlContentMember(val name: String, val collection: Boolean)
 
 /** An editor view of normalized WinMD, not a second control or projection registry. */
@@ -105,12 +106,7 @@ class WinUIXamlCatalog(
             if (value != null && (result[name]?.version ?: -1L) < value.version) result[name] = value
         }
         record("", type.xamlRequirement())
-        val runtime = if (type.kind == WinRTTypeKind.RuntimeClass) closure.resolveRuntimeClass(type) else null
-        val interfaces = runtime?.let { shape ->
-            shape.instanceInterfaceClosure.mapNotNull { it.definitionType } +
-                shape.activation.staticInterfaces.mapNotNull { it.definitionType }
-        }.orEmpty()
-        for (source in listOf(type) + interfaces) {
+        for (source in listOf(type) + interfaces(type)) {
             val inherited = if (source === type) null else source.xamlRequirement()
             fun member(name: String, declaration: WinRTAttributedDefinition) {
                 record(name, inherited)
@@ -140,13 +136,20 @@ class WinUIXamlCatalog(
             val definitions = listOf(owner) + if (owner.kind == WinRTTypeKind.RuntimeClass)
                 closure.resolveRuntimeClass(owner).instanceInterfaceClosure.mapNotNull { it.definitionType } else emptyList()
             val ranges = mutableMapOf<String, IntRange>()
+            val defaults = mutableMapOf<String, String>()
+            val variants = mutableSetOf<String>()
             for (source in definitions) {
-                for (property in source.properties) property.range?.let { ranges.putIfAbsent(property.name, it) }
+                for (property in source.properties) {
+                    property.range?.let { ranges.putIfAbsent(property.name, it) }
+                    propertyDefaultValue(property)?.let { defaults.putIfAbsent(property.name, it) }
+                    if (property.isVariant) variants += property.name
+                }
             }
             definitions.forEach { definition ->
                 definition.properties.filter { !it.isStatic && it.hasValidAccessors }.forEach {
                     add(WinUIXamlMember(it.name, it.typeName, owner.qualifiedName, isWritable = !it.isReadOnly,
-                        requirement = versions[it.name], range = ranges[it.name]))
+                        requirement = versions[it.name], range = ranges[it.name],
+                        defaultValue = defaults[it.name], isVariant = it.name in variants))
                 }
                 definition.events.filter { !it.isStatic && it.hasValidAccessors }.forEach {
                     add(WinUIXamlMember(it.name, it.delegateTypeName, owner.qualifiedName, true, requirement = versions[it.name]))
@@ -155,6 +158,21 @@ class WinUIXamlCatalog(
             current = owner.baseTypeName?.let { types[it] }
         }
     }.distinctBy { it.name }
+
+    private fun interfaces(type: WinRTTypeDefinition): List<WinRTTypeDefinition> {
+        if (type.kind != WinRTTypeKind.RuntimeClass) return emptyList()
+        val shape = closure.resolveRuntimeClass(type)
+        return shape.instanceInterfaceClosure.mapNotNull { it.definitionType } +
+            shape.activation.staticInterfaces.mapNotNull { it.definitionType }
+    }
+
+    fun animatability(member: WinUIXamlMember): WinRTPropertyAnimatability {
+        val owner = types.getValue(member.owner)
+        val name = member.name.substringAfterLast('.')
+        val marker = model.effectivePropertyAnimatability(owner, name)
+        if (marker != WinRTPropertyAnimatability.Dependent || owner.kind != WinRTTypeKind.RuntimeClass) return marker
+        return interfaces(owner).maxOfOrNull { it.effectivePropertyAnimatability(name) } ?: marker
+    }
 
     fun isDependencyProperty(member: WinUIXamlMember): Boolean = types[member.owner]?.let {
         closure.xamlDependencyPropertyOwner(it, member.name.substringAfterLast('.')) != null

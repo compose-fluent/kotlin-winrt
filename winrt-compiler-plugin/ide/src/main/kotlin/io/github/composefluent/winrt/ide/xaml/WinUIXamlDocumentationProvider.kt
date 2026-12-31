@@ -8,7 +8,7 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.xml.XmlAttribute
 import com.intellij.psi.xml.XmlTag
-import io.github.composefluent.winrt.metadata.introductionContracts
+import io.github.composefluent.winrt.metadata.*
 
 class WinUIXamlDocumentationProvider : AbstractDocumentationProvider() {
     override fun getCustomDocumentationElement(
@@ -73,6 +73,21 @@ class WinUIXamlDocumentationProvider : AbstractDocumentationProvider() {
             section("Availability", (contracts + listOfNotNull(
                 requirement?.contract?.let { "$it v${requirement.major}" }, requirement?.let { "Windows ${it.platform}" }
             )).distinct())
+            if (type.marshalingBehavior == WinRTMarshalingBehavior.None) {
+                section("MarshalingBehavior.None", listOf("Apartment-bound. Cannot be marshaled across COM apartments or threads."))
+            }
+            if (member?.isVariant == true || member == null && type.hasVariant) {
+                section("Variant", listOf("Accepts WinRT PropertyValue-boxable values or WinRT runtime values."))
+            }
+            if (member != null && !member.isEvent) {
+                section("Default value", listOfNotNull(member.defaultValue))
+                when (catalog.animatability(member)) {
+                    WinRTPropertyAnimatability.Independent -> section("Animation", listOf("Independently animatable"))
+                    WinRTPropertyAnimatability.ConditionallyIndependent ->
+                        section("Animation", listOf("Conditionally independently animatable"))
+                    WinRTPropertyAnimatability.Dependent -> Unit
+                }
+            }
             section("Template parts", catalog.templateParts(type).map { "${it.name} · ${it.typeName}" })
             section("Visual states", catalog.visualStates(type).groupBy { it.groupName }.map { (group, states) ->
                 "$group · ${states.joinToString { it.name }}"

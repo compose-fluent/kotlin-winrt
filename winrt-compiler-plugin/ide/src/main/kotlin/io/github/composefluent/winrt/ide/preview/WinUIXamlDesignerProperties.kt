@@ -208,7 +208,15 @@ private fun DesignerPropertyRow(property: DesignerProperty,
     val error = if (dirty) WinUIXamlDesignerEditing.validate(property, draft.buffer.text.toString()) else null
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Layout(modifier = Modifier.fillMaxWidth(), content = {
-            Tooltip(tooltip = { Text(property.name) }) { Text(when (property.name) { "HorizontalAlignment" -> "H. alignment"; "VerticalAlignment" -> "V. alignment"; else -> property.name }, Modifier, maxLines = 1) }
+            Tooltip(tooltip = { Text(property.defaultValue?.let { "${property.name} (default $it)" } ?: property.name) }) {
+                val label = when (property.name) {
+                    "HorizontalAlignment" -> "H. alignment"
+                    "VerticalAlignment" -> "V. alignment"
+                    else -> property.name
+                }
+                val modified = property.defaultValue != null && property.value != null
+                Text(if (modified) "$label •" else label, Modifier, maxLines = 1)
+            }
             if (property.elementValue) DesignerButton("Object value…", onClick = advanced)
             else if (property.name in setOf("HorizontalAlignment", "VerticalAlignment") && property.choices.isNotEmpty()) Row(Modifier.fillMaxWidth()) {
                 val horizontal = property.name == "HorizontalAlignment"
@@ -228,7 +236,7 @@ private fun DesignerPropertyRow(property: DesignerProperty,
                     if (currentGuard() && value != currentProperty.value)
                         currentApply(mapOf(property.name to value), "Set ${property.name}")
                 }) { Text(value) } }
-            }) { Text(property.value ?: effectiveChoice?.let { "$it (inherited)" } ?: "Default", maxLines = 1) }
+            }) { Text(property.value ?: effectiveChoice?.let { "$it (inherited)" } ?: property.defaultValue ?: "Default", maxLines = 1) }
             else if (property.type.substringAfterLast('.') == "Thickness" &&
                 (property.value == null || WinUIXamlDesignerEditing.thickness(property.value) != null)) {
                 DesignerThicknessFields(property, inherited, currentGuard, currentApply, Modifier.fillMaxWidth(), rejectedRevision)
@@ -295,7 +303,7 @@ internal fun designerPropertyPlaceholder(property: DesignerProperty, inherited: 
         val actual = if (property.name == "Width") bounds.width else bounds.height
         return "Auto (${java.math.BigDecimal.valueOf(actual).stripTrailingZeros().toPlainString()})"
     }
-    return effective?.let { "$it (inherited)" } ?: "Default"
+    return effective?.let { "$it (inherited)" } ?: property.defaultValue ?: "Default"
 }
 
 internal fun designerEffectiveChoice(property: DesignerProperty, inherited: String?): String? =
