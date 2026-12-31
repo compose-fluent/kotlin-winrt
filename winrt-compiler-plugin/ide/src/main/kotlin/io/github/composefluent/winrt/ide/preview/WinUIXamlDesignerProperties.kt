@@ -3,6 +3,13 @@
 package io.github.composefluent.winrt.ide.preview
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import com.intellij.ui.ColorChooserService
+import java.awt.Color as AwtColor
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
@@ -16,6 +23,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
+import io.github.composefluent.winrt.ide.ui.*
 import org.jetbrains.jewel.ui.component.*
 
 internal data class DesignerEditRejection(val revision: Long, val edits: List<Pair<DesignerSelection, Set<String>>>) {
@@ -27,7 +35,6 @@ internal data class DesignerEditRejection(val revision: Long, val edits: List<Pa
 
 @Composable
 internal fun DesignerProperties(selection: DesignerSelection?, filter: String, active: Boolean = true, effectiveValues: Map<String, String> = emptyMap(), rejection: DesignerEditRejection? = null, expandedByDefault: Boolean = false, apply: (Map<String, String?>, String) -> Unit) {
-    val expansion = remember { mutableStateMapOf<String, Boolean>() }
     val currentSelection by rememberUpdatedState(selection)
     val currentActive by rememberUpdatedState(active)
     if (selection == null) { Text("Select a source element to edit its XAML properties."); return }
@@ -37,105 +44,115 @@ internal fun DesignerProperties(selection: DesignerSelection?, filter: String, a
         selection.sharedTemplate?.let { Text("Shared template: $it. Changes affect all instances.") }
         selection.properties.filter { it.writable && it.name.contains(filter, true) }
             .groupBy(::designerPropertyCategory).toSortedMap().forEach { (category, properties) ->
-            val expanded = expansion[category] ?: (expandedByDefault || category == "Layout" || category == "Common")
-            Link("${if (expanded || filter.isNotEmpty()) "▾" else "▸"} $category (${properties.size})", onClick = { expansion[category] = !expanded })
-            if (expanded || filter.isNotEmpty()) properties.sortedWith(compareBy<DesignerProperty> {
-                if (category == "Layout") designerLayoutOrder.indexOf(it.name).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE else 0
-            }.thenBy { it.name }).forEach { property ->
-            key(selection.pointer, selection.state?.pointer, selection.style?.pointer, property.name) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DesignerPropertyRow(property, selection.bounds, effectiveValues[property.name], rejection?.revisionFor(selection, property.name) ?: 0, apply,
-                        isCurrent = { currentActive && currentSelection?.pointer == selection.pointer &&
-                            currentSelection?.state?.pointer == selection.state?.pointer &&
-                            currentSelection?.style?.pointer == selection.style?.pointer },
-                        advanced = { editing = if (editing == property.name) null else property.name })
-                    if (editing == property.name) {
-                        if (property.elementValue) DesignerObjectPropertyPanel(selection, property, active)
-                        else {
-                        val input = remember(selection.text, selection.state?.sourceText, selection.style?.sourceText, property.name) { TextFieldState(property.value.orEmpty()) }
-                        val error = WinUIXamlDesignerEditing.validate(property, input.text.toString())
-                        val latestApply by rememberUpdatedState(apply)
-                        val commit = {
-                            val value = input.text.toString()
-                            if (currentActive && WinUIXamlDesignerEditing.validate(property, value) == null)
-                                latestApply(mapOf(property.name to value), "Set ${property.name}")
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            PreviewAction("Apply ${property.name}", "apply", enabled = active && error == null) { commit() }
-                            PreviewAction("Reset ${property.name}", "reset", enabled = active && property.value != null) {
-                                latestApply(mapOf(property.name to null), "Reset ${property.name}"); editing = null
-                            }
-                            PreviewAction("Cancel ${property.name}", "close") { editing = null }
-                        }
-                        if (property.choices.isNotEmpty()) Dropdown(menuContent = {
-                            property.choices.forEach { value -> selectableItem(selected = input.text.toString() == value,
-                                onClick = { input.setTextAndPlaceCursorAtEnd(value) }) { Text(value) } }
-                        }) { Text(input.text.toString().ifEmpty { "Choose value" }) }
-                        var expressionMode by remember(property.name) { mutableStateOf<String?>(null) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Link("Resource…", modifier = Modifier.heightIn(min = 28.dp), onClick = { expressionMode = "Resource" })
-                            Link("Object…", modifier = Modifier.heightIn(min = 28.dp), onClick = { expressionMode = if (expressionMode == "Object") null else "Object" })
-                            Link("Binding…", modifier = Modifier.heightIn(min = 28.dp), onClick = { expressionMode = "Binding" })
-                            if (property.type.substringAfterLast('.') in setOf("Brush", "Color")) Link("Color…", modifier = Modifier.heightIn(min = 28.dp), onClick = {
-                                javax.swing.SwingUtilities.invokeLater {
-                                    val hex = input.text.toString().removePrefix("#")
-                                    val initial = runCatching {
-                                        require(hex.length == 6 || hex.length == 8)
-                                        java.awt.Color(hex.toLong(16).toInt(), hex.length == 8)
-                                    }.getOrDefault(java.awt.Color.BLACK)
-                                    val chosen = javax.swing.JColorChooser.showDialog(null, "Choose ${property.name}", initial)
-                                    if (chosen != null) input.setTextAndPlaceCursorAtEnd(
-                                        if (chosen.alpha == 255) "#%02X%02X%02X".format(chosen.red, chosen.green, chosen.blue)
-                                        else "#%02X%02X%02X%02X".format(chosen.alpha, chosen.red, chosen.green, chosen.blue))
+            key(category, filter.isNotEmpty()) {
+                WinRTCollapsibleSection(category, properties.size,
+                    initiallyExpanded = filter.isNotEmpty() || expandedByDefault || category == "Layout" || category == "Common") {
+                    properties.sortedWith(compareBy<DesignerProperty> {
+                        if (category == "Layout") designerLayoutOrder.indexOf(it.name).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE else 0
+                    }.thenBy { it.name }).forEach { property ->
+                        key(selection.pointer, selection.state?.pointer, selection.style?.pointer, property.name) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DesignerPropertyRow(property, selection.bounds, effectiveValues[property.name], rejection?.revisionFor(selection, property.name) ?: 0, apply,
+                                    isCurrent = { currentActive && currentSelection?.pointer == selection.pointer &&
+                                        currentSelection?.state?.pointer == selection.state?.pointer &&
+                                        currentSelection?.style?.pointer == selection.style?.pointer },
+                                    advanced = { editing = if (editing == property.name) null else property.name })
+                                if (editing == property.name) {
+                                    if (property.elementValue) DesignerObjectPropertyPanel(selection, property, active)
+                                    else AdvancedPropertyEditor(selection, property, active, apply) { editing = null }
                                 }
-                            })
-                        }
-                        if (expressionMode == "Object") DesignerObjectPropertyPanel(selection, property, active)
-                        if (expressionMode == "Resource") {
-                            val search = remember { TextFieldState() }
-                            var themeResource by remember { mutableStateOf(false) }
-                            TextField(search, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search resource keys" })
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Link(if (themeResource) "ThemeResource ✓" else "StaticResource ✓", modifier = Modifier.heightIn(min = 28.dp), onClick = { themeResource = !themeResource })
-                                Link("Close", modifier = Modifier.heightIn(min = 28.dp), onClick = { expressionMode = null })
                             }
-                            val keys = selection.resourceKeys.filter { it.contains(search.text, true) }
-                            if (keys.isEmpty()) Text("No resource keys found in scope.")
-                            keys.take(20).forEach { resource -> Link(resource, modifier = Modifier.heightIn(min = 28.dp), onClick = {
-                                input.setTextAndPlaceCursorAtEnd("{${if (themeResource) "ThemeResource" else "StaticResource"} $resource}")
-                                expressionMode = null
-                            }) }
-                            if (keys.size > 20) Text("Refine the search to see more keys.")
-                        }
-                        if (expressionMode == "Binding") {
-                            val path = remember { TextFieldState() }
-                            var mode by remember { mutableStateOf("OneWay") }
-                            Text("Binding path")
-                            TextField(path, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Binding path" })
-                            Dropdown(menuContent = { listOf("OneWay", "TwoWay", "OneTime").forEach { value ->
-                                selectableItem(selected = mode == value, onClick = { mode = value }) { Text(value) }
-                            } }) { Text(mode) }
-                            Link("Use binding", modifier = Modifier.heightIn(min = 28.dp), enabled = path.text.isNotBlank() && path.text.none { it in "{}," }, onClick = {
-                                input.setTextAndPlaceCursorAtEnd("{Binding Path=${path.text}, Mode=$mode}"); expressionMode = null
-                            })
-                            Link("Cancel binding", modifier = Modifier.heightIn(min = 28.dp), onClick = { expressionMode = null })
-                        }
-                        val focus = remember(property.name) { FocusRequester() }
-                        LaunchedEffect(property.name) { focus.requestFocus() }
-                        TextField(input, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Edit ${property.name}" }
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) { commit(); true }
-                                else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { editing = null; true }
-                                else false
-                            })
-                        if (error != null) Text(error)
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun AdvancedPropertyEditor(selection: DesignerSelection, property: DesignerProperty, active: Boolean,
+    apply: (Map<String, String?>, String) -> Unit, close: () -> Unit) {
+    val currentActive by rememberUpdatedState(active)
+    val input = remember(selection.text, selection.state?.sourceText, selection.style?.sourceText, property.name) { TextFieldState(property.value.orEmpty()) }
+    val error = WinUIXamlDesignerEditing.validate(property, input.text.toString())
+    val latestApply by rememberUpdatedState(apply)
+    val commit = {
+        val value = input.text.toString()
+        if (currentActive && WinUIXamlDesignerEditing.validate(property, value) == null)
+            latestApply(mapOf(property.name to value), "Set ${property.name}")
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        PreviewAction("Apply ${property.name}", "apply", enabled = active && error == null) { commit() }
+        PreviewAction("Reset ${property.name}", "reset", enabled = active && property.value != null) {
+            latestApply(mapOf(property.name to null), "Reset ${property.name}"); close()
+        }
+        PreviewAction("Cancel ${property.name}", "close") { close() }
+    }
+    if (property.choices.isNotEmpty()) Dropdown(menuContent = {
+        property.choices.forEach { value -> selectableItem(selected = input.text.toString() == value,
+            onClick = { input.setTextAndPlaceCursorAtEnd(value) }) { Text(value) } }
+    }) { Text(input.text.toString().ifEmpty { "Choose value" }) }
+    var expressionMode by remember(property.name) { mutableStateOf<String?>(null) }
+    WinRTToolbar {
+        DesignerButton("Resource…", onClick = { expressionMode = "Resource" })
+        DesignerButton("Object…", onClick = { expressionMode = if (expressionMode == "Object") null else "Object" })
+        DesignerButton("Binding…", onClick = { expressionMode = "Binding" })
+        if (property.isColor) Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            DesignerSwatch(input.text.toString())
+            DesignerButton("Color…", onClick = {
+                javax.swing.SwingUtilities.invokeLater {
+                    val parent = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow ?: return@invokeLater
+                    val initial = designerColor(input.text.toString()) ?: AwtColor.BLACK
+                    val chosen = ColorChooserService.getInstance().showDialog(
+                        parent, "Choose ${property.name}", initial, enableOpacity = true)
+                    if (chosen != null) input.setTextAndPlaceCursorAtEnd(
+                        if (chosen.alpha == 255) "#%02X%02X%02X".format(chosen.red, chosen.green, chosen.blue)
+                        else "#%02X%02X%02X%02X".format(chosen.alpha, chosen.red, chosen.green, chosen.blue))
+                }
+            })
+        }
+    }
+    if (expressionMode == "Object") DesignerObjectPropertyPanel(selection, property, active)
+    if (expressionMode == "Resource") {
+        val search = remember { TextFieldState() }
+        var themeResource by remember { mutableStateOf(false) }
+        TextField(search, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search resource keys" })
+        WinRTToolbar {
+            DesignerButton(if (themeResource) "ThemeResource ✓" else "StaticResource ✓", onClick = { themeResource = !themeResource })
+            DesignerButton("Close", onClick = { expressionMode = null })
+        }
+        val keys = selection.resourceKeys.filter { it.contains(search.text, true) }
+        if (keys.isEmpty()) Text("No resource keys found in scope.")
+        keys.take(20).forEach { resource -> DesignerButton(resource, onClick = {
+            input.setTextAndPlaceCursorAtEnd("{${if (themeResource) "ThemeResource" else "StaticResource"} $resource}")
+            expressionMode = null
+        }) }
+        if (keys.size > 20) Text("Refine the search to see more keys.")
+    }
+    if (expressionMode == "Binding") {
+        val path = remember { TextFieldState() }
+        var mode by remember { mutableStateOf("OneWay") }
+        Text("Binding path")
+        TextField(path, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Binding path" })
+        Dropdown(menuContent = { listOf("OneWay", "TwoWay", "OneTime").forEach { value ->
+            selectableItem(selected = mode == value, onClick = { mode = value }) { Text(value) }
+        } }) { Text(mode) }
+        DesignerButton("Use binding", enabled = path.text.isNotBlank() && path.text.none { it in "{}," }, onClick = {
+            input.setTextAndPlaceCursorAtEnd("{Binding Path=${path.text}, Mode=$mode}"); expressionMode = null
+        })
+        DesignerButton("Cancel binding", onClick = { expressionMode = null })
+    }
+    val focus = remember(property.name) { FocusRequester() }
+    LaunchedEffect(property.name) { focus.requestFocus() }
+    TextField(input, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Edit ${property.name}" }
+        .onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) { commit(); true }
+            else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { close(); true }
+            else false
+        })
+    if (error != null) Text(error, color = WinRTUiTokens.accent(WinRTStatusKind.Error))
 }
 
 /** A local draft never overwrites a concurrent source edit or submits twice on Enter + blur. */
@@ -192,7 +209,7 @@ private fun DesignerPropertyRow(property: DesignerProperty,
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Layout(modifier = Modifier.fillMaxWidth(), content = {
             Tooltip(tooltip = { Text(property.name) }) { Text(when (property.name) { "HorizontalAlignment" -> "H. alignment"; "VerticalAlignment" -> "V. alignment"; else -> property.name }, Modifier, maxLines = 1) }
-            if (property.elementValue) Link("Object value…", onClick = advanced, modifier = Modifier.fillMaxWidth())
+            if (property.elementValue) DesignerButton("Object value…", onClick = advanced)
             else if (property.name in setOf("HorizontalAlignment", "VerticalAlignment") && property.choices.isNotEmpty()) Row(Modifier.fillMaxWidth()) {
                 val horizontal = property.name == "HorizontalAlignment"
                 val values = if (horizontal) listOf("Left", "Center", "Right", "Stretch") else listOf("Top", "Center", "Bottom", "Stretch")
@@ -216,18 +233,21 @@ private fun DesignerPropertyRow(property: DesignerProperty,
                 (property.value == null || WinUIXamlDesignerEditing.thickness(property.value) != null)) {
                 DesignerThicknessFields(property, inherited, currentGuard, currentApply, Modifier.fillMaxWidth(), rejectedRevision)
             }
-            else TextField(draft.buffer, placeholder = {
-                Text(designerPropertyPlaceholder(property, inherited, bounds), maxLines = 1)
-            }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Edit ${property.name}" }
-                .onFocusChanged {
-                    val leaving = focused && !it.hasFocus
-                    focused = it.hasFocus
-                    if (leaving) currentCommit()
-                }.onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) { currentCommit(); true }
-                    else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { draft.reload(currentProperty.value); true }
-                    else false
-                })
+            else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (property.isColor) DesignerSwatch(draft.buffer.text.toString().ifBlank { inherited.orEmpty() })
+                TextField(draft.buffer, placeholder = {
+                    Text(designerPropertyPlaceholder(property, inherited, bounds), maxLines = 1)
+                }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Edit ${property.name}" }
+                    .onFocusChanged {
+                        val leaving = focused && !it.hasFocus
+                        focused = it.hasFocus
+                        if (leaving) currentCommit()
+                    }.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) { currentCommit(); true }
+                        else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { draft.reload(currentProperty.value); true }
+                        else false
+                    })
+            }
             PreviewAction("Reset ${property.name}", "reset", enabled = property.value != null && !property.elementValue) {
                 draft.reload(currentProperty.value)
                 if (currentGuard()) currentApply(mapOf(property.name to null), "Reset ${property.name}")
@@ -258,8 +278,8 @@ private fun DesignerPropertyRow(property: DesignerProperty,
         }
         if (draft.changed(property.value)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Changed in XAML.")
-            Link("Reload value", onClick = { draft.reload(property.value) })
-        } else if (error != null) Text(error)
+            DesignerButton("Reload value", onClick = { draft.reload(property.value) })
+        } else if (error != null) Text(error, color = WinRTUiTokens.accent(WinRTStatusKind.Error))
     }
 }
 
@@ -292,4 +312,36 @@ internal fun designerPropertyCategory(property: DesignerProperty): String = when
     property.name.startsWith("Font") || property.name.startsWith("Text") || property.name.startsWith("Character") -> "Typography"
     property.name.contains("Template") || property.name in setOf("Style", "DataContext", "Resources") -> "Resources and templates"
     else -> "Other"
+}
+
+private val DesignerProperty.isColor get() = type.substringAfterLast('.') in setOf("Brush", "Color", "SolidColorBrush")
+
+internal fun designerColor(value: String): AwtColor? {
+    val literal = value.trim()
+    return when (literal.lowercase()) {
+        "red" -> AwtColor.RED
+        "green" -> AwtColor(0x008000)
+        "blue" -> AwtColor.BLUE
+        "white" -> AwtColor.WHITE
+        "black" -> AwtColor.BLACK
+        "transparent" -> AwtColor(255, 255, 255, 0)
+        "gray", "grey" -> AwtColor.GRAY
+        "yellow" -> AwtColor.YELLOW
+        "orange" -> AwtColor(0xFFA500)
+        "purple" -> AwtColor(0x800080)
+        else -> {
+            val hex = literal.removePrefix("#")
+            if (hex.length !in setOf(6, 8) || hex.any { it.digitToIntOrNull(16) == null }) return null
+            AwtColor(hex.toLong(16).toInt(), hex.length == 8)
+        }
+    }
+}
+
+@Composable
+internal fun DesignerSwatch(value: String) {
+    val color = designerColor(value) ?: return
+    val shape = RoundedCornerShape(3.dp)
+    Box(Modifier.size(14.dp).background(Color(color.rgb), shape)
+        .border(1.dp, WinRTUiTokens.subtleBorderColor, shape)
+        .semantics { contentDescription = "Color swatch: $value" })
 }
