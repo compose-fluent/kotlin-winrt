@@ -60,7 +60,7 @@
         <renamePsiElementProcessor implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlClassRenameProcessor" order="last"/>
         <renamePsiElementProcessor implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlKotlinRenameProcessor" order="last"/>
         <renameHandler implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlNameRenameHandler" order="first"/>
-        <toolWindow id="Kotlin WinRT" anchor="right"
+        <toolWindow id="Kotlin WinRT" anchor="right" icon="icons/toolWindowWinRT.svg"
                     factoryClass="io.github.composefluent.winrt.ide.ui.WinRTToolWindowFactory"/>
         <externalProjectDataService implementation="io.github.composefluent.winrt.ide.gradle.WinRTProjectDataService"/>
     </extensions>

@@ -80,4 +80,27 @@ class WinAppCommandsTest {
         assertFalse("secret" in text)
         assertThrows(IllegalArgumentException::class.java) { WinAppManifestActions.certificateReport("{}") }
     }
+
+    @Test fun structured_metrics_preserve_dimensions_and_missing_values() {
+        val metrics = layoutMetrics(json("""{"result":{"screen":{"x":-10,"y":2,"w":30,"h":40},"parent":{"name":"Grid"}}}"""),
+            json("""{"result":{"properties":[{"name":"Padding","value":"4"}]}}"""))
+        assertEquals("(-10, 2) 30 × 40", metrics.bounds)
+        assertEquals("4", metrics.padding)
+        assertNull(metrics.margin)
+        assertEquals("name = Grid", metrics.fields["parent"])
+    }
+
+    @Test fun key_picker_and_log_filters_use_structured_fields() {
+        assertEquals(listOf("A", "B"), compatibleKeys(json("""{"result":{"keys":["A","B"]}}""")))
+        val logs = logEntries(json("""{"result":{"entries":[{"level":"WARN","message":"error"},{"level":"error","message":"failed"}]}}"""))!!
+        assertEquals("WARN · error", logs.single { it.matches("Warning") }.line)
+        assertEquals(1, logs.count { it.matches("Error") })
+        assertEquals(2, logs.count { it.matches("All") })
+        assertTrue(logs.none { it.matches("Info") })
+    }
+
+    @Test fun nested_tree_preserves_hierarchy_and_handles() {
+        val tree = json("""{"elements":[{"handle":"1","type":"Panel","children":[{"handle":"2","type":"UI.Button","name":"Save"}]}]}""")
+        assertEquals(WinAppTreeElement("2", "Button · Save", 1), winAppTreeElements(tree.getAsJsonArray("elements")).last())
+    }
 }

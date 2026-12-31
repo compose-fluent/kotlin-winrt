@@ -2,8 +2,10 @@ package io.github.composefluent.winrt.ide.resources
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -19,9 +21,7 @@ import io.github.composefluent.winrt.ide.project.WinRTGradleTasks
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.TextField
+import org.jetbrains.jewel.ui.component.*
 import io.github.composefluent.winrt.ide.ui.*
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,20 +34,18 @@ fun WinRTResourcesPanel(project: Project) {
     val modules by service.modules.collectAsState()
     val fileRevision by project.service<WinRTResourceChanges>().revision.collectAsState()
     val module = selectedWinRTModule(project)
-    val defaultSource = module?.sourceSets?.firstOrNull { it.appxResourceRoots.isNotEmpty() } ?: module?.sourceSets?.firstOrNull()
-    var selection by remember(module?.projectDirectory) { mutableStateOf(defaultSource?.name.orEmpty()) }
+    val defaultSource = module?.sourceSets?.firstOrNull { it.appxResourceRoots.isNotEmpty() }
+    var selection by remember(module?.projectDirectory) { mutableStateOf((defaultSource?.name ?: module?.packageLayouts?.firstOrNull()?.taskName).orEmpty()) }
     var revision by remember { mutableIntStateOf(0) }
-    var inventory by remember { mutableStateOf<WinRTResourceInventory?>(null) }
-    var selected by remember { mutableStateOf<WinRTResourceEntry?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var translationErrors by remember { mutableStateOf(emptyList<String>()) }
+    var inventory by remember(module?.projectDirectory, selection) { mutableStateOf<WinRTResourceInventory?>(null) }
+    var selected by remember(module?.projectDirectory, selection) { mutableStateOf<String?>(null) }
+    var error by remember(module?.projectDirectory, selection) { mutableStateOf<String?>(null) }
+    var translationErrors by remember(module?.projectDirectory, selection) { mutableStateOf(emptyList<String>()) }
     val filter = remember { TextFieldState() }
     val sourceSet = module?.sourceSets?.firstOrNull { it.name == selection }
     val layout = module?.packageLayouts?.firstOrNull { it.taskName == selection }
     LaunchedEffect(module, selection, revision, fileRevision) {
         kotlinx.coroutines.delay(200)
-        inventory = null
-        selected = null
         inventory = withContext(Dispatchers.IO) {
             when {
                 module == null -> null
@@ -57,23 +55,32 @@ fun WinRTResourcesPanel(project: Project) {
         }
         translationErrors = withContext(Dispatchers.IO) { WinRTReswTranslations.inspect(project, inventory?.entries.orEmpty()) }
     }
-    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Application resources")
-        WinRTModulePicker(project)
-        WinRTChoice("Resource scope", module?.let { current -> current.sourceSets.filter { it.appxResourceRoots.isNotEmpty() }.map {
-            it.name to "Source files · ${it.name}"
-        } + current.packageLayouts.map { it.taskName to "Staged package · ${it.variant}" } }.orEmpty(), selection) { selection = it }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            module?.manifestFiles?.firstOrNull()?.let { manifest ->
-                DefaultButton(onClick = { WinRTXmlFormEditorProvider.open(project, manifest) }) { Text("Manifest Designer") }
+    val choices = module?.let { current ->
+        current.sourceSets.filter { it.appxResourceRoots.isNotEmpty() }.map { it.name to "Source files · ${it.name}" } +
+            current.packageLayouts.map { it.taskName to "Staged package · ${it.variant}" }
+    }.orEmpty()
+    LaunchedEffect(choices) {
+        if (choices.none { it.first == selection }) selection = choices.firstOrNull()?.first.orEmpty()
+    }
+    Column(Modifier.fillMaxSize()) {
+        WinRTPanelHeader("Application Resources", "nodes/folder", project) {
+            if (choices.isNotEmpty()) WinRTComboBox("Resource scope", choices, selection, Modifier.widthIn(max = 235.dp)) { selection = it }
+            WinRTIconButton("Refresh", "actions/refresh") { error = null; revision++ }
+        }
+        if (module == null) {
+            WinRTEmptyState("No synced modules", "Sync a Gradle module to browse application resources.")
+            return@Column
+        }
+        WinRTToolbar(Modifier.padding(10.dp)) {
+            module.manifestFiles.firstOrNull()?.let { manifest ->
+                WinRTAction("Manifest Designer", "fileTypes/xml") { WinRTXmlFormEditorProvider.open(project, manifest) }
             }
-            DefaultButton(onClick = { revision++ }) { Text("Refresh") }
-            if (layout != null && module != null) DefaultButton(onClick = {
+            if (layout != null) WinRTAction("Stage Variant", "actions/compile") {
                 WinRTGradleTasks.run(project, module, listOf(layout.taskName), "Stage ${layout.variant}") { revision++ }
-            }) { Text("Stage variant") }
+            }
             sourceSet?.appxResourceRoots?.lastOrNull()?.let { root ->
-                DefaultButton(onClick = { service.openFile(root) }) { Text("Open folder") }
-                DefaultButton(onClick = {
+                WinRTAction("Open Folder", "nodes/folder") { service.openFile(root) }
+                WinRTAction("Import Files…", "actions/download", primary = true) {
                     error = null
                     val files = FileChooser.chooseFiles(FileChooserDescriptor(true, false, false, false, false, true), project, null)
                     runCatching {
@@ -85,42 +92,75 @@ fun WinRTResourcesPanel(project: Project) {
                         })
                     }.onFailure { error = it.message }
                     revision++
-                }) { Text("Import files…") }
-            }
-        }
-        (error ?: inventory?.error)?.let { Text(it) }
-        TextField(filter, placeholder = { Text("Filter package paths / resource families") }, modifier = Modifier.fillMaxWidth())
-        selected?.let { entry ->
-            Text(entry.target)
-            ResourcePreview(entry.source)
-            if (WinRTXmlFormEditorProvider.isManifest(Path.of(entry.source).fileName.toString()))
-                DefaultButton(onClick = { WinRTXmlFormEditorProvider.open(project, entry.source) }) { Text("Manifest Designer") }
-            DefaultButton(onClick = { service.openFile(entry.source) }) { Text("Open source") }
-            WinRTDetails("file details") {
-                Text("${entry.owner}: ${entry.source}")
-                entry.sourceArchive?.let { Text("Archive: $it") }
-                if (entry.overrides.isNotEmpty()) Text("Override chain: ${(entry.overrides + entry.source).joinToString(" → ")}")
-            }
-        }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(translationErrors) { Text(it) }
-            val query = filter.text.toString()
-            inventory?.entries.orEmpty().filter { it.target.contains(query, true) || WinRTResourceCatalog.family(it.target).contains(query, true) }
-                .groupBy { WinRTResourceCatalog.family(it.target) }.toSortedMap().forEach { (family, entries) ->
-                item(key = "family:$family") { Text(family) }
-                items(entries, key = { "file:${it.target}" }) { entry ->
-                    DefaultButton(onClick = { selected = entry }) { Text("${entry.target} · ${entry.owner}") }
                 }
             }
-            if (inventory?.candidates?.isNotEmpty() == true) {
-                item { Text("Actual PRI candidates") }
-                items(inventory?.candidates.orEmpty().filter { it.resourceUri.contains(query, true) || it.qualifiers.contains(query, true) }) {
-                    Text("${it.resourceUri} · ${it.qualifiers} · ${it.value}")
+        }
+        val warnings = listOfNotNull(error, inventory?.error) + translationErrors
+        if (warnings.isNotEmpty()) Column(Modifier.heightIn(max = 95.dp).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
+            WinRTStatusBanner(warnings.joinToString("\n"), WinRTStatusKind.Warning)
+        }
+        val query = filter.text.toString()
+        val entries = inventory?.entries.orEmpty()
+        val rows = remember(entries, query) { resourceRows(entries, query) }
+        val entry = entries.firstOrNull { it.target == selected }
+        val master: @Composable () -> Unit = {
+            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextField(filter, placeholder = { Text("Search paths or resource families") }, modifier = Modifier.fillMaxWidth())
+                WinRTSelectionList(rows, selected, Modifier.fillMaxSize(), footer = {
+                    if (rows.isEmpty()) WinRTEmptyState("No resources", if (query.isBlank()) "Select a scope or import files." else "Try another search.", "nodes/folder")
+                    val candidates = inventory?.candidates.orEmpty().filter { it.resourceUri.contains(query, true) || it.qualifiers.contains(query, true) }
+                    if (candidates.isNotEmpty()) WinRTCollapsibleSection("PRI candidates", candidates.size) {
+                        candidates.forEach { WinRTKeyValueRow(it.resourceUri, "${it.qualifiers} · ${it.value}") }
+                    }
+                }) { selected = it }
+            }
+        }
+        val detail: @Composable () -> Unit = {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (entry == null) WinRTEmptyState("Select a resource", "Choose a file to preview its contents and origin.", "fileTypes/image")
+                else {
+                    Text(entry.target, style = WinRTUiTokens.panelTitleStyle)
+                    WinRTStatusBadge(entry.owner, WinRTStatusKind.Info)
+                    key(entry.source, fileRevision, revision) { ResourcePreview(entry.source) }
+                    WinRTToolbar {
+                        WinRTAction("Open Source", "actions/edit") { service.openFile(entry.source) }
+                        if (WinRTXmlFormEditorProvider.isManifest(Path.of(entry.source).fileName.toString()))
+                            WinRTAction("Manifest Designer", "fileTypes/xml") { WinRTXmlFormEditorProvider.open(project, entry.source) }
+                    }
+                    WinRTCard {
+                        WinRTKeyValueRow("Path", entry.source)
+                        entry.sourceArchive?.let { WinRTKeyValueRow("Archive", it) }
+                        if (entry.overrides.isNotEmpty()) WinRTKeyValueRow("Override chain", (entry.overrides + entry.source).joinToString(" → "))
+                    }
                 }
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (maxWidth >= 640.dp) HorizontalSplitLayout(first = master, second = detail, state = rememberSplitLayoutState(.48f),
+                firstPaneMinWidth = 260.dp, secondPaneMinWidth = 280.dp, modifier = Modifier.fillMaxSize())
+            else if (entry == null) master()
+            else Column {
+                WinRTAction("Resources", "actions/back") { selected = null }
+                detail()
             }
         }
     }
 }
+
+internal fun resourceRows(entries: List<WinRTResourceEntry>, query: String): List<WinRTListRow> =
+    entries.groupBy { WinRTResourceCatalog.family(it.target) }.toSortedMap().flatMap { (family, files) ->
+        val visible = files.filter { it.target.contains(query, true) || family.contains(query, true) }
+        if (visible.isEmpty()) emptyList() else listOf(WinRTListRow("family:$family", family, "nodes/folder", header = true)) +
+            visible.map { file ->
+                val icon = when (file.target.substringAfterLast('.').lowercase()) {
+                    "png", "jpg", "jpeg", "gif", "bmp", "svg" -> "fileTypes/image"
+                    "resw" -> "fileTypes/properties"
+                    "xml", "xaml", "appxmanifest" -> "fileTypes/xml"
+                    else -> "fileTypes/unknown"
+                }
+                WinRTListRow(file.target, file.target, icon, depth = 1)
+            }
+    }
 
 @Composable
 private fun ResourcePreview(path: String) {
@@ -137,5 +177,12 @@ private fun ResourcePreview(path: String) {
                 }
         }.getOrNull() }
     }
-    bitmap?.let { Image(it, "Resource image preview", Modifier.sizeIn(maxWidth = 200.dp, maxHeight = 120.dp)) }
+    bitmap?.let {
+        Column(Modifier.fillMaxWidth().background(WinRTUiTokens.surfaceCardBackground)
+            .border(1.dp, WinRTUiTokens.subtleBorderColor).padding(12.dp),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Image(it, "Resource image preview", Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 160.dp))
+            Text("${it.width} × ${it.height} px", color = WinRTUiTokens.secondaryTextColor)
+        }
+    }
 }

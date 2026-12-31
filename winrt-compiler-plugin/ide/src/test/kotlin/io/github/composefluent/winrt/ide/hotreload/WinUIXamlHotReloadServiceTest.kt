@@ -3,6 +3,7 @@
 package io.github.composefluent.winrt.ide.hotreload
 
 import com.intellij.openapi.components.service
+import io.github.composefluent.winrt.ide.ui.WinRTStatusKind
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.io.FileUtil
@@ -34,6 +35,15 @@ import java.util.concurrent.atomic.AtomicReference
  * not native WinUI application mutation or full desktop restart acceptance. */
 class WinUIXamlHotReloadServiceTest : BasePlatformTestCase() {
     private val markup = """<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="probe.Window"><TextBlock x:Name="Greeting" Text="Hello"/></Window>"""
+
+    fun testRebuildingTakesPriorityOverConnectedBadge() {
+        val state = WinUIXamlHotReloadState(connected = true)
+        assertEquals("Connected · 0 roots" to WinRTStatusKind.Success, state.statusBadge())
+        assertEquals("Rebuilding…" to WinRTStatusKind.Info, state.copy(rebuildingCode = true).statusBadge())
+        assertEquals(WinRTStatusKind.Neutral, state.copy(connected = false).statusBadge().second)
+        assertEquals(WinRTStatusKind.Error, hotReloadMessageKind("Build failed"))
+        assertEquals(WinRTStatusKind.Warning, hotReloadMessageKind("Edit requires a rebuild"))
+    }
 
     fun testResetActionRequiresMatchingIdleConnectionAndSkipsStateRequests() {
         val ready = WinUIXamlHotReloadState(connected = true)
