@@ -2,6 +2,13 @@
 
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
 /**
  * The only receiver captured by a generated event delegate. Native code can keep a
  * copy after removal, so this must never link back to the subscription or its source.
@@ -26,7 +33,21 @@ class WinUIXamlEventTarget internal constructor(
     }
 
     internal val detached: Boolean get() = value == null
-    internal fun detach() { value = null }
+    private var handlerScope: CoroutineScope? = null
+
+    /** UI-thread entry, shared only by invocations of this subscription. */
+    fun launchHandler(block: suspend () -> Unit) {
+        if (detached || owner?.closed == true) return
+        val scope = handlerScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).also { handlerScope = it }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { block() }
+    }
+
+    internal fun detach() {
+        value = null
+        val scope = handlerScope
+        handlerScope = null
+        scope?.cancel()
+    }
 }
 
 /**
