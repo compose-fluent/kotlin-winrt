@@ -28,11 +28,12 @@ val ideVariant = providers.gradleProperty("kotlinWinRT.ide.variant").orNull
 val androidStudioSdk = ideVariant?.startsWith("as-") == true
 val ideBuildLine = providers.provider {
     intellijPlatform.productInfo.buildNumber.substringBefore('.').also {
-        require(it in setOf("262", "263")) { "This adapter requires a validated 262 or 263 SDK." }
+        val major = it.toIntOrNull()
+        require(major != null && major >= 262) { "This adapter requires IntelliJ Platform 262 or newer (found $it)." }
     }
 }
 // Starting with 263 the platform exposes JNA through a separate bundled module.
-val separateJna = ideBuildLine.map { it == "263" }
+val separateJna = ideBuildLine.map { it.toInt() >= 263 }
 
 repositories {
     mavenCentral()
@@ -366,7 +367,9 @@ intellijPlatform {
         name = "Kotlin WinRT"
         ideaVersion {
             sinceBuild.set(ideBuildLine)
-            untilBuild.set(ideBuildLine.map { "$it.*" })
+            // Leave until-build open-ended per JetBrains guidance so IDE updates
+            // do not immediately block the plugin as incompatible.
+            untilBuild.set(provider { null })
         }
     }
 }

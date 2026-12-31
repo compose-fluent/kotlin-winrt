@@ -74,11 +74,11 @@ try {
         if ($plugin.'idea-plugin'.id -cne 'io.github.composefluent.winrt.ide' -or
             $plugin.'idea-plugin'.version -cne $Version -or
             $plugin.'idea-plugin'.'idea-version'.'since-build' -cne $buildLine -or
-            $plugin.'idea-plugin'.'idea-version'.'until-build' -cne "$buildLine.*") {
+            -not [string]::IsNullOrEmpty($plugin.'idea-plugin'.'idea-version'.'until-build')) {
             throw 'The installed plugin ID, version or IDE baseline does not match the release.'
         }
         $modules = $plugin.'idea-plugin'.dependencies.module.name
-        if (($buildLine -eq '263') -ne ($modules -ccontains 'intellij.libraries.jna')) {
+        if (([int]$buildLine -ge 263) -ne ($modules -ccontains 'intellij.libraries.jna')) {
             throw 'The JNA module dependency does not match the IDE baseline.'
         }
         $androidAdapter = $jar.GetEntry('META-INF/kotlin-winrt-android-studio.xml')
