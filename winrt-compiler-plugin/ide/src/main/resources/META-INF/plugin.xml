@@ -34,6 +34,7 @@
         <xml.elementDescriptorProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlDescriptorProvider"/>
         <xml.implicitNamespaceDescriptorProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlNamespaceProvider"/>
         <xml.schemaProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlSchemaProvider"/>
+        <lang.documentationProvider language="XML" order="first" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlDocumentationProvider"/>
         <completion.contributor language="XML" order="first" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlCompletionContributor"/>
         <psi.referenceContributor language="XML" implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlReferenceContributor"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlVersionAnnotator"/>

@@ -117,6 +117,20 @@ class WinUIXamlAttributeNavigation : com.intellij.codeInsight.navigation.actions
 class WinUIXamlAttributeAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val attribute = element as? XmlAttribute ?: return
+        if (!attribute.isNamespaceDeclaration && WinUIXamlSymbols.isXaml(attribute.containingFile) &&
+            !DumbService.isDumb(attribute.project)) {
+            WinUIXamlSymbols.catalog(attribute.containingFile)?.contractWarning(attribute)?.let { message ->
+                holder.newAnnotation(HighlightSeverity.WARNING, message).range(attribute.valueElement ?: attribute).create()
+            }
+            val value = attribute.value?.trim()?.toLongOrNull()
+            if (value != null) {
+                val limits = WinUIXamlSymbols.member(attribute.parent, attribute.name)?.range
+                if (limits != null && !limits.isEmpty() && value !in limits.first.toLong()..limits.last.toLong()) {
+                    holder.newAnnotation(HighlightSeverity.WARNING, "WinRT value $value is outside the allowed range $limits.")
+                        .range(attribute.valueElement ?: attribute).create()
+                }
+            }
+        }
         val member = WinUIXamlAttributeAnalysis.forAttribute(attribute) ?: return
         val name = attribute.nameElement ?: return
         val color = if (member.dependencyProperty != null) WinUIXamlMarkupColors.DEPENDENCY_PROPERTY else WinUIXamlMarkupColors.ATTRIBUTE

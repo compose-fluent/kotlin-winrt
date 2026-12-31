@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.ReadAction
+import io.github.composefluent.winrt.ide.xaml.templateTarget
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.event.DocumentEvent
@@ -1123,6 +1124,24 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 if (storyboards.isNotEmpty()) Link("Storyboard timeline…", onClick = { showSettings = false; showTimeline = true })
                 Link(if (showStateAuthoring) "Hide state creation" else "Create visual states…", onClick = { showStateAuthoring = !showStateAuthoring })
                 if (showStateAuthoring) {
+                    val standards = remember(editables, catalogRevision, source) {
+                        val catalog = catalogService.forFile(source)
+                        val tag = editables.singleOrNull()?.pointer?.element
+                        if (catalog == null || tag == null) emptyList() else {
+                            val control = catalog.templateTarget(tag) ?: catalog.resolve(tag.namespace, tag.localName)
+                            control?.let(catalog::visualStates).orEmpty()
+                        }
+                    }
+                    if (standards.isNotEmpty()) {
+                        WinRTChoice("Standard state", standards.mapIndexed { index, item ->
+                            index.toString() to "${item.groupName} · ${item.name}"
+                        }, null) { index ->
+                            val item = standards[index.toInt()]
+                            newStateName.setTextAndPlaceCursorAtEnd(item.name)
+                            newGroupName.setTextAndPlaceCursorAtEnd(item.groupName)
+                            authoringGroup = stateGroups.singleOrNull { it.label == item.groupName }?.locationKey.orEmpty()
+                        }
+                    }
                     Text("State name")
                     TextField(newStateName, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "New visual state name" })
                     WinRTChoice("Add to group", listOf("" to "New group on selected element") + stateGroups.map { it.locationKey to it.label }, authoringGroup) { authoringGroup = it }

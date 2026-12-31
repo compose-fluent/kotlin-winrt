@@ -57,6 +57,10 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                     return
                 }
                 val catalog = WinUIXamlSymbols.catalog(file)
+                val entered = value.value.substringBefore(CompletionUtilCore.DUMMY_IDENTIFIER_TRIMMED).trimStart()
+                catalog?.contractSuggestions(attribute, entered)?.forEach { (name, detail) ->
+                    result.addElement(LookupElementBuilder.create(name).withTailText(" — $detail", true))
+                }
                 val values = when {
                     attribute.isNamespaceDeclaration -> listOf(WinUIXamlCatalog.PRESENTATION, WinUIXamlCatalog.XAML) +
                         catalog?.model?.namespaces.orEmpty().map { "using:${it.name}" } +

@@ -133,6 +133,83 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         return file
     }
 
+    private fun contracts(content: String): XmlFile {
+        val file = configure("""
+            <ControlTemplate xmlns="${WinUIXamlCatalog.PRESENTATION}" xmlns:x="${WinUIXamlCatalog.XAML}"
+                xmlns:local="using:Demo" TargetType="Button">$content</ControlTemplate>
+        """.trimIndent())
+        fun contract(name: String, vararg args: String) = WinRTCustomAttributeDefinition(
+            "Microsoft.UI.Xaml.${name}Attribute", args.map { WinRTCustomAttributeValue.StringValue(it) })
+        val ns = "Microsoft.UI.Xaml.Controls"
+        val base = WinRTTypeDefinition(ns, "Control", WinRTTypeKind.RuntimeClass, customAttributes = listOf(
+            contract("TemplatePart", "PART_Content", "$ns.Grid"),
+            contract("TemplateVisualState", "Normal", "Common"),
+            contract("TemplateVisualState", "Disabled", "Common"),
+            contract("TemplateVisualState", "Focused", "Focus"),
+            contract("StyleTypedProperty", "ItemContainerStyle", "$ns.Grid")))
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass, baseTypeName = base.qualifiedName,
+            properties = listOf(WinRTPropertyDefinition("Content", "String", getterMethodName = "get_Content",
+                setterMethodName = "put_Content")))
+        val grid = WinRTTypeDefinition(ns, "Grid", WinRTTypeKind.RuntimeClass)
+        val extension = WinRTTypeDefinition("Demo", "MakeExtension", WinRTTypeKind.RuntimeClass,
+            customAttributes = listOf(contract("Markup.MarkupExtensionReturnType", "$ns.Grid")))
+        val label = extension.copy(name = "LabelExtension", customAttributes = listOf(
+            contract("Markup.MarkupExtensionReturnType", "System.String")))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(base, button, grid)),
+            WinRTNamespace("Demo", listOf(extension, label))))
+        Files.writeString(root!!.resolve("Controls.xml"), """
+            <doc><members><member name="T:$ns.Button"><summary>Push &amp; release</summary></member>
+            <member name="P:$ns.Button.Content"><summary>Button label</summary></member></members></doc>
+        """.trimIndent())
+        val catalog = WinUIXamlCatalog(model, WinRTXmlDocumentation.load(listOf(root!!.resolve("Controls.winmd"))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        return file
+    }
+
+    fun testTemplateContractWarningsAndDocumentation() {
+        val file = contracts("""
+            <Button x:Name="PART_Content" Content="{local:Make}">
+              <Button.ItemContainerStyle><Style TargetType="Button"/></Button.ItemContainerStyle>
+            </Button>
+        """.trimIndent())
+        val button = file.rootTag!!.subTags.single()
+        val provider = WinUIXamlDocumentationProvider()
+        val catalog = WinUIXamlSymbols.catalog(file)!!
+        val content = button.getAttribute("Content")!!
+        assertEquals("LabelExtension", catalog.contractSuggestions(content, "{local:").single().first)
+        val target = provider.getCustomDocumentationElement(myFixture.editor, file, content.valueElement, content.textOffset)
+        assertEquals(content, target)
+        val docs = provider.generateDoc(button.getAttribute("x:Name")!!, null).orEmpty()
+        assertTrue(docs, "Push &amp; release" in docs && "PART_Content" in docs && "Focused" in docs && "ItemContainerStyle" in docs)
+        assertTrue(provider.generateDoc(button.getAttribute("Content")!!, null).orEmpty().contains("Button label"))
+        val messages = allowAnalysisOnEdt { myFixture.doHighlighting() }.mapNotNull { it.description }
+        for (prefix in listOf("PART_Content requires", "Button requires", "{local:Make} requires"))
+            assertTrue(messages.toString(), messages.any { it.startsWith(prefix) })
+    }
+
+    fun testStandardStatesAreFilteredByGroup() {
+        contracts("""<VisualStateGroup x:Name="Common"><VisualState x:Name="<caret>"/></VisualStateGroup>""")
+        allowAnalysisOnEdt { myFixture.complete(CompletionType.BASIC) }
+        val names = myFixture.lookupElementStrings.orEmpty()
+        assertTrue(names.toString(), "Normal" in names && "Disabled" in names && "Focused" !in names)
+    }
+
+    fun testTemplatePartAndSetterStyleSuggestions() {
+        val file = contracts("""
+            <Grid x:Name="PART_Content"/>
+            <Style TargetType="Button"><Setter Property="ItemContainerStyle">
+                <Setter.Value><Style TargetType="Grid"/></Setter.Value>
+            </Setter></Style>
+        """.trimIndent())
+        val catalog = WinUIXamlSymbols.catalog(file)!!
+        val part = file.rootTag!!.subTags.first().getAttribute("x:Name")!!
+        val style = file.rootTag!!.subTags.last().subTags.single().subTags.single().subTags.single().getAttribute("TargetType")!!
+        assertEquals("PART_Content", catalog.contractSuggestions(part, "").single().first)
+        assertEquals("Grid", catalog.contractSuggestions(style, "").single().first)
+        assertNull(catalog.contractWarning(part))
+        assertNull(catalog.contractWarning(style))
+    }
+
     private fun versioned(markup: String, minimum: String = "10.0.19041.0"): XmlFile {
         val file = configure(markup, minimum)
         val contract = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.ContractVersionAttribute",
@@ -152,6 +229,28 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button, grid)))))
         project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
         return file
+    }
+
+    fun testMigratedPropertyAndIntegerRange() {
+        val ns = "Microsoft.UI.Xaml.Controls"
+        configure("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" Level="9" Limit="4" Dynamic="{Binding Level}"/>""",
+            "10.0.19041.0")
+        fun number(n: Long) = WinRTCustomAttributeValue.IntegralValue(n)
+        fun contract(kind: String, name: String, major: Long) = WinRTCustomAttributeDefinition(
+            "Windows.Foundation.Metadata.${kind}Attribute",
+            listOf(WinRTCustomAttributeValue.StringValue("Windows.Foundation.$name"), number(major shl 16)))
+        val attributes = listOf(contract("ContractVersion", "UniversalApiContract", 14),
+            contract("PreviousContractVersion", "FoundationContract", 1),
+            WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.RangeAttribute", listOf(number(-1), number(4))))
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass,
+            properties = listOf("Level", "Limit", "Dynamic").map {
+                WinRTPropertyDefinition(it, "Int", setterMethodName = "put_$it", customAttributes = attributes)
+            })
+        val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button)))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        assertEquals(0, versionWarnings().size)
+        val warnings = allowAnalysisOnEdt { myFixture.doHighlighting() }.mapNotNull { it.description }
+        assertEquals(warnings.toString(), 1, warnings.count { it.startsWith("WinRT value 9") })
     }
 
     private fun versionWarnings() = allowAnalysisOnEdt {

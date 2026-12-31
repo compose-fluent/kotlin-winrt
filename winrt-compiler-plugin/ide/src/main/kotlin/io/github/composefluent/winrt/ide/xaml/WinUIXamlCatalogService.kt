@@ -13,6 +13,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import kotlinx.coroutines.sync.Mutex
@@ -119,12 +120,16 @@ class WinUIXamlCatalogService(private val project: Project, private val scope: C
         references.forEach { (referenceFile, paths, key) ->
             coroutineContext.ensureActive()
             val catalog = runCatching {
-                sharedCatalogs.getOrPut(key) {
+                val catalogKey = key + WinRTXmlDocumentation.fingerprint(paths)
+                sharedCatalogs.getOrPut(catalogKey) {
                     val started = System.nanoTime()
                     val directory = Path.of(com.intellij.openapi.application.PathManager.getSystemPath())
                         .resolve("kotlin-winrt/xaml-models")
                     val metadata = WinRTMetadataCache(paths)
-                    WinUIXamlCatalog(runCatching { metadata.load(directory) }.getOrElse { metadata.load() }).also {
+                    WinUIXamlCatalog(
+                        runCatching { metadata.load(directory) }.getOrElse { metadata.load() },
+                        WinRTXmlDocumentation.load(paths),
+                    ).also {
                         com.intellij.openapi.diagnostic.Logger.getInstance(WinUIXamlCatalogService::class.java)
                             .info("XAML catalog ready: ${(System.nanoTime() - started) / 1_000_000}ms")
                     }

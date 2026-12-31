@@ -1,23 +1,35 @@
 package io.github.composefluent.winrt.ide.xaml
 
 import io.github.composefluent.winrt.metadata.*
+import io.github.composefluent.winrt.runtime.XamlFramework
 
 data class WinUIXamlMember(val name: String, val typeName: String, val owner: String, val isEvent: Boolean = false, val isWritable: Boolean = false,
-    val requirement: XamlRequirement? = null)
+    val requirement: XamlRequirement? = null, val range: IntRange? = null)
 data class WinUIXamlContentMember(val name: String, val collection: Boolean)
 
 /** An editor view of normalized WinMD, not a second control or projection registry. */
-class WinUIXamlCatalog(val model: WinRTMetadataModel) {
+class WinUIXamlCatalog(
+    val model: WinRTMetadataModel,
+    val documentation: WinRTXmlDocumentation = WinRTXmlDocumentation.EMPTY,
+) {
+    fun templateParts(type: WinRTTypeDefinition) = model.effectiveTemplateParts(type)
+    fun visualStates(type: WinRTTypeDefinition) = model.effectiveVisualStates(type)
+    fun styleTypedProperties(type: WinRTTypeDefinition) = model.effectiveStyleTypedProperties(type)
+    fun markupExtensionReturnType(type: WinRTTypeDefinition) = type.markupExtensionReturnType
+
     val types = model.namespaces.flatMap { it.types }.associateBy { it.qualifiedName }
     private val closure = model.closureResolver()
     private val specialTypes = model.specialTypeResolver()
 
-    fun candidates(uri: String): List<WinRTTypeDefinition> = namespaces(uri).flatMap { ns ->
+    private val framework = if (model.namespaces.none { it.name.startsWith("Microsoft.UI.Xaml") } &&
+        model.namespaces.any { it.name.startsWith("Windows.UI.Xaml") }) XamlFramework.UWP else XamlFramework.WinUI
+
+    fun candidates(uri: String): List<WinRTTypeDefinition> = WinUIXamlNamespaces.namespaces(uri, framework).flatMap { ns ->
         model.namespaces.firstOrNull { it.name == ns }?.types.orEmpty()
     }.filter { !it.isProjectionInternal && it.genericParameterCount == 0 &&
         it.kind in setOf(WinRTTypeKind.RuntimeClass, WinRTTypeKind.Struct, WinRTTypeKind.Enum) }
 
-    fun resolve(uri: String, name: String): WinRTTypeDefinition? = namespaces(uri).firstNotNullOfOrNull { types["$it.$name"] }
+    fun resolve(uri: String, name: String): WinRTTypeDefinition? = WinUIXamlNamespaces.namespaces(uri, framework).firstNotNullOfOrNull { types["$it.$name"] }
 
     /** The SDK hierarchy decides what can be retained inside a design-time
      * placeholder; brushes, templates and other object values are not visuals. */
@@ -127,9 +139,14 @@ class WinUIXamlCatalog(val model: WinRTMetadataModel) {
             val versions = requirements(owner)
             val definitions = listOf(owner) + if (owner.kind == WinRTTypeKind.RuntimeClass)
                 closure.resolveRuntimeClass(owner).instanceInterfaceClosure.mapNotNull { it.definitionType } else emptyList()
+            val ranges = mutableMapOf<String, IntRange>()
+            for (source in definitions) {
+                for (property in source.properties) property.range?.let { ranges.putIfAbsent(property.name, it) }
+            }
             definitions.forEach { definition ->
                 definition.properties.filter { !it.isStatic && it.hasValidAccessors }.forEach {
-                    add(WinUIXamlMember(it.name, it.typeName, owner.qualifiedName, isWritable = !it.isReadOnly, requirement = versions[it.name]))
+                    add(WinUIXamlMember(it.name, it.typeName, owner.qualifiedName, isWritable = !it.isReadOnly,
+                        requirement = versions[it.name], range = ranges[it.name]))
                 }
                 definition.events.filter { !it.isStatic && it.hasValidAccessors }.forEach {
                     add(WinUIXamlMember(it.name, it.delegateTypeName, owner.qualifiedName, true, requirement = versions[it.name]))
@@ -155,7 +172,8 @@ class WinUIXamlCatalog(val model: WinRTMetadataModel) {
             val name = getter.name.removePrefix("Get")
             val setter = methods.firstOrNull { it.name == "Set$name" && it.parameters.size == 2 }
             if (setter != null && getter.returnTypeName != setter.parameters[1].typeName) return@mapNotNull null
-            WinUIXamlMember(name, getter.returnTypeName, type.qualifiedName, isWritable = setter != null, requirement = requirements(type)[".$name"])
+            WinUIXamlMember(name, getter.returnTypeName, type.qualifiedName, isWritable = setter != null, requirement = requirements(type)[".$name"],
+                range = setter?.parameters?.lastOrNull()?.range)
         }.distinctBy { it.name }
     }
 

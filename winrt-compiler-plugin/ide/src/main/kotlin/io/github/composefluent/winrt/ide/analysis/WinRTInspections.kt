@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElementVisitor
 import io.github.composefluent.winrt.compiler.XamlAttachedProperty
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.types.*
 import org.jetbrains.kotlin.idea.references.mainReference
@@ -47,11 +48,22 @@ class WinRTUnclosedResourceInspection : LocalInspectionTool() {
     override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean): PsiElementVisitor = object : KtVisitorVoid() {
         override fun visitCallExpression(expression: KtCallExpression) {
             val name = expression.calleeExpression?.text ?: return
-            if (name != "subscribe" && name != "toRandomAccessStream" && !name.startsWith("initialize")) return
             val target = (expression.parent as? KtDotQualifiedExpression)?.takeIf { it.selectorExpression == expression } ?: expression
             if (target.parent !is KtBlockExpression) return
-            val discarded = analyze(expression) {
-                val function = resolve(expression) ?: return@analyze false
+            val message = analyze(expression) {
+                if (target.isUsedAsExpression) return@analyze null
+                val type = expression.expressionType as? KaClassType
+                val pressure = type?.symbol?.annotations?.firstOrNull {
+                    it.classId?.asSingleFqName()?.asString() == "$runtime.WinRTGCPressure"
+                }?.arguments?.firstOrNull { it.name.asString() == "amount" }?.expression as? KaAnnotationValue.ConstantValue
+                val amount = pressure?.value?.value
+                if ((amount == "High" || amount == "Medium") && type != null &&
+                    type.allSupertypes.any { it.fq() in setOf("kotlin.AutoCloseable", "java.lang.AutoCloseable",
+                        "windows.foundation.IClosable", "io.github.composefluent.winrt.windows.foundation.IClosable") }) {
+                    return@analyze "Discarded WinRT resource has $amount unmanaged memory/GPU pressure. Close it with .use { }."
+                }
+                if (name != "subscribe" && name != "toRandomAccessStream" && !name.startsWith("initialize")) return@analyze null
+                val function = resolve(expression) ?: return@analyze null
                 val known = when (name) {
                     "subscribe" -> function.isEventMethod(name)
                     "toRandomAccessStream" -> function.id() == "windows.storage.streams.toRandomAccessStream" &&
@@ -59,9 +71,9 @@ class WinRTUnclosedResourceInspection : LocalInspectionTool() {
                     else -> function.id() == "$runtime.RuntimeScope.Companion.$name" &&
                         function.returnType.fq() == "$runtime.RuntimeScope"
                 }
-                known && !target.isUsedAsExpression
+                if (known) "Discarded WinRT resource must be closed" else null
             }
-            if (discarded) holder.registerProblem(target, "Discarded WinRT resource must be closed",
+            if (message != null) holder.registerProblem(target, message,
                 Rewrite("Wrap WinRT resource in use", target.text, "${target.text}.use {\n\n}"))
         }
     }

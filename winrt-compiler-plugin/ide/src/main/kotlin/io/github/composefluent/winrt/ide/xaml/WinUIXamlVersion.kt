@@ -40,7 +40,7 @@ internal fun WinRTAttributedDefinition.xamlRequirement(): XamlRequirement? {
         val version = windowsVersion(platform ?: return) ?: return
         if (version > (best?.version ?: 0)) best = XamlRequirement(platform.lowercase().removePrefix("windows"), version, contract, major)
     }
-    for (entry in contractVersions) {
+    for (entry in introductionContracts) {
         val name = entry.contractName ?: continue
         val precise = (this as? WinRTTypeDefinition)?.availability?.contractVersion
             ?.takeIf { it.contractName == name && it.version == entry.version }

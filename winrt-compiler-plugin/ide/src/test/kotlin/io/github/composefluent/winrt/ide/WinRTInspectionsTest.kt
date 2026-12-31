@@ -19,6 +19,10 @@ class WinRTInspectionsTest : BasePlatformTestCase() {
         myFixture.enableInspections(WinRTModernizationInspection(), WinRTUnclosedResourceInspection())
         myFixture.addFileToProject("Runtime.kt", """
             package io.github.composefluent.winrt.runtime
+            annotation class WinRTGCPressure(val amount: String)
+            @WinRTGCPressure("High") class Surface : AutoCloseable { override fun close() {} }
+            @WinRTGCPressure("Medium") class Buffer : windows.foundation.IClosable { override fun close() {} }
+            @WinRTGCPressure("Low") class Small : AutoCloseable { override fun close() {} }
             class RuntimeScope : AutoCloseable {
                 override fun close() {}
                 companion object { fun initializeMultithreaded() = RuntimeScope() }
@@ -74,6 +78,28 @@ class WinRTInspectionsTest : BasePlatformTestCase() {
         val action = allowAnalysisOnEdt { myFixture.findSingleIntention(label) }
         myFixture.launchAction(action)
         assertTrue(myFixture.file.text, expected in myFixture.file.text)
+    }
+
+    fun testDiscardedPressureResources() {
+        // This light project has the Kotlin stdlib but no JDK behind its AutoCloseable typealias.
+        myFixture.addFileToProject("java/lang/AutoCloseable.java",
+            "package java.lang; public interface AutoCloseable { void close(); }")
+        myFixture.addFileToProject("Closable.kt",
+            "package windows.foundation\ninterface IClosable : java.lang.AutoCloseable")
+        source("""
+            fun run() {
+                Surface()
+                Buffer()
+                Small()
+                Surface().use { }
+                val held = Buffer()
+                held.close()
+            }
+        """)
+        val messages = allowAnalysisOnEdt { myFixture.doHighlighting() }.mapNotNull { it.description }
+        val warnings = messages.filter { "unmanaged memory/GPU pressure" in it }
+        assertEquals(messages.toString(), 2, warnings.size)
+        assertTrue(warnings.all { ".use { }" in it })
     }
 
     fun testDiscardedCallsAndUsedResults() {

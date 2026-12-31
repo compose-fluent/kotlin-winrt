@@ -46,7 +46,7 @@ class WinRTIdeCompilerPlugin : CompilerPluginRegistrar() {
 class WinRTIdeCommandLineProcessor : CommandLineProcessor {
     override val pluginId: String = "io.github.composefluent.winrt.compiler"
     // Accept build options for transport compatibility. Ignore all output paths.
-    override val pluginOptions: Collection<AbstractCliOption> = listOf(WindowsPlatformOptions.minimum) + listOf(
+    override val pluginOptions: Collection<AbstractCliOption> = listOf(WindowsPlatformOptions.minimum, WindowsPlatformOptions.applicationModel) + listOf(
         "isolatedProjection", "compilationSources", "projectionRegistrationMode",
         "xamlDeclarations", "xamlSemanticOutput", "xamlReferences", "xamlReferencesFile", "xamlApplicationHeader",
         "xamlImplementation", "xamlCompile", "xamlFramework", "xamlLibraryCompile", "xamlLibraryOutput", "xamlLibraryAssembly", "xamlLibraryReferences", "metadataIndex", "typeIndexOutput",
@@ -59,6 +59,7 @@ class WinRTIdeCommandLineProcessor : CommandLineProcessor {
     override fun processOption(option: AbstractCliOption, value: String, configuration: CompilerConfiguration) {
         when (option.optionName) {
             "xamlDeclarations" -> WinRTIdeCompilerPlugin.setPath(configuration, value)
+            WindowsPlatformOptions.applicationModel.optionName -> WindowsPlatformOptions.setApplicationModel(configuration, value)
             WindowsPlatformOptions.minimum.optionName -> WindowsPlatformOptions.setMinimum(configuration, value)
             "isolatedProjection" -> configuration.put(WindowsPlatformOptions.isolated, value.toBooleanStrict())
         }
