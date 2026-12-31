@@ -17,11 +17,11 @@ class XamlCompilerConfigurationTest {
 
     @Test fun winui_keeps_its_published_default_version_checksum_and_archive() {
         val (_, windows) = configuration()
-        assertEquals("0.1.0-preview.6", windows.xaml.compilerVersion.get())
-        assertEquals("7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628",
+        assertEquals("0.1.0-preview.7", windows.xaml.compilerVersion.get())
+        assertEquals("2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742",
             windows.xaml.archiveSha256.get())
         assertEquals("https://github.com/compose-fluent/microsoft-ui-xaml/releases/download/" +
-            "kotlin-xamlc-v0.1.0-preview.6/kotlin-xamlc-0.1.0-preview.6-win-x64.zip", windows.xaml.archiveUrl.get())
+            "kotlin-xamlc-v0.1.0-preview.7/kotlin-xamlc-0.1.0-preview.7-win-x64.zip", windows.xaml.archiveUrl.get())
     }
 
     @Test fun selecting_uwp_does_not_reuse_the_winui_release_or_checksum() {

@@ -17,9 +17,9 @@ import org.gradle.api.tasks.Nested
 import java.nio.file.Path
 import javax.inject.Inject
 
-private const val DEFAULT_WINUI_XAML_COMPILER_VERSION = "0.1.0-preview.6"
+private const val DEFAULT_WINUI_XAML_COMPILER_VERSION = "0.1.0-preview.7"
 private const val DEFAULT_WINUI_XAML_COMPILER_SHA256 =
-    "7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628"
+    "2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742"
 private const val DEFAULT_UWP_XAML_COMPILER_VERSION = "0.1.0-preview.7"
 private const val DEFAULT_UWP_XAML_COMPILER_SHA256 =
     "c771ea8a7875500ed293e8da7d9de0b27d87695d9b4a8999143d50a2e63696d2"

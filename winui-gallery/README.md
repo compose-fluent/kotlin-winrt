@@ -165,10 +165,10 @@ The semantic JAR or KLIB is not an application dependency. JVM and Native final
 outputs have separate directories.
 
 The toolkit pins the CI Release
-[`kotlin-xamlc-v0.1.0-preview.6`](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.6),
-protocol 3, from fork commit `089179eeecac14b587981afe05cf8686c9da0923`.
+[`kotlin-xamlc-v0.1.0-preview.7`](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.7),
+protocol 3, from fork commit `ed3789a409a4e6d03410a1ce9b07a4612b62fc68`.
 Its archive SHA-256 is
-`7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628`.
+`2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742`.
 Download and package checks run in Gradle, not the Kotlin compiler. GenXbf comes
 from the selected Windows App SDK package. Building the application does not
 require the XamlCompiler checkout or a local tool override.

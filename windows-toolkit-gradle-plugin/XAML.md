@@ -55,10 +55,10 @@ symbols, generates XBF, and finally compiles application classes. Semantic
 classes are never placed on the application's runtime classpath. XBF enters the
 existing PRI staging pipeline with its relative resource path preserved.
 
-For WinUI, the plugin pins the Windows x64 compiler release `0.1.0-preview.6`, protocol 3,
+For WinUI, the plugin pins the Windows x64 compiler release `0.1.0-preview.7`, protocol 3,
 and archive SHA-256
-`7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628`
-from [the maintained fork](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.6).
+`2a2bdb33be33cb1d446c382c6928ab9928aab3c1761318f7b0e47243c6bff742`
+from [the maintained fork](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.7).
 The first build downloads it; subsequent offline builds use a checksum-verified
 Gradle user-home cache. WinUI's GenXbf comes from the resolved WinUI NuGet package.
 WinUI applications do not need a compiler checkout or a stock XamlCompiler installed.
