@@ -13,7 +13,7 @@ Make these repository or organization secrets available to this repository's Act
 
 Environment-scoped credentials require the corresponding workflow jobs to select that environment before tagging. Organization secrets must grant this repository access. The workflow checks availability without logging values. Only the public certificate is attached to the release; private signing material is removed from the runner after packaging.
 
-The test branch successfully submitted `0.0.9-build1`, but the plugin is still awaiting [Gradle Plugin Portal's manual review](https://plugins.gradle.org/docs/publish-plugin). A successful submission does not confirm public availability. Keep the README's explicit `pluginManagement.resolutionStrategy` configuration until approval; it resolves the implementation from Maven Central.
+`io.github.compose-fluent.windows-toolkit` is approved and live on the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/io.github.compose-fluent.windows-toolkit), so consumers can resolve stable releases directly from `gradlePluginPortal()` without a `resolutionStrategy` mapping.
 
 ## Prepare and tag
 
@@ -92,6 +92,6 @@ The Gallery manifest uses `0.2.0.0` and the production identity; snapshots retai
 
 Maven Central and GitHub Releases are separate services, not an atomic transaction. All application builds and local Maven checks finish before the first Central upload. The pipeline uses [`publishAndReleaseToMavenCentral`](https://vanniktech.github.io/gradle-maven-publish-plugin/central/#uploading-with-automatic-publishing) to automatically release uploads rather than leave them waiting for a manual Portal action. Central indexing can lag behind publication.
 
-Gradle Plugin Portal submission runs independently of GitHub Release creation. A Portal failure marks its job as failed without blocking the GitHub Release or undoing Maven Central publication. Fix that job and rerun it separately; check whether the version was already submitted before retrying. Manual review is handled by Gradle outside CI.
+Gradle Plugin Portal submission runs independently of GitHub Release creation. A Portal failure marks its job as failed without blocking the GitHub Release or undoing Maven Central publication. Check whether the version was already submitted, fix the cause, and run [Publish Gradle Plugin Portal](../.github/workflows/publish-gradle-plugin-portal.yml) manually for the existing release tag without moving the tag or republishing Maven Central and GitHub Release artifacts.
 
 For failures before upload, fix the cause and rerun failed jobs for the same tag. After partial Central publication, inspect deployment status and already-published coordinates before retrying: released coordinates cannot be overwritten. Do not blindly rerun every publication, particularly metadata-versioned projections. Complete only missing publications through a reviewed recovery change. If only GitHub Release creation fails, rerun that job with existing artifacts; do not republish Maven artifacts. If a release already exists, inspect its assets instead of creating another release.

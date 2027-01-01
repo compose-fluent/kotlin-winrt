@@ -1,11 +1,11 @@
 # UWP XAML applications
 
-This guide describes the UWP implementation in the source tree. The Native Debug and Release
-sample has passed real AppContainer activation, XAML resource loading, compiled
+This guide describes Kotlin/WinRT's UWP (`Windows.UI.Xaml`) support. The Native Debug and Release
+sample and UWP Gallery have passed real AppContainer activation, XAML resource loading, compiled
 binding, and button event validation. JVM execution remains blocked as described
 below; configuration and build support alone do not establish runtime support. For the current
 sample and its verification status, see [uwp-app](../winrt-samples/uwp-app/README.md).
-The published WinUI quick start is a separate application setup.
+The WinUI 3 desktop quick start is a separate application setup.
 
 The bundled OpenJDK 25.0.4 image currently fails during JVM application startup in
 AppContainer. `java.security.Security` loads `conf/security/java.security` through
@@ -23,7 +23,7 @@ package format: a packaged desktop application does not become a UWP application
 WinUI 3 belongs to Windows App SDK and uses `Microsoft.UI.Xaml`. UWP uses the
 Windows SDK's `Windows.UI.Xaml` and runs with AppContainer trust.
 
-Configure a UWP application using the toolkit from the same checkout:
+Configure a UWP application with the Windows toolkit:
 
 ```kotlin
 import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel
@@ -136,19 +136,19 @@ SDK path needs to be committed to the project.
 ## Build and activate each target
 
 The sample declares target names `jvm` and `mingwX64`. From the repository root,
-compile/link each target with the compiler path above:
+compile/link each target (the published UWP `kotlin-xamlc` archive downloads automatically):
 
 ```powershell
-.\gradlew.bat :winrt-samples:uwp-app:compileKotlinJvm "-PkotlinWinRT.xaml.compilerDirectory=$uwpCompiler"
-.\gradlew.bat :winrt-samples:uwp-app:linkDebugExecutableMingwX64 "-PkotlinWinRT.xaml.compilerDirectory=$uwpCompiler"
+.\gradlew.bat :winrt-samples:uwp-app:compileKotlinJvm
+.\gradlew.bat :winrt-samples:uwp-app:linkDebugExecutableMingwX64
 ```
 
 Enable Windows Developer Mode, then use package activation for runtime validation.
 Run one target at a time because the variants share a development package identity:
 
 ```powershell
-.\gradlew.bat :winrt-samples:uwp-app:runWinAppPackageJvmMain "-PkotlinWinRT.xaml.compilerDirectory=$uwpCompiler" --detach
-.\gradlew.bat :winrt-samples:uwp-app:runWinAppPackageMingwX64MainDebugExecutable "-PkotlinWinRT.xaml.compilerDirectory=$uwpCompiler" --detach
+.\gradlew.bat :winrt-samples:uwp-app:runWinAppPackageJvmMain --detach
+.\gradlew.bat :winrt-samples:uwp-app:runWinAppPackageMingwX64MainDebugExecutable --detach
 ```
 
 The UWP runner registers the `.dev` layout and activates it through Windows'

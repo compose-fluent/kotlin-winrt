@@ -1,6 +1,6 @@
 # Kotlin/WinRT usage reference
 
-For installation and Gallery downloads, start with the [README](../README.md). To create a shared Native/JVM XAML application, follow the [WinUI quick start](QUICKSTART.md) or the source-tree [UWP guide](UWP.md). This reference covers projection selection, packaging and custom hosts.
+For installation and Gallery downloads, start with the [README](../README.md). To create a shared Native/JVM XAML application, follow the [WinUI quick start](QUICKSTART.md) or the [UWP guide](UWP.md). This reference covers projection selection, packaging and custom hosts.
 
 ## Targets
 
@@ -29,10 +29,10 @@ are separate settings:
 
 WinUI 2's `Microsoft.UI.Xaml` namespace does not select WinUI 3: its controls extend
 `Windows.UI.Xaml`. XAML libraries must set their framework explicitly because they
-have no application model. UWP builds currently require a matching local compiler
-package or an explicitly configured UWP compiler release and checksum; see the
-[UWP guide](UWP.md#supply-the-uwp-compiler). UWP packaged execution remains under
-integration validation, separate from the existing WinUI validation.
+have no application model. UWP builds automatically download the published UWP
+`kotlin-xamlc` archive (with optional local compiler override); see the
+[UWP guide](UWP.md#supply-the-uwp-compiler). Native UWP packaged execution and the
+UWP Gallery are validated in AppContainer, while JVM UWP startup remains blocked.
 
 Kotlin **2.5.0** is the default for this checkout and new IDE projects. The Windows toolkit also supports **2.4.0** and **2.4.20**. It selects the JVM plugin for the project's Kotlin Gradle Plugin version and the `mingwX64` plugin for the configured Kotlin/Native compiler. Other compiler versions fail with a supported-version diagnostic before loading the IR plugin. The published Native runtime and cinterop libraries use the Kotlin/Native 2.4.0 ABI and can be linked by all three compilers.
 
@@ -432,7 +432,7 @@ source offsets. Packed and unpacked headers are supported. Compiler, runtime ABI
 protocol and projection-shape versions participate in the contract; the producer release version
 is recorded separately. WinMD versions and generator implementation fingerprints remain distinct.
 
-Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.2.0-SNAPSHOT`.
+Stable releases of `io.github.compose-fluent.windows-toolkit` are published to the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/io.github.compose-fluent.windows-toolkit) and Maven Central; see the [settings example](../README.md#create-your-application) in the root README. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.2.0-SNAPSHOT`.
 
 The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Only projects using the runtime directly need to declare it themselves.
 
@@ -797,8 +797,7 @@ windows {
 This section describes desktop WinUI 3, including WinApp CLI development launches.
 UWP uses package activation and a separate development runner; follow
 [UWP build and activation](UWP.md#build-and-activate-each-target) for its manifest,
-framework dependencies and launch options. UWP designer, Hot Reload and
-`--debug-output` are not implemented.
+framework dependencies, Native UWP preview/Hot Reload and `--debug-output` options.
 
 Start with a `mingwX64` + JVM application and use the packaged AppX development runs (`runWinAppPackage...`) by default, as shown in the [Gallery quick start](../README.md#run-the-gallery). Direct host and executable commands below describe advanced launch options.
 

@@ -1,8 +1,8 @@
 # WinUI quick start
 
-This guide selects WinUI 3 and the desktop application model. For the source-tree
-UWP AppContainer path, its local compiler requirement and current validation
-limits, use the [UWP guide](UWP.md).
+This guide selects WinUI 3 and the desktop application model. For the
+UWP AppContainer path, WinUI 2 setup and current JVM validation limits, use the
+[UWP guide](UWP.md).
 
 Create a Windows application with shared Kotlin/XAML sources for **mingwX64 + JVM**, using Windows App SDK **2.7.2**. Prepare the [Windows build tools and JDK](../README.md#requirements), and use the Gradle **9.4.0** wrapper.
 
@@ -22,22 +22,13 @@ hello-winrt/
 
 ## 1. Resolve the Gradle plugin
 
-Add Maven Central to the repositories in `settings.gradle.kts` and map the Windows toolkit plugin ID to its published module.
+Configure `settings.gradle.kts` to resolve plugins from the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/io.github.compose-fluent.windows-toolkit) and runtime libraries from Maven Central.
 
 ```kotlin
 pluginManagement {
     repositories {
+        gradlePluginPortal()
         mavenCentral()
-        gradlePluginPortal() // Kotlin and other plugins
-    }
-    resolutionStrategy {
-        eachPlugin {
-            if (requested.id.id == "io.github.compose-fluent.windows-toolkit") {
-                useModule(
-                    "io.github.compose-fluent:windows-toolkit-gradle-plugin:${requested.version}"
-                )
-            }
-        }
     }
 }
 
@@ -53,7 +44,7 @@ include(":app", ":winrt-projections")
 
 ## 2. Configure both targets
 
-Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.2.0** from Maven Central with Kotlin **2.5.0**, the default for source builds and new IDE projects. The toolkit also supports **2.4.0** and **2.4.20**.
+Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.2.0** from the Gradle Plugin Portal and Maven Central with Kotlin **2.5.0**, the default for source builds and new IDE projects. The toolkit also supports **2.4.0** and **2.4.20**.
 
 Keep SDK generation in `winrt-projections/build.gradle.kts`. This module belongs to your build and needs no prebuilt projection packages. The IDE templates use the same arrangement. Select individual types with `type(...)` or use `namespace(...)` when you need a whole family of APIs. Other modules should depend on this one and avoid generating the same SDK types again.
 
@@ -208,7 +199,7 @@ fun main() {
 .\gradlew.bat :app:runWinAppPackageJvmMain --detach
 ```
 
-Run one target at a time. These tasks register a separate `.dev` package and launch with package identity, so `ms-appx:///` resources resolve correctly. Enable Windows Developer Mode. Development runs do not require creating or signing an MSIX. JVM and Native are equal application targets; choose JVM when using the current IDE Hot Reload transport. Direct host/executable launch is an advanced unpackaged workflow, not the default development path.
+Run one target at a time. These tasks register a separate `.dev` package and launch with package identity, so `ms-appx:///` resources resolve correctly. Enable Windows Developer Mode. Development runs do not require creating or signing an MSIX. JVM and Native are equal application targets; choose JVM for in-process IDE Hot Reload (Native also supports project-code XAML preview and rebuild-based Hot Reload). Direct host/executable launch is an advanced unpackaged workflow, not the default development path.
 
 ## Build an MSIX
 

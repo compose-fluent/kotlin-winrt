@@ -1,10 +1,13 @@
 # Kotlin WinRT IntelliJ integration
 
-The application templates target WinUI 3. The SDK-only designer supports WinUI 3
-and UWP. Project-code previews and Hot Reload also support Kotlin/Native UWP applications through an
-isolated development package. Native Debug supports desktop and UWP startup
-breakpoints; UWP packaged `--debug-output` captures native output and exceptions.
-See the [UWP guide](../../docs/UWP.md) for package configuration and activation.
+The project wizard provides WinUI 3, Native WinUI, UWP XAML, WinUI/UWP Control
+Library, Console, Authored Component, AppX Resource Library and Shared Projection
+templates with Gradle (Kotlin DSL) and Kotlin Toolchain 0.15.0 options. The
+SDK-only designer supports WinUI 3 and UWP. Project-code previews and Hot Reload
+also support Kotlin/Native UWP applications through an isolated development
+package. Native Debug supports desktop and UWP startup breakpoints; UWP packaged
+`--debug-output` captures native output and exceptions. See the
+[UWP guide](../../docs/UWP.md) for package configuration and activation.
 
 This is a standalone IDE build beneath the compiler tooling owner. It does not
 add IntelliJ dependencies to the WinRT runtime, metadata, generator or main

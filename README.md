@@ -1,6 +1,7 @@
 <h1><img src="docs/Assets/icon.svg" alt="kotlin-winrt logo" height="48" valign="middle"> Kotlin/WinRT</h1>
 
 [![Release](https://github.com/compose-fluent/kotlin-winrt/actions/workflows/release.yml/badge.svg)](https://github.com/compose-fluent/kotlin-winrt/actions/workflows/release.yml)
+[![Gradle Plugin Portal](https://img.shields.io/gradle-plugin-portal/v/io.github.compose-fluent.windows-toolkit)](https://plugins.gradle.org/plugin/io.github.compose-fluent.windows-toolkit)
 [![Snapshot](https://github.com/compose-fluent/kotlin-winrt/actions/workflows/publish-snapshot.yml/badge.svg?branch=master)](https://github.com/compose-fluent/kotlin-winrt/actions/workflows/publish-snapshot.yml)
 [![Native](https://img.shields.io/badge/Kotlin%2FNative-mingwX64-blue)](#requirements)
 [![JVM](https://img.shields.io/badge/JVM-JDK%2025-blue)](#requirements)
@@ -9,7 +10,7 @@
 
 Kotlin/WinRT projects Windows Runtime APIs into Kotlin. Share application code and XAML between **Kotlin/Native `mingwX64` and Kotlin/JVM**, and use Gradle to generate API bindings, compile XAML and package your app. The project uses **Windows App SDK 2.7.2**.
 
-The source tree also includes a [UWP `Windows.UI.Xaml` application path](docs/UWP.md), with separate AppContainer hosting and Windows SDK XAML compilation. It uses a UWP-specific XAML compiler. Native UWP runs in AppContainer, where JVM startup remains blocked.
+Kotlin/WinRT also includes a [UWP `Windows.UI.Xaml` application path](docs/UWP.md) with AppContainer hosting, Windows SDK XAML compilation (via the published UWP `kotlin-xamlc` archive) and WinUI 2 support. Native UWP runs in AppContainer, where JVM startup remains blocked.
 
 ![Kotlin WinUI Gallery home running on Windows](docs/Assets/winui-gallery.jpg)
 
@@ -55,22 +56,13 @@ hello-winrt/
   winrt-projections/   # Shared generated Windows SDK and WinUI APIs
 ```
 
-Resolve the Windows toolkit from Maven Central by mapping its Gradle plugin ID to the published module in `settings.gradle.kts`.
+Configure `settings.gradle.kts` to resolve plugins from the [Gradle Plugin Portal](https://plugins.gradle.org/plugin/io.github.compose-fluent.windows-toolkit) and runtime libraries from Maven Central:
 
 ```kotlin
 pluginManagement {
     repositories {
+        gradlePluginPortal()
         mavenCentral()
-        gradlePluginPortal() // Kotlin and other plugins
-    }
-    resolutionStrategy {
-        eachPlugin {
-            if (requested.id.id == "io.github.compose-fluent.windows-toolkit") {
-                useModule(
-                    "io.github.compose-fluent:windows-toolkit-gradle-plugin:${requested.version}"
-                )
-            }
-        }
     }
 }
 
@@ -84,7 +76,7 @@ rootProject.name = "hello-winrt"
 include(":app", ":winrt-projections")
 ```
 
-Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.2.0** from Maven Central, Windows App SDK **2.7.2**, and a shared `winuiMain` source set.
+Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.2.0** (`id("io.github.compose-fluent.windows-toolkit") version "0.2.0"`) from the Gradle Plugin Portal, runtime libraries from Maven Central, Windows App SDK **2.7.2**, and a shared `winuiMain` source set.
 
 Place `MainWindow.xaml` beside `MainWindow.kt` under `app/src/winuiMain/kotlin/sample/hello/`:
 
@@ -124,19 +116,19 @@ Once the [application setup](docs/QUICKSTART.md) is complete, run either target 
 
 ## What you can build
 
-- Call WinRT APIs through generated Kotlin bindings, including the implemented activation, delegates, collections and async surfaces.
+- Call WinRT APIs through Kotlin-idiomatic generated bindings, including activation, delegates, `suspend` async bridges, collections, metadata diagnostics (`@Deprecated`, `@RequiresWindowsSdk`) and WinMD KDoc.
 - Run the [Kotlin Toolchain 0.15.0 sample](docs/KOTLIN_TOOLCHAIN.md) on JVM and Windows x64 with Kotlin Archives and a local WinMD generation plugin.
-- Write WinUI layouts with Kotlin code-behind, named controls, events, compiled bindings, resources and templates.
+- Write WinUI 3 and UWP XAML layouts with Kotlin code-behind, named controls, events, compiled bindings, Conditional XAML, `MarkupExtension`, resources and templates.
 - [Generate the APIs you need](docs/USAGE.md#projecting-winrt-apis) from Windows SDK, NuGet or local WinMD files. Share the generated module between libraries. Existing projects can still select [prebuilt projections](docs/USAGE.md#prebuilt-projections) explicitly.
 - Build JVM launchers and Native executables, author WinRT components, and create/sign MSIX packages through Gradle.
 
-The implementation follows Microsoft's [CsWinRT](https://github.com/microsoft/CsWinRT) and [C++/WinRT](https://github.com/microsoft/cppwinrt) projection model. See [CHANGELOG.md](CHANGELOG.md) for the initial release's scope.
+The implementation follows Microsoft's [CsWinRT](https://github.com/microsoft/CsWinRT) and [C++/WinRT](https://github.com/microsoft/cppwinrt) projection model. See [CHANGELOG.md](CHANGELOG.md) for release notes and changes.
 
 ## Gallery and downloads
 
 The **Kotlin WinUI Gallery** contains 122 routes and 355 example documents, with interactive controls and a XAML/Kotlin source viewer. Layouts and assets are ported from the official WinUI Gallery with [third-party attribution](winui-gallery/THIRD-PARTY-NOTICES.md).
 
-Download from the [0.2.0 release](https://github.com/compose-fluent/kotlin-winrt/releases/tag/v0.2.0) once the tag's release workflow completes:
+Download from the [0.2.0 release](https://github.com/compose-fluent/kotlin-winrt/releases/tag/v0.2.0):
 
 | Asset | Purpose |
 | --- | --- |
@@ -151,7 +143,7 @@ Install one WinUI 3 Gallery variant at a time because the JVM and Native package
 
 ## Optional IDE plugin
 
-The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its **WinUI XAML Application** template creates the application and projection modules, shared sources, manifest, icons and Gradle wrapper. Enable both targets and select a Kotlin WinRT version available from Maven Central or your local build.
+The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its project wizard covers WinUI 3, Native WinUI, UWP XAML, WinUI/UWP Control Library, Console, Authored Component, AppX Resource Library and Shared Projection templates, supports choosing **Gradle (Kotlin DSL)** or **Kotlin Toolchain 0.15.0**, and resolves the latest published Kotlin/WinRT version by default (falling back to the plugin's bundled release version).
 
 | ZIP variant | IDE SDK used to build and validate it |
 | --- | --- |
@@ -159,7 +151,7 @@ The IDE plugin adds completion, navigation, diagnostics, project templates and r
 | `as-262` | Android Studio Rabbit 3 / 2026.2.3.6 |
 | `as-canary-263` | Android Studio Stingray 2 Canary 2 / 2026.3.2.2 |
 
-WinUI development builds offer XAML Preview and Hot Reload for a limited set of edits. UWP designer, Hot Reload and packaged `--debug-output` are not implemented. See [IDE setup](winrt-compiler-plugin/ide/README.md) and [Hot Reload](winrt-runtime/HOT_RELOAD.md) for supported edits and current limitations.
+Development builds offer XAML Preview (SDK-only and project-code) and Hot Reload for WinUI 3 and Kotlin/Native UWP, plus Native LLDB debugging and packaged `--debug-output`. JVM UWP AppContainer startup remains blocked. See [IDE setup](winrt-compiler-plugin/ide/README.md), [UWP applications](docs/UWP.md) and [Hot Reload](winrt-runtime/HOT_RELOAD.md) for supported edits and current limitations.
 
 ## Further reading
 
