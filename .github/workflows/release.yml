@@ -136,6 +136,11 @@ jobs:
           }
           "version=$version", "commit=$commit", "tag=$env:RELEASE_TAG", "asset_commit=$assetCommit",
             "reuse_contracts=$($reuseContracts.ToString().ToLowerInvariant())" | Add-Content $env:GITHUB_OUTPUT
+      - name: Preflight pinned WinApp CLI resolution
+        shell: pwsh
+        run: |
+          $winApp = ./.github/scripts/resolve-winapp.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'winapp-cli-preflight')
+          Write-Host "Resolved pinned WinApp CLI: $winApp"
       - uses: actions/upload-artifact@v4
         with:
           name: release-notes
