@@ -1922,22 +1922,22 @@ class KotlinProjectionMemberTest {
 
         assertTrue(filesByName.getValue("Point.kt").contents.contains("package windows.foundation"))
         assertTrue(filesByName.getValue("Vector3.kt").contents.contains("package windows.foundation.numerics"))
-        assertTrue(filesByName.getValue("Color.kt").contents.contains("public class Color("))
-        assertTrue(filesByName.getValue("CornerRadius.kt").contents.contains("public class CornerRadius("))
+        assertTrue(filesByName.getValue("Color.kt").contents.contains("public data class Color("))
+        assertTrue(filesByName.getValue("CornerRadius.kt").contents.contains("public data class CornerRadius("))
         val durationContents = filesByName.getValue("Duration.kt").contents
         durationContents.assertContainsAll(
-            "public class Duration(", "NativeStructField(\"timeSpan\", 0, 8)",
+            "public data class Duration(", "NativeStructField(\"timeSpan\", 0, 8)",
             "WinRTSystemProjectionMarshalers.timeSpanFromAbi(",
             "WinRTSystemProjectionMarshalers.copyTimeSpanTo(value.timeSpan",
         )
         durationContents.assertExcludesAll("kotlin.time.Duration.Metadata")
-        assertTrue(filesByName.getValue("GridLength.kt").contents.contains("public class GridLength("))
-        assertTrue(filesByName.getValue("Thickness.kt").contents.contains("public class Thickness("))
-        assertTrue(filesByName.getValue("GeneratorPosition.kt").contents.contains("public class GeneratorPosition("))
-        assertTrue(filesByName.getValue("Matrix.kt").contents.contains("public class Matrix("))
-        assertTrue(filesByName.getValue("KeyTime.kt").contents.contains("public class KeyTime("))
-        assertTrue(filesByName.getValue("RepeatBehavior.kt").contents.contains("public class RepeatBehavior("))
-        assertTrue(filesByName.getValue("Matrix3D.kt").contents.contains("public class Matrix3D("))
+        assertTrue(filesByName.getValue("GridLength.kt").contents.contains("public data class GridLength("))
+        assertTrue(filesByName.getValue("Thickness.kt").contents.contains("public data class Thickness("))
+        assertTrue(filesByName.getValue("GeneratorPosition.kt").contents.contains("public data class GeneratorPosition("))
+        assertTrue(filesByName.getValue("Matrix.kt").contents.contains("public data class Matrix("))
+        assertTrue(filesByName.getValue("KeyTime.kt").contents.contains("public data class KeyTime("))
+        assertTrue(filesByName.getValue("RepeatBehavior.kt").contents.contains("public data class RepeatBehavior("))
+        assertTrue(filesByName.getValue("Matrix3D.kt").contents.contains("public data class Matrix3D("))
         assertFalse(filesByName.containsKey("CornerRadiusHelper.kt"))
         assertFalse(filesByName.containsKey("GeneratorPositionHelper.kt"))
         assertFalse(filesByName.containsKey("MatrixHelper.kt"))
@@ -2040,7 +2040,7 @@ class KotlinProjectionMemberTest {
 
         assertFalse(filesByName.containsKey("PropertyChangedEventHandler.kt"))
         eventProjectionHelpers.assertContainsAll(
-            "WinRTEventHandlerBinding<PropertyChangedEventArgs?>",
+            "WinRTEventHandlerBinding<PropertyChangedEventArgs>",
             "private val EVENT_HANDLER_IID_",
             "Guid(\"E3DE52F6-1E32-5DA6-BB2D-B5B6096C962D\")",
         )
@@ -2146,6 +2146,49 @@ class KotlinProjectionMemberTest {
             "fun addChanged(handler: TypedEventHandler<IWidget?, Any?>?): EventRegistrationToken",
         )
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("WinRTTypedEventHandlerBinding<"))
+    }
+
+    @Test
+    fun methodContractsOnlyNarrowTheOuterResultAndPreserveTryMethods() {
+        val renderer = KotlinProjectionRenderer()
+        val ns = "Windows.Foundation"
+        val results = listOf("IAsyncAction", "IAsyncOperation<Object>",
+            "IAsyncActionWithProgress<Int>", "IAsyncOperationWithProgress<Object, Int>")
+        for (result in results) {
+            val type = "$ns.$result"
+            val definition = WinRTTypeDefinition(ns, result.substringBefore('<'), WinRTTypeKind.Interface)
+            renderer.projectionTypesByQualifiedName = mapOf(definition.qualifiedName to definition)
+            val abi = renderer.resolveValueTypeName(type)
+            assertTrue(type, abi.isNullable)
+            for (owner in listOf("Sample.IWorker", "Sample.Worker")) {
+                for (name in listOf("RunAsync", "runAsync", "TryoutAsync")) {
+                    assertEquals(abi.copy(nullable = false), renderer.methodResult(owner, WinRTMethodDefinition(name, type)))
+                }
+                for (name in listOf("TryRunAsync", "tryRunAsync")) {
+                    assertEquals(abi, renderer.methodResult(owner, WinRTMethodDefinition(name, type)))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun closedEventsGetConcreteRequiredArguments() {
+        val renderer = KotlinProjectionRenderer()
+        val args = WinRTTypeDefinition("Sample", "ChangedEventArgs", WinRTTypeKind.RuntimeClass)
+        val sender = WinRTTypeDefinition("Sample", "Window", WinRTTypeKind.RuntimeClass)
+        renderer.projectionTypesByQualifiedName = listOf(args, sender).associateBy { it.qualifiedName }
+        val prefix = "Windows.Foundation.TypedEventHandler<Sample.Window, "
+        val handler = "$prefix${args.qualifiedName}>"
+        val typed = renderer.eventType(handler) as com.squareup.kotlinpoet.ParameterizedTypeName
+        val closed = renderer.eventType("Windows.Foundation.EventHandler<Sample.ChangedEventArgs>")
+        assertFalse((closed as com.squareup.kotlinpoet.ParameterizedTypeName).typeArguments.single().isNullable)
+        assertTrue(typed.typeArguments.first().isNullable)
+        assertFalse(typed.typeArguments.last().isNullable)
+        assertTrue((renderer.resolveTypeName(handler) as com.squareup.kotlinpoet.ParameterizedTypeName).typeArguments.last().isNullable)
+        for (type in listOf("Object", "Windows.Foundation.IReference<Int>", "Sample.Window")) {
+            val optional = "$prefix$type>"
+            assertEquals(renderer.resolveTypeName(optional), renderer.eventType(optional))
+        }
     }
 
     @Test

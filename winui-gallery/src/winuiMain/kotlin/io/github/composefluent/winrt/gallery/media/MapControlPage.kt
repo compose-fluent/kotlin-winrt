@@ -29,7 +29,7 @@ internal class MapControlPage : Page() {
         map1.mapServiceToken = MapToken.password
     }
 
-    private fun MapToken_KeyDown(sender: Any?, args: KeyRoutedEventArgs?) { requireNotNull(args);
+    private fun MapToken_KeyDown(sender: Any?, args: KeyRoutedEventArgs) {
         if (args.key == VirtualKey.Enter) map1.mapServiceToken = MapToken.password
     }
 }

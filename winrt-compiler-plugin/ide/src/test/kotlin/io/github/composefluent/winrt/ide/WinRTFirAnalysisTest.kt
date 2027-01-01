@@ -18,12 +18,15 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
+import io.github.composefluent.winrt.ide.gradle.WinRTSourceSetData
+import io.github.composefluent.winrt.ide.gradle.WinRTTargetData
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlGeneratedNavigation
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlNameRenameHandler
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.symbols.markers.KaNamedSymbol
@@ -46,6 +49,57 @@ import java.util.jar.JarOutputStream
 class WinRTFirAnalysisTest : BasePlatformTestCase() {
     private var fixtureDirectory: Path? = null
     private var fixtureFacet: KotlinFacet? = null
+
+    fun testWindowsMinimumOnSharedFacetWithoutXaml() {
+        val file = sharedFacet("10.0.19041.0", "fun use() { NewApi() }")
+        val warnings = allowAnalysisOnEdt { analyze(file) {
+            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                .map { it.defaultMessage }.filter { "requires Windows" in it }
+        } }
+        assertTrue(warnings.toString(), warnings.single().contains("10.0.22621.0"))
+    }
+
+    fun testProjectionCastOnSharedFacetWithoutMinimumOrXaml() {
+        val file = sharedFacet(null, "fun use(value: Any) = value as NewApi")
+        val warnings = allowAnalysisOnEdt { analyze(file) {
+            file.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                .map { it.factoryName }.filter { it.startsWith("WINRT_") }
+        } }
+        assertEquals(listOf("WINRT_UNSAFE_PROJECTION_CAST"), warnings)
+    }
+
+    private fun sharedFacet(minimum: String?, consumer: String): KtFile {
+        ApplicationManager.getApplication().runWriteAction {
+            val manager = FacetManager.getInstance(module)
+            val facet = manager.createFacet(KotlinFacetType.INSTANCE, "Kotlin", null).also { fixtureFacet = it }
+            facet.configuration.settings.apply {
+                useProjectSettings = false
+                targetPlatform = CommonPlatforms.defaultCommonPlatform
+                sourceSetNames = listOf("commonMain")
+                isHmppEnabled = true
+                compilerArguments = K2MetadataCompilerArguments()
+            }
+            manager.createModifiableModel().apply { addFacet(facet); commit() }
+        }
+        myFixture.addFileToProject("Platform.kt", """
+            package io.github.composefluent.winrt.runtime
+            annotation class WinRTSupportedOSPlatform(val value: String)
+            annotation class ProjectedRuntimeClass
+            @ProjectedRuntimeClass @WinRTSupportedOSPlatform("Windows10.0.22621.0") class NewApi
+        """.trimIndent())
+        val file = myFixture.configureByText("Consumer.kt", """
+            import io.github.composefluent.winrt.runtime.NewApi
+            $consumer
+        """.trimIndent()) as KtFile
+        val root = file.originalFile.virtualFile.parent.path
+        val model = WinRTModuleData(":app", root, "$root/build", "2.5.0", "",
+            listOf(WinRTSourceSetData("commonMain", listOf(root), emptyList(), emptyList(),
+                compilerMinimumWindowsVersion = minimum)),
+            listOf(WinRTTargetData("jvm", "jvm", listOf("commonMain"))), emptyList(), emptyList())
+        ApplicationManager.getApplication().runWriteAction { WinRTFirModuleConfiguration.configure(project, listOf(model)) }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        return file
+    }
 
     fun testSharedWinuiMainFacetReceivesFirAndResolvesInitializeComponentOverride() {
         val root = Files.createTempDirectory("winrt-ide-fir-").also { fixtureDirectory = it }
@@ -106,6 +160,21 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         assertFalse(Files.exists(root.resolve("unused-output")))
         ApplicationManager.getApplication().runWriteAction { WinRTFirModuleConfiguration.configure(project, models) }
         assertEquals(1, fixtureFacet!!.configuration.settings.compilerArguments!!.pluginClasspaths!!.size)
+    }
+
+    fun testXamlSnapshotMatchesCanonicalEditorPathsEvenForMissingOutputs() {
+        // On Windows the imported temp root may contain an 8.3 user directory.
+        val imported = Files.createTempDirectory("winrt-ide-fir-").also { fixtureDirectory = it }
+        val markup = Files.createFile(imported.resolve("Shell.xaml"))
+        val editor = markup.toRealPath()
+        assertTrue(withinSourceRoot(editor.toString(), imported.toString()))
+        assertEquals(WinUIXamlSnapshotService.key(editor.toString()), WinUIXamlSnapshotService.key(markup.toString()))
+        Files.delete(markup)
+        assertTrue(withinSourceRoot(editor.toString(), imported.toString()))
+        val output = "build/xaml/declarations.json"
+        assertEquals(WinUIXamlSnapshotService.key(editor.parent.resolve(output).toString()),
+            WinUIXamlSnapshotService.key(imported.resolve(output).toString()))
+        assertFalse(withinSourceRoot(editor.resolveSibling("other.xaml").toString(), imported.resolve("src").toString()))
     }
 
     fun testGeneratedNamesAndSupertypesUpdateAfterDeclarationSnapshotChanges() {
@@ -184,6 +253,13 @@ class WinRTFirAnalysisTest : BasePlatformTestCase() {
         val renamedMarkup = PsiManager.getInstance(project).findFile(markupFile)!!
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("x:Name=\"Run\""))
         assertTrue(renamedMarkup.text, renamedMarkup.text.contains("ElementName=Run"))
+        snapshots.refresh() // A saved-index refresh must not discard the pending rename.
+        // Rename queues a document harvest. This fixture has no XAMLC input, so
+        // wait for its empty result before publishing the next compiler snapshot.
+        val key = WinUIXamlSnapshotService.key(declarations.toString())
+        PlatformTestUtil.waitWithEventsDispatching("XAML rename harvest", {
+            snapshots.state.value[key]?.error != null
+        }, 10)
         snapshots.publish(declarations.toString(), declaration("Run"))
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
         assertFalse(memberNames(file).contains("Open"))

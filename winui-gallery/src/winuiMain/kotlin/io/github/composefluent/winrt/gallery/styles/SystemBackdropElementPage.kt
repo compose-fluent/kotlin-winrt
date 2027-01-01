@@ -23,5 +23,5 @@ internal class SystemBackdropElementPage : Page() {
         }
         Example1.XamlSource = "SystemBackdropElement/SystemBackdropElement${type}_xaml.txt"
     }
-    private fun CornerRadiusSlider_ValueChanged(sender: Any?, args: RangeBaseValueChangedEventArgs?) { requireNotNull(args);  if (ready) DynamicBackdropHost.cornerRadius = CornerRadius(args.newValue, args.newValue, args.newValue, args.newValue) }
+    private fun CornerRadiusSlider_ValueChanged(sender: Any?, args: RangeBaseValueChangedEventArgs) { if (ready) DynamicBackdropHost.cornerRadius = CornerRadius(args.newValue) }
 }

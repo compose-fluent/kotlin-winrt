@@ -4,38 +4,23 @@ package io.github.composefluent.winrt.ide.preview
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
-import org.jetbrains.jewel.ui.icon.PathIconKey
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.Orientation
 import kotlin.math.roundToInt
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -45,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.ReadAction
+import io.github.composefluent.winrt.ide.xaml.templateTarget
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.event.DocumentEvent
@@ -138,7 +124,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
 
     val themeKey = "winrt.preview.theme.${module?.projectDirectory.orEmpty()}"
     var theme by remember(themeKey) { mutableStateOf(preferences.getValue(themeKey, "Default")
-        .takeIf { it in setOf("Default", "Light", "Dark") } ?: "Default") }
+        .takeIf { it in previewThemes } ?: "Default") }
     var startupCancelled by remember { mutableStateOf(false) }
     var startupRevision by remember { mutableIntStateOf(0) }
     var handledStartupRevision by remember { mutableIntStateOf(0) }
@@ -185,11 +171,15 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             WinUIXamlPreviewSources(project, it, files, source, if (projectCode) launchModule ?: it else it).application()
         } }
     }
-    val width = remember { TextFieldState("800") }; val height = remember { TextFieldState("600") }
+    val width = remember(source) { TextFieldState("800") }
+    val height = remember(source) { TextFieldState("600") }
+    var defaults by remember(source) { mutableStateOf(800 to 600) }
+    var manualViewport by remember(source) { mutableStateOf(false) }
     val validWidth = width.text.toString().toIntOrNull()?.takeIf { it in 64..WinUIXamlHotReloadProtocol.MAX_ARTBOARD_DIMENSION }
     val validHeight = height.text.toString().toIntOrNull()?.takeIf { it in 64..WinUIXamlHotReloadProtocol.MAX_ARTBOARD_DIMENSION }
-    var viewport by remember { mutableStateOf(800 to 600) }
-    LaunchedEffect(validWidth, validHeight) {
+    var viewport by remember(source) { mutableStateOf(800 to 600) }
+    LaunchedEffect(source, validWidth, validHeight) {
+        if (validWidth != defaults.first || validHeight != defaults.second) manualViewport = true
         if (validWidth != null && validHeight != null) {
             delay(250)
             viewport = validWidth to validHeight
@@ -359,7 +349,14 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                         if (cacheKey != null && catalog != null) runCatching { cache?.write(cacheKey, document) }
                     }
                 }
-                prepared?.let { notes = it.notes }
+                prepared?.let { document ->
+                    notes = document.notes
+                    if (!manualViewport) {
+                        defaults = document.defaultViewport()
+                        setViewport(width, height, "${defaults.first}×${defaults.second}")
+                        viewport = defaults
+                    }
+                }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { failure = error.message }
         }
@@ -785,7 +782,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
     @Composable fun inspector() {
         Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Inspector", Modifier.weight(1f))
+                Text("Inspector", Modifier.weight(1f), style = WinRTUiTokens.sectionTitleStyle)
                 if (!treeOnly) PreviewAction("Close inspector", "close") { showInspector = false }
             }
             val node = view?.nodes?.firstOrNull { it.path == selectedPath }
@@ -800,13 +797,17 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             VerticalSplitLayout(
                 first = {
                     if (view != null) key(root?.className, root?.resourcePath, instance, static) {
-                        VisualTree(view.nodes, selectedPath, ::selectPath, Modifier.fillMaxSize())
+                        Column(Modifier.fillMaxSize()) {
+                            WinRTPanelHeader("Visual tree", status = { WinRTStatusBadge(view.nodes.size.toString()) })
+                            VisualTree(view.nodes, selectedPath, ::selectPath, Modifier.weight(1f).fillMaxWidth())
+                        }
                     }
                 },
                 second = {
                     Column(Modifier.fillMaxSize().padding(top = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (recordState) "Properties · recording ${selectedStates.values.singleOrNull() ?: "select one state"}" else "Properties")
+                        Text(if (recordState) "Properties · recording ${selectedStates.values.singleOrNull() ?: "select one state"}" else "Properties",
+                            style = WinRTUiTokens.sectionTitleStyle)
                         if (editStyle) {
                             Link("Back to element properties", onClick = { editStyle = false })
                             Text("Editing a shared style affects all its consumers. Local values still take precedence.")
@@ -835,8 +836,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                                 }) { Text(if (extractStyle) "Extract style" else "Create style") }
                             }
                         }
-                        Text("Filter properties")
-                        TextField(propertyFilter, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filter properties" })
+                        TextField(propertyFilter, placeholder = { Text("Filter properties…") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filter properties" })
                         val propertyScroll = rememberScrollState()
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxSize().padding(end = 12.dp).verticalScroll(propertyScroll),
@@ -859,17 +859,22 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                                 effectiveValues = if (state.inspectionPath == selectedPath && state.inspectionPropertiesRead)
                                     view?.properties.orEmpty().associate { it.name to it.value } else emptyMap(), rejection = rejectedEdits, apply = ::applyEdit)
                         }
-                        Text("Effective values · read only")
-                        if (state.inspectionPath != selectedPath || !state.inspectionPropertiesRead) Text("Reading selection…")
-                        else androidx.compose.foundation.text.selection.SelectionContainer {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                view?.properties?.filter { it.name.contains(propertyFilter.text, ignoreCase = true) }
-                                    ?.forEach { property ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val ready = state.inspectionPath == selectedPath && state.inspectionPropertiesRead
+                        val values = view?.properties.orEmpty().filter { it.name.contains(propertyFilter.text, ignoreCase = true) }
+                        WinRTCollapsibleSection("Effective values", values.size.takeIf { ready }, initiallyExpanded = true) {
+                            if (!ready) Text("Reading selection…")
+                            else androidx.compose.foundation.text.selection.SelectionContainer {
+                                Column {
+                                    values.forEachIndexed { index, property ->
+                                        if (index > 0) Divider(Orientation.Horizontal)
+                                        val background = if (index % 2 == 0) WinRTUiTokens.surfaceCardBackground else Color.Transparent
+                                        Row(Modifier.fillMaxWidth().background(background).padding(5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(property.name, Modifier.weight(1f))
-                                            Text(property.value, Modifier.weight(1.4f))
+                                            Text(property.value, Modifier.weight(1.4f), style = WinRTUiTokens.monospaceStyle)
                                         }
                                     }
+                                }
                             }
                         }
                     }
@@ -919,17 +924,20 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                     selectedPaths = emptySet(), sourcePaths = emptySet())
             } else Column(Modifier.widthIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (staticFile != null) Text(Path.of(staticFile).fileName.toString())
-                Text(when {
-                    missingModule -> "Synchronize a Kotlin WinRT module with a Windows App SDK reference to preview this document."
-                    state.busy -> "Preparing the preview. You can continue editing XAML while it builds."
-                    error != null -> error
-                    state.connected -> "Rendering this XAML document…"
-                    static -> "Start the design host to render this document with WinUI."
-                    else -> "Connect a development application to inspect its visual tree."
-                })
-                if (!state.connected && !state.busy) DefaultButton(enabled = canStart, onClick = ::startPreview) {
-                    Text(if (static) "Retry preview" else "Start application")
+                WinRTEmptyState(staticFile?.let { Path.of(it).fileName.toString() }
+                    ?: if (static) source.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Static preview" } else "Live preview",
+                    description = when {
+                        missingModule -> "Synchronize a Kotlin WinRT module with a Windows App SDK reference to preview this document."
+                        state.busy -> "Preparing the preview. You can continue editing XAML while it builds."
+                        error != null -> error
+                        state.connected -> "Rendering this XAML document…"
+                        static -> "Start the design host to render this document with WinUI."
+                        else -> "Connect a development application to inspect its visual tree."
+                    }, icon = "icons/preview/inspector") {
+                    if (state.busy || state.connected && error == null) CircularProgressIndicator(Modifier.size(20.dp))
+                    else if (!state.connected) DefaultButton(enabled = canStart, onClick = ::startPreview) {
+                        Text(if (static) "Retry preview" else "Start application")
+                    }
                 }
             }
         }
@@ -942,10 +950,44 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
         val popupWidth = (maxWidth - 24.dp).coerceIn(180.dp, 400.dp)
         val popupHeight = (maxHeight - 24.dp).coerceAtLeast(100.dp)
         Column(Modifier.fillMaxSize()) {
-            if (staticFile == null && !treeOnly) Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RadioButtonRow("Live Preview", !static, { static = false })
-                RadioButtonRow("Static Preview", static, { static = true })
+            if (staticFile == null && !treeOnly) {
+                WinRTTabs(listOf("Live", "Static"), if (static) "Static" else "Live", Modifier.fillMaxWidth()) {
+                    static = it == "Static"
+                }
             }
+            PreviewToolbar(tools = {
+                if (!treeOnly) {
+                    PreviewAction("Select elements", "select", view != null, selected = view != null && !panTool) { panTool = false }
+                    PreviewAction("Pan canvas", "hand", view != null, selected = view != null && panTool) { panTool = true; armedTool = null }
+                    if (static) {
+                        PreviewViewport(width, height, theme, onPreset = { manualViewport = true }, custom = { showSettings = true }) {
+                            theme = it
+                            preferences.setValue(themeKey, it, "Default")
+                        }
+                        PreviewAction("Storyboard timeline", "timeline", enabled = static, selected = showTimeline) { showTimeline = !showTimeline }
+                        PreviewAction("Toolbox", "toolbox", selected = showToolbox) { showToolbox = !showToolbox }
+                        PreviewAction("Snap to edges and centers (Alt to bypass)", "snap", selected = snapEnabled) { snapEnabled = !snapEnabled }
+                        Dropdown(enabled = editables.size > 1, menuContent = {
+                            DesignerAlignment.entries.forEach { operation -> selectableItem(selected = false, onClick = { align(operation) }) { Text(operation.label) } }
+                        }) { Text("Align") }
+                    }
+                    PreviewZoomTools(view != null,
+                        view?.nodes?.any { it.path == selectedPath && it.bounds.width > 0 && it.bounds.height > 0 } == true,
+                        zoom, actualZoom, fitSelection, change = { level, selectionOnly ->
+                            fitSelection = selectionOnly
+                            zoom = level
+                            if (level == null) resetViewport++
+                        }, custom = {
+                            customZoom.setTextAndPlaceCursorAtEnd(previewZoomLabel(actualZoom).removeSuffix("%"))
+                            showZoom = true
+                        })
+                }
+            }, actions = {
+                PreviewAction("Preview settings", "settings", selected = showSettings) { showSettings = true }
+                if (!treeOnly) PreviewAction("Show inspector", "inspector", selected = showInspector) { showInspector = !showInspector }
+                PreviewAction("Refresh preview", "refresh", state.connected && !state.inspecting && !state.busy) { manualRefresh++ }
+                PreviewAction("Preview session", "more", selected = showSession) { showSession = true }
+            })
             @Composable fun workspace() {
                 if (treeOnly) inspector()
                 else if (showInspector) HorizontalSplitLayout(
@@ -1034,63 +1076,6 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 ) else artboard()
             }
             Divider(Orientation.Horizontal)
-            // One fixed-height command strip; popups never participate in artboard measurement.
-            Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                // Session and settings stay reachable when high DPI or a narrow
-                // editor leaves less room for the canvas tools.
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically) {
-                if (!treeOnly) {
-                    PreviewAction("Select elements", "select", view != null, selected = !panTool) { panTool = false }
-                    PreviewAction("Pan canvas", "hand", view != null, selected = panTool) { panTool = true; armedTool = null }
-                    if (static) {
-                        PreviewAction("Storyboard timeline", "timeline", enabled = static, selected = showTimeline) { showTimeline = !showTimeline }
-                        PreviewAction("Toolbox", "toolbox", selected = showToolbox) { showToolbox = !showToolbox }
-                        PreviewAction("Snap to edges and centers (Alt to bypass)", "snap", selected = snapEnabled) { snapEnabled = !snapEnabled }
-                        Dropdown(enabled = editables.size > 1, menuContent = {
-                            DesignerAlignment.entries.forEach { operation -> selectableItem(selected = false, onClick = { align(operation) }) { Text(operation.label) } }
-                        }) { Text("Align") }
-                    }
-                    PreviewAction("Zoom out", "zoomOut", view != null && actualZoom > .125f) {
-                        zoom = previewZoomStep(actualZoom, false); fitSelection = false
-                    }
-                    val percent = previewZoomLabel(actualZoom)
-                    Dropdown(modifier = Modifier.width(112.dp).semantics { contentDescription = "Preview zoom" },
-                        enabled = view != null, menuContent = {
-                            selectableItem(selected = zoom == null && !fitSelection, onClick = {
-                                fitSelection = false; zoom = null; resetViewport++
-                            }) { Text("Fit all") }
-                            selectableItem(selected = zoom == null && fitSelection,
-                                enabled = view?.nodes?.any { it.path == selectedPath && it.bounds.width > 0 && it.bounds.height > 0 } == true,
-                                onClick = { fitSelection = true; zoom = null; resetViewport++ }) { Text("Fit selection") }
-                            selectableItem(selected = false, onClick = {
-                                customZoom.setTextAndPlaceCursorAtEnd(previewZoomLabel(actualZoom).removeSuffix("%"))
-                                showZoom = true
-                            }) { Text("Custom zoom…") }
-                            previewZoomLevels.forEach { level ->
-                                selectableItem(selected = zoom == level, onClick = { zoom = level; fitSelection = false }) {
-                                    Text(previewZoomLabel(level))
-                                }
-                            }
-                        }) { Text(if (zoom == null) (if (fitSelection) "Sel " else "Fit ") + percent else percent) }
-                    PreviewAction("Zoom in", "zoomIn", view != null && actualZoom < 8f) {
-                        zoom = previewZoomStep(actualZoom, true); fitSelection = false
-                    }
-                    PreviewAction("Fit all", "fit", view != null, selected = zoom == null && !fitSelection) {
-                        fitSelection = false; zoom = null; resetViewport++
-                    }
-                }
-                }
-                Spacer(Modifier.width(8.dp))
-                Divider(Orientation.Vertical, Modifier.height(20.dp))
-                Spacer(Modifier.width(8.dp))
-                PreviewAction("Preview settings", "settings", selected = showSettings) { showSettings = true }
-                if (!treeOnly) PreviewAction("Show inspector", "inspector", selected = showInspector) { showInspector = !showInspector }
-                PreviewAction("Refresh preview", "refresh", state.connected && !state.inspecting && !state.busy) { manualRefresh++ }
-                PreviewAction("Preview session", "more", selected = showSession) { showSession = true }
-            }
-            Divider(Orientation.Horizontal)
             Row(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (state.busy || state.rebuildingCode || state.inspecting || (static && state.connected && prepared == null)) {
                     CircularProgressIndicator(Modifier.size(16.dp))
@@ -1098,17 +1083,21 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 }
                 Tooltip(tooltip = { Text(error ?: status) }, modifier = Modifier.weight(1f)) {
                     Text(error?.let { (if (view != null) "Out of date · " else "Preview error · ") + it } ?: (if (state.rebuildingCode) status else editFeedback ?: status),
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        color = when {
+                            error == null -> JewelTheme.contentColor
+                            view != null || codeOutdated -> WinRTUiTokens.accent(WinRTStatusKind.Warning)
+                            else -> WinRTUiTokens.accent(WinRTStatusKind.Error)
+                        }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                if (projectPreparing && projectState.busy) Link("Cancel project build", onClick = { startupCancelled = true; design.stop(); editFeedback = "Project build cancellation requested" })
-                else if (state.busy) Link("Cancel", onClick = ::stopPreview)
+                if (projectPreparing && projectState.busy) DesignerButton("Cancel", onClick = { startupCancelled = true; design.stop(); editFeedback = "Project build cancellation requested" })
+                else if (state.busy) DesignerButton("Cancel", onClick = ::stopPreview)
                 else {
-                    if (codeOutdated && !state.rebuildingCode) Link("Rebuild project code", onClick = ::rebuildProjectPreview)
-                    else if (!state.connected && canStart) Link("Retry preview", onClick = ::startPreview)
-                    else if (error != null && state.connected) Link("Retry", enabled = !state.inspecting, onClick = { manualRefresh++ })
+                    if (codeOutdated && !state.rebuildingCode) DesignerButton("Rebuild", onClick = ::rebuildProjectPreview)
+                    else if (!state.connected && canStart && (view != null || showingPlaceholder)) DesignerButton("Retry preview", onClick = ::startPreview)
+                    else if (error != null && state.connected) DesignerButton("Retry", enabled = !state.inspecting, onClick = { manualRefresh++ })
                     if (error != null || captureLimitations.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        Link(if (error != null) "Details" else "Partial capture", onClick = { showDiagnostics = true })
+                        DesignerButton(if (error != null) "Details" else "Partial capture", onClick = { showDiagnostics = true })
                     }
                 }
             }
@@ -1130,10 +1119,9 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
         if (showSettings) PreviewPopup("Preview settings", popupWidth, popupHeight, { showSettings = false }) {
             if (static) {
                 if (staticFile == null) WinRTChoice("XAML document", files.map { it to Path.of(it).fileName.toString() }, source) { source = it }
-                val presets = listOf("360×640", "800×600", "1280×720", "1920×1080")
-                WinRTChoice("Viewport preset", presets.map { it to it }, "${width.text}×${height.text}") { preset ->
-                    val dimensions = preset.split('×')
-                    width.setTextAndPlaceCursorAtEnd(dimensions[0]); height.setTextAndPlaceCursorAtEnd(dimensions[1])
+                WinRTChoice("Viewport preset", previewPresets.map { it to it }, "${width.text}×${height.text}") {
+                    manualViewport = true
+                    setViewport(width, height, it)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) { Text("Width (DIP)"); TextField(width, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Preview width in DIP" }); if (validWidth == null) Text("Enter 64–16384 DIP.") }
@@ -1143,10 +1131,28 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                     val previousWidth = width.text.toString()
                     width.setTextAndPlaceCursorAtEnd(height.text.toString()); height.setTextAndPlaceCursorAtEnd(previousWidth)
                 })
-                WinRTChoice("Theme", listOf("Default", "Light", "Dark").map { it to it }, theme) { theme = it; preferences.setValue(themeKey, it, "Default") }
+                WinRTChoice("Theme", previewThemes.map { it to it }, theme) { theme = it; preferences.setValue(themeKey, it, "Default") }
                 if (storyboards.isNotEmpty()) Link("Storyboard timeline…", onClick = { showSettings = false; showTimeline = true })
                 Link(if (showStateAuthoring) "Hide state creation" else "Create visual states…", onClick = { showStateAuthoring = !showStateAuthoring })
                 if (showStateAuthoring) {
+                    val standards = remember(editables, catalogRevision, source) {
+                        val catalog = catalogService.forFile(source)
+                        val tag = editables.singleOrNull()?.pointer?.element
+                        if (catalog == null || tag == null) emptyList() else {
+                            val control = catalog.templateTarget(tag) ?: catalog.resolve(tag.namespace, tag.localName)
+                            control?.let(catalog::visualStates).orEmpty()
+                        }
+                    }
+                    if (standards.isNotEmpty()) {
+                        WinRTChoice("Standard state", standards.mapIndexed { index, item ->
+                            index.toString() to "${item.groupName} · ${item.name}"
+                        }, null) { index ->
+                            val item = standards[index.toInt()]
+                            newStateName.setTextAndPlaceCursorAtEnd(item.name)
+                            newGroupName.setTextAndPlaceCursorAtEnd(item.groupName)
+                            authoringGroup = stateGroups.singleOrNull { it.label == item.groupName }?.locationKey.orEmpty()
+                        }
+                    }
                     Text("State name")
                     TextField(newStateName, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "New visual state name" })
                     WinRTChoice("Add to group", listOf("" to "New group on selected element") + stateGroups.map { it.locationKey to it.label }, authoringGroup) { authoringGroup = it }
@@ -1204,7 +1210,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                                 .onFailure { stateDeletion = null; editFeedback = it.message ?: "Could not delete visual state" }
                         }
                     }) { Text("Delete") }
-                    DefaultButton(onClick = { stateDeletion = null }) { Text("Cancel") }
+                    OutlinedButton(onClick = { stateDeletion = null }) { Text("Cancel") }
                 }
             }
         }
@@ -1214,13 +1220,15 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             if (static) CheckboxRow("Render project controls (build in background)", wantsProjectCode, {
                 preferProjectCode = it; preferences.setValue(projectCodeKey, it, true)
             }, enabled = launches.isNotEmpty())
-            if (!state.connected) Link(if (static) "Retry preview" else "Start application", enabled = canStart, onClick = { showSession = false; startPreview() })
-            Link("Refresh", enabled = state.connected && !state.inspecting, onClick = { manualRefresh++; showSession = false })
-            if (static && wantsProjectCode) Link("Rebuild project code", enabled = !projectState.busy && !projectState.rebuildingCode, onClick = ::rebuildProjectPreview)
-            Link("Reconnect", enabled = !state.busy, onClick = { showSession = false; session.reconnect() })
-            Link(if (state.busy) "Cancel build" else "Stop preview", enabled = state.pid != null || state.busy,
-                onClick = { showSession = false; stopPreview() })
-            if (notes.isNotEmpty()) Link("Design-time notes", onClick = { showSession = false; showDiagnostics = true })
+            WinRTToolbar {
+                if (!state.connected) DesignerButton(if (static) "Retry preview" else "Start application", enabled = canStart, onClick = { showSession = false; startPreview() })
+                DesignerButton("Refresh", enabled = state.connected && !state.inspecting, onClick = { manualRefresh++; showSession = false })
+                if (static && wantsProjectCode) DesignerButton("Rebuild project code", enabled = !projectState.busy && !projectState.rebuildingCode, onClick = ::rebuildProjectPreview)
+                DesignerButton("Reconnect", enabled = !state.busy, onClick = { showSession = false; session.reconnect() })
+                DesignerButton(if (state.busy) "Cancel build" else "Stop preview", enabled = state.pid != null || state.busy,
+                    onClick = { showSession = false; stopPreview() })
+                if (notes.isNotEmpty()) DesignerButton("Design-time notes", onClick = { showSession = false; showDiagnostics = true })
+            }
         }
         if (showDiagnostics) PreviewPopup("Preview details", popupWidth, popupHeight, { showDiagnostics = false }) {
             Text(error ?: status)
@@ -1230,44 +1238,6 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
     }
 }
 
-@Composable
-internal fun PreviewAction(label: String, icon: String, enabled: Boolean = true, selected: Boolean? = null, action: () -> Unit) {
-    Tooltip(tooltip = { Text(label) }) {
-        // Some IDE themes use the panel background for selected icon buttons.
-        // A theme-derived outline keeps persistent selection visible separately
-        // from the transient hover background (including High Contrast).
-        var focused by remember { mutableStateOf(false) }
-        val modifier = Modifier.size(28.dp).onFocusChanged { focused = it.isFocused }
-            .then(if (focused || selected == true) Modifier.border(
-            if (focused) 2.dp else 1.dp, JewelTheme.globalColors.outlines.focused,
-            androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) else Modifier)
-            .semantics { contentDescription = label }
-        val key = PathIconKey("icons/preview/$icon.svg", WinUIXamlPreviewEditorProvider::class.java)
-        if (selected == null) IconButton(onClick = action, enabled = enabled, modifier = modifier) {
-            Icon(key, null, Modifier.size(16.dp).then(if (enabled) Modifier else Modifier.alpha(.4f)))
-        } else SelectableIconButton(selected = selected, onClick = action, enabled = enabled, modifier = modifier) {
-            Icon(key, null, Modifier.size(16.dp).then(if (enabled) Modifier else Modifier.alpha(.4f)))
-        }
-    }
-}
-
-@Composable
-private fun PreviewPopup(title: String, width: androidx.compose.ui.unit.Dp, maxHeight: androidx.compose.ui.unit.Dp,
-    close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Popup(alignment = Alignment.Center, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
-        Column(Modifier.width(width).heightIn(max = maxHeight)
-            .background(JewelTheme.globalColors.panelBackground)
-            .border(1.dp, if (JewelTheme.isDark) Color(0xFF55575A) else Color(0xFFC9CDD3)).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f))
-                PreviewAction("Close $title", "close", action = close)
-            }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
-        }
-    }
-}
 @OptIn(ExperimentalJewelApi::class)
 @Composable
 private fun VisualTree(nodes: List<WinUIXamlVisualNode>, selected: List<Int>, select: (List<Int>) -> Unit, modifier: Modifier) {

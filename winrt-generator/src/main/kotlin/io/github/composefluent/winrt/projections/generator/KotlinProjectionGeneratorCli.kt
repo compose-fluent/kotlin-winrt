@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.projections.generator
 
-import io.github.composefluent.winrt.metadata.WinRTMetadataLoader
+import io.github.composefluent.winrt.metadata.WinRTMetadataSourceResolver
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WindowsSdkRootDiscovery
@@ -17,7 +18,8 @@ import kotlin.streams.asSequence
 fun main(args: Array<String>) {
     val options = KotlinProjectionGeneratorOptions.parse(args.toList())
     val metadataSources = options.metadataSources.ifEmpty { listOf(WinRTMetadataSource.windowsSdk()) }
-    val model = WinRTMetadataLoader.loadSources(metadataSources).filterProjectionSurface(
+    val cache = WinRTMetadataSourceResolver.resolve(metadataSources)
+    val model = cache.load().filterProjectionSurface(
         namespaces = options.namespaces,
         types = options.types,
         excludedNamespaces = options.excludedNamespaces,
@@ -25,6 +27,7 @@ fun main(args: Array<String>) {
         additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
     )
     val fileCount = KotlinProjectionGenerator(
+        documentation = WinRTXmlDocumentation.load(cache.files),
         referenceProjection = options.referenceProjection,
         emitSupportFiles = true,
         projectionContext = WinRTMetadataProjectionContext(

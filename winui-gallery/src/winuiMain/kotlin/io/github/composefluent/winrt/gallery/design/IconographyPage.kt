@@ -84,7 +84,7 @@ internal class IconographyPage : Page() {
     }
 // #endif
 // #if WINUI3
-    private fun TagsItemsView_ItemInvoked(sender: ItemsView?, args: ItemsViewItemInvokedEventArgs?) { requireNotNull(args);
+    private fun TagsItemsView_ItemInvoked(sender: ItemsView?, args: ItemsViewItemInvokedEventArgs) {
         (args.invokedItem as? String)?.let { IconsAutoSuggestBox.text = it }
     }
 // #else
@@ -93,6 +93,6 @@ internal class IconographyPage : Page() {
     }
 // #endif
     companion object {
-        val SelectedItemProperty: DependencyProperty = DependencyProperty.register("SelectedItem", IconData::class, IconographyPage::class, PropertyMetadata(null))!!
+        val SelectedItemProperty: DependencyProperty = DependencyProperty.register<IconographyPage, IconData>("SelectedItem")
     }
 }

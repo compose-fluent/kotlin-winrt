@@ -1259,8 +1259,8 @@ class WindowsToolkitApplicationTest {
         assertContainsAll(packagedSource, "WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets(")
         assertEquals(unpackagedSource, packagedSource)
         assertContainsAll(packagedSource, "WinAppHostConfiguration.fromStagedRuntimeAssets()")
-        assertContainsNone(unpackagedSource, "WindowsAppSdkBootstrap.initialize()")
-        assertContainsNone(packagedSource, "WindowsAppSdkBootstrap.initialize()")
+        assertContainsNone(unpackagedSource, "WinAppHostScope.initialize()")
+        assertContainsNone(packagedSource, "WinAppHostScope.initialize()")
     }
 
     @Test

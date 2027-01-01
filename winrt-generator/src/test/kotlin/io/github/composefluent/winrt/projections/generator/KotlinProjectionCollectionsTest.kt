@@ -606,7 +606,9 @@ class KotlinProjectionCollectionsTest {
         val contents = files.getValue("VectorProvider.kt").contents
         val support = files.combinedContents()
 
-        contents.assertContainsAll("fun items(): MutableList<String>", "val mutableItems: MutableList<String>")
+        contents.assertContainsAll("fun items(): MutableList<String>?", "val mutableItems: MutableList<String>",
+            "WINRT_E_NULL_ABI_RETURN")
+        assertFalse(contents, contents.contains("val mutableItems: MutableList<String>?"))
         assertTrue(contents, contents.memberBody("override fun items").contains("_defaultInterface"))
         assertTrue(contents, contents.memberBody("override val mutableItems").contains("_defaultInterface"))
         support.assertContainsAll("WinRTListProjection.fromAbi(", "WinRTReferenceValueAdapters.string")
@@ -895,8 +897,13 @@ class KotlinProjectionCollectionsTest {
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
         contents.assertContainsAll(
-            "fun widgets(): MutableMap<String, Widget?>?", "val widgetMap: Map<String, Widget?>?",
+            "fun widgets(): MutableMap<String, Widget?>?", "val widgetMap: Map<String, Widget?>",
         )
+        for (name in listOf("IWidgetMapProvider.kt", "WidgetMapProvider.kt")) {
+            val source = filesByName.getValue(name).contents
+            assertFalse(source, source.contains("val widgetMap: Map<String, Widget?>?"))
+            source.assertContainsAll("val widgetMap: Map<String, Widget?>", "WINRT_E_NULL_ABI_RETURN")
+        }
         assertEquals(2, contents.projectionCallSiteCount())
         supportContents.assertContainsAll(
             "WinRTDictionaryProjection.fromAbi", "WinRTReadOnlyDictionaryProjection.fromAbi",

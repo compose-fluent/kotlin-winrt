@@ -3,6 +3,8 @@ package io.github.composefluent.winrt.projections.generator
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
+import com.squareup.kotlinpoet.ParameterizedTypeName
+import com.squareup.kotlinpoet.TypeName
 
 internal fun KotlinProjectionRenderer.buildAbiCallPlan(
     binding: KotlinProjectionInstanceMemberBinding,
@@ -82,8 +84,9 @@ private fun String.rawProjectionTypeName(): String =
 internal fun KotlinProjectionRenderer.delegateFromBorrowedAbiCode(
     binding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
+    handler: TypeName? = null,
 ): CodeBlock {
-    staticDelegateFromBorrowedAbiCode(binding, pointerExpression)?.let { return it }
+    staticDelegateFromBorrowedAbiCode(binding, pointerExpression, handler)?.let { return it }
     val delegateType = requireNotNull(projectedClassName(binding)) {
         "Delegate ${binding.describeAbiKind()} has no renderable projected class."
     }
@@ -98,7 +101,7 @@ internal fun KotlinProjectionRenderer.delegateFromBorrowedAbiCode(
         if (index > 0) {
             typeArguments.add(", ")
         }
-        typeArguments.add("%T", resolveValueTypeName(typeArgument))
+        typeArguments.add("%T", (handler as? ParameterizedTypeName)?.typeArguments?.get(index) ?: resolveValueTypeName(typeArgument))
     }
     return CodeBlock.of(
         """

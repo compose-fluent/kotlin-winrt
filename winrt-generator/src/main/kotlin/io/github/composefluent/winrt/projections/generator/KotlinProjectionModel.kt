@@ -158,6 +158,7 @@ internal val IID_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime",
 internal val IUNKNOWN_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IUnknownReference")
 internal val IINSPECTABLE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IInspectableReference")
 internal val IWINRT_OBJECT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IWinRTObject")
+internal val WINRT_REF_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTRef")
 internal val WINRT_OUT_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTOut")
 internal val KNOWN_HRESULTS_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "KnownHResults")
 internal val MARSHALER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "Marshaler")
@@ -403,6 +404,9 @@ data class KotlinTypeProjectionPlan(
     val useWinUIXamlTypeRedirects: Boolean = false,
     internal val omittedInterfaces: Set<String> = emptySet(),
 ) {
+    internal var removals: KotlinProjectionRemovals? = null
+    internal val removedSlots get() = removals?.slots.orEmpty()
+
     internal val openShell by lazy(LazyThreadSafetyMode.PUBLICATION) { requiresOpenRuntimeClassShell() }
     internal val omitted get() = type.qualifiedName in omittedInterfaces
 

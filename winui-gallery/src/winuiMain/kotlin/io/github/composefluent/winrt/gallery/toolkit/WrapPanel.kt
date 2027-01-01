@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under the MIT license.
 package io.github.composefluent.winrt.gallery.toolkit
 
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
 import windows.foundation.*
@@ -33,7 +32,7 @@ internal class WrapPanel : Panel() {
     private fun size(u: Double,v: Double): Size = if (Orientation == microsoft.ui.xaml.controls.Orientation.Horizontal) Size(u.toFloat(),v.toFloat()) else Size(v.toFloat(),u.toFloat())
     override fun measureOverride(availableSize: Size): Size {
         val available = Size(max(0.0,availableSize.width-Padding.left-Padding.right).toFloat(),max(0.0,availableSize.height-Padding.top-Padding.bottom).toFloat())
-        children!!.forEach { it!!.measure(available) }
+        children.forEach { it!!.measure(available) }
         return UpdateRows(availableSize)
     }
     override fun arrangeOverride(finalSize: Size): Size {
@@ -50,16 +49,16 @@ internal class WrapPanel : Panel() {
     private fun UpdateRows(available: Size): Size {
         rows.clear()
         val start = uv(Padding.left,Padding.top); val end = uv(Padding.right,Padding.bottom)
-        if (children!!.isEmpty()) return size(start.first+end.first,start.second+end.second)
+        if (children.isEmpty()) return size(start.first+end.first,start.second+end.second)
         val parent = uv(available.width.toDouble(),available.height.toDouble()); val spacing = uv(HorizontalSpacing,VerticalSpacing)
         var u = start.first; var v = start.second; var row = Row(); var requiredU = 0.0
-        children!!.forEachIndexed { index,child ->
+        children.forEachIndexed { index,child ->
             if (child!!.visibility != Visibility.Collapsed) {
                 val desired = uv(child.desiredSize.width.toDouble(),child.desiredSize.height.toDouble())
                 if (desired.first+u+end.first > parent.first || u >= parent.first) {
                     u = start.first; v += row.height+spacing.second; rows.add(row); row = Row()
                 }
-                val width = if (index == children!!.lastIndex && StretchChild == io.github.composefluent.winrt.gallery.toolkit.StretchChild.Last && parent.first.isFinite()) parent.first-u else desired.first
+                val width = if (index == children.lastIndex && StretchChild == io.github.composefluent.winrt.gallery.toolkit.StretchChild.Last && parent.first.isFinite()) parent.first-u else desired.first
                 row.children.add(Placement(child,u,v,width)); row.height = max(row.height,desired.second)
                 u += width+spacing.first; requiredU = max(requiredU,u)
             }
@@ -71,11 +70,10 @@ internal class WrapPanel : Panel() {
         return size(requiredU+end.first,requiredV+last.height+end.second)
     }
     companion object {
-        private val changed = PropertyChangedCallback { value,_ -> checkNotNull(value).asWinRT<WrapPanel>().apply { invalidateMeasure(); invalidateArrange() } }
-        val HorizontalSpacingProperty: DependencyProperty = DependencyProperty.register("HorizontalSpacing",Double::class,WrapPanel::class,PropertyMetadata(0.0,changed))!!
-        val VerticalSpacingProperty: DependencyProperty = DependencyProperty.register("VerticalSpacing",Double::class,WrapPanel::class,PropertyMetadata(0.0,changed))!!
-        val OrientationProperty: DependencyProperty = DependencyProperty.register("Orientation",microsoft.ui.xaml.controls.Orientation::class,WrapPanel::class,PropertyMetadata(microsoft.ui.xaml.controls.Orientation.Horizontal,changed))!!
-        val PaddingProperty: DependencyProperty = DependencyProperty.register("Padding",Thickness::class,WrapPanel::class,PropertyMetadata(Thickness(0.0,0.0,0.0,0.0),changed))!!
-        val StretchChildProperty: DependencyProperty = DependencyProperty.register("StretchChild",io.github.composefluent.winrt.gallery.toolkit.StretchChild::class,WrapPanel::class,PropertyMetadata(io.github.composefluent.winrt.gallery.toolkit.StretchChild.None,changed))!!
+        val HorizontalSpacingProperty: DependencyProperty = DependencyProperty.register<WrapPanel, Double>("HorizontalSpacing", 0.0) { invalidateMeasure(); invalidateArrange() }
+        val VerticalSpacingProperty: DependencyProperty = DependencyProperty.register<WrapPanel, Double>("VerticalSpacing", 0.0) { invalidateMeasure(); invalidateArrange() }
+        val OrientationProperty: DependencyProperty = DependencyProperty.register<WrapPanel, microsoft.ui.xaml.controls.Orientation>("Orientation", microsoft.ui.xaml.controls.Orientation.Horizontal) { invalidateMeasure(); invalidateArrange() }
+        val PaddingProperty: DependencyProperty = DependencyProperty.register<WrapPanel, Thickness>("Padding", Thickness(0.0)) { invalidateMeasure(); invalidateArrange() }
+        val StretchChildProperty: DependencyProperty = DependencyProperty.register<WrapPanel, io.github.composefluent.winrt.gallery.toolkit.StretchChild>("StretchChild", io.github.composefluent.winrt.gallery.toolkit.StretchChild.None) { invalidateMeasure(); invalidateArrange() }
     }
 }

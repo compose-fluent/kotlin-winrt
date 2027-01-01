@@ -54,6 +54,8 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     abstract val compilerDirectory: DirectoryProperty
     @get:Internal
     abstract val genXbfDirectory: DirectoryProperty
+    @get:Input abstract val hostArch: Property<String>
+    init { hostArch.convention(xamlHostArch()) }
     // references.txt records absolute paths, including manually supplied references.
     @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
     val inputReferenceFiles get() = objects.xamlReferenceFiles(preparedMetadataManifest, referenceFiles, referenceManifests)
@@ -63,7 +65,7 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
     val inputGenXbfDirectory get() = genXbfDirectory.map { it.asFile }.orElse(inputReferenceFiles.elements.map { references ->
         if (xamlFramework.get() == XamlFramework.UWP) {
-            return@map findUWPGenXbfDirectory(references.map { it.asFile }, resolvedWindowsSdkVersion())
+            return@map findUWPGenXbfDirectory(references.map { it.asFile }, resolvedWindowsSdkVersion(), hostArch.get())
         }
         // Keep the restore producer edge when GenXbf comes from compiler-only
         // package references rather than the projection metadata manifest.
@@ -72,8 +74,8 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val winui = winuiReferences.singleOrNull()
             ?: error("Kotlin XAML requires one resolved Microsoft.UI.Xaml.winmd reference; found ${winuiReferences.size}: ${winuiReferences.joinToString()}.")
         winui.parentFile.parentFile.resolve("tools").also { tools ->
-            require(File(tools, "x64/GenXbf.dll").isFile) {
-                "The selected WinUI package has no x64 GenXbf.dll at $tools; configure windows.xaml.genXbfDirectory."
+            require(File(tools, "${xamlArchDirectory(hostArch.get())}/GenXbf.dll").isFile) {
+                "The selected WinUI package has no ${hostArch.get()} GenXbf.dll at $tools; configure windows.xaml.genXbfDirectory."
             }
         }
     })
@@ -126,12 +128,12 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         implementationFile.get().asFile.delete()
         File(output, "state.xml").delete()
         val compiler = compilerDirectory.get().asFile
-        val compilerManifest = validateXamlCompilerPackage(compiler.toPath())
+        val compilerManifest = validateXamlCompilerPackage(compiler.toPath(), expectedHostArch = hostArch.get())
         validateXamlCompilerHost(compilerManifest)
         val references = inputReferenceFiles.files
         val genXbf = inputGenXbfDirectory.get()
         validateXamlCompilerFramework(compilerManifest, xamlFramework.get(), references,
-            genXbf, windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion())
+            genXbf, windowsAppSdkVersion.orNull, resolvedWindowsSdkVersion(), logger)
         val roots = sourceRoots.files.filter { it.isDirectory }.sortedBy { it.absolutePath }
         val sources = linkedMapOf<String, File>()
         roots.forEach { root -> root.walkTopDown().filter { it.isFile && it.extension.equals("xaml", true) }.forEach { file ->

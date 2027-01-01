@@ -10,6 +10,26 @@ import org.junit.Test
 import java.nio.file.Files
 
 class NativeProjectionRecipeTest {
+    @Test fun sliced_enum_registration_only_shares_its_array_with_demanded_helpers() {
+        val state = WinRTTypeDefinition("App", "State", WinRTTypeKind.Enum,
+            enumUnderlyingType = WinRTIntegralType.Int32,
+            enumMembers = listOf(WinRTEnumMemberDefinition("Off", 0u), WinRTEnumMemberDefinition("On", 1u)))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(state))))
+        fun source(vararg members: String) = KotlinProjectionGenerator(
+            nativeStaticMemberDemand = members.map { "App.State\t$it" }.toSet(),
+        ).generate(model).single { it.relativePath == "app/State.kt" }.contents
+        val unused = source()
+        assertTrue(unused, "enumEntries = arrayOf(Off, On)" in unused)
+        assertFalse("val enumEntries:" in unused || "fun valueOfOrNull(" in unused || "val entries:" in unused)
+        val entries = source("entries")
+        assertTrue("val entries:" in entries && "fun valueOfOrNull(" !in entries)
+        val lookup = source("valueOfOrNull")
+        assertTrue("fun valueOfOrNull(" in lookup && "val entries:" !in lookup)
+        val both = source("*")
+        assertTrue("val entries:" in both && "fun valueOfOrNull(" in both)
+        assertEquals(1, Regex("arrayOf\\(").findAll(both).count())
+    }
+
     @Test fun diagnostic_files_follow_only_retained_members_and_never_change_implementation_output() {
         val owner = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555574"), methods = listOf(

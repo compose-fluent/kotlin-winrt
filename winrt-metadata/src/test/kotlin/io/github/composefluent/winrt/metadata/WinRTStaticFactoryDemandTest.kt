@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WinRTStaticFactoryDemandTest {
+    @Test fun implementation_skips_reader_only_attributes_but_keeps_contracts_and_explicit_references() {
+        val metadata = "Windows.Foundation.Metadata"
+        val guid = WinRTTypeDefinition(metadata, "GuidAttribute", WinRTTypeKind.RuntimeClass)
+        val api = WinRTTypeDefinition(metadata, "ApiContractAttribute", WinRTTypeKind.RuntimeClass)
+        val custom = WinRTTypeDefinition("App", "TagAttribute", WinRTTypeKind.RuntimeClass)
+        val owner = WinRTTypeDefinition("App", "Widget", WinRTTypeKind.RuntimeClass,
+            customAttributes = listOf(guid, api, custom).map { WinRTCustomAttributeDefinition(it.qualifiedName) })
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(custom, owner)),
+            WinRTNamespace(metadata, listOf(guid, api))))
+        val roots = setOf(owner.qualifiedName)
+        val names = model.typesByQualifiedName.keys
+        assertEquals(names, model.projectionClosureForUsage(roots).contracts.typesByQualifiedName.keys)
+        assertEquals(names - guid.qualifiedName, model.projectionTypeNamesForUsage(roots))
+        assertEquals(names, model.projectionTypeNamesForUsage(roots + guid.qualifiedName))
+        val parents = model.traceProjectionDependencies(roots) { _, _, _, _ -> }
+        assertEquals(model.projectionDependencyParents(roots), parents)
+        assertEquals(model.projectionTypeNamesForUsage(roots), roots + parents.keys)
+    }
+
     @Test fun a_closed_default_interface_only_attributes_the_interface_itself_to_the_default_slot() {
         val api = WinRTTypeDefinition("App", "IVector", WinRTTypeKind.Interface, genericParameterCount = 1)
         val item = WinRTTypeDefinition("App", "Item", WinRTTypeKind.RuntimeClass)

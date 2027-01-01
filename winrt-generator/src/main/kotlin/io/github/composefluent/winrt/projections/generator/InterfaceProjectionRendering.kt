@@ -12,7 +12,6 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionRenderer.InterfaceNativeProjectionEventSourceBinding
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionRenderer.InterfaceProjectionReferences
@@ -47,9 +46,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceNativeProjection(
         .addSuperclassConstructorParameter("nativeObject")
         .addSuperclassConstructorParameter(nativeProjectionTypeHandle)
     if (genericTypeArguments.isEmpty()) {
-        repeat(plan.type.genericParameterCount) { index ->
-            builder.addTypeVariable(TypeVariableName("T$index"))
-        }
+        builder.addTypeVariables(plan.type.projectedTypeVariables())
     }
     val references = InterfaceProjectionReferences(builder, plan)
     for (binding in collectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)) {
@@ -109,7 +106,7 @@ internal fun KotlinProjectionRenderer.renderInterfaceNativeProjection(
         interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
             .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { method ->
             val renderedMethod = if (method.genericParameterCount > 0) {
-                renderStubMethod(method.substituteInterfaceArguments(proxyBinding.genericArguments), override = true)
+                renderStubMethod(interfaceType.qualifiedName, method.substituteInterfaceArguments(proxyBinding.genericArguments), override = true)
             } else {
                 renderInterfaceProxyMethod(
                     slotInterfaceType = interfaceType,

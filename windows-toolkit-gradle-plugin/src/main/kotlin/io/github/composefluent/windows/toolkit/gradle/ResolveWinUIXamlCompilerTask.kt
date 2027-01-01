@@ -16,6 +16,8 @@ import java.util.zip.ZipInputStream
 
 @DisableCachingByDefault(because = "Downloads a pinned tool package into a checksum-verified local cache")
 abstract class ResolveWinUIXamlCompilerTask : DefaultTask() {
+    @get:Input abstract val hostArch: Property<String>
+    init { hostArch.convention(xamlHostArch()) }
     @get:Input abstract val compilerVersion: Property<String>
     @get:Input abstract val archiveUrl: Property<String>
     @get:Input abstract val archiveSha256: Property<String>
@@ -37,10 +39,7 @@ abstract class ResolveWinUIXamlCompilerTask : DefaultTask() {
                 "Set windows.xaml.archiveSha256 (-PkotlinWinRT.xaml.sha256), or configure " +
                 "windows.xaml.compilerDirectory with a local compiler package."
         }
-        require(System.getProperty("os.name").startsWith("Windows") &&
-            System.getProperty("os.arch").lowercase() in setOf("amd64", "x86_64")) {
-            "Kotlin XamlCompiler currently requires a Windows x64 build host."
-        }
+        require(System.getProperty("os.name").startsWith("Windows")) { "Kotlin XamlCompiler requires Windows." }
         val cache = cacheDirectory.get().asFile.toPath().resolve(hash)
         withWinRTCacheLock(cache.resolve("download.lock")) {
             val archive = cache.resolve("compiler.zip")
@@ -56,7 +55,7 @@ abstract class ResolveWinUIXamlCompilerTask : DefaultTask() {
                     Files.move(temporary, archive, StandardCopyOption.REPLACE_EXISTING)
                 } finally { Files.deleteIfExists(temporary) }
             }
-            extractXamlCompiler(archive, outputDirectory.get().asFile.toPath(), version)
+            extractXamlCompiler(archive, outputDirectory.get().asFile.toPath(), version, hostArch.get())
         }
     }
 }
@@ -70,7 +69,7 @@ internal fun xamlSha256(path: Path): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-internal fun extractXamlCompiler(archive: Path, target: Path, version: String) {
+internal fun extractXamlCompiler(archive: Path, target: Path, version: String, expectedHostArch: String = xamlHostArch()) {
     val absoluteTarget = target.toAbsolutePath().normalize()
     Files.createDirectories(absoluteTarget.parent)
     val extraction = Files.createTempDirectory(absoluteTarget.parent, ".xamlc-")
@@ -87,7 +86,7 @@ internal fun extractXamlCompiler(archive: Path, target: Path, version: String) {
                 zip.closeEntry()
             }
         }
-        validateXamlCompilerPackage(extraction, version)
+        validateXamlCompilerPackage(extraction, version, expectedHostArch)
         if (Files.exists(absoluteTarget)) GradleFileOperations.deleteDirectory(absoluteTarget)
         Files.move(extraction, absoluteTarget)
     } finally {
@@ -95,12 +94,13 @@ internal fun extractXamlCompiler(archive: Path, target: Path, version: String) {
     }
 }
 
-internal fun validateXamlCompilerPackage(root: Path, version: String? = null): JsonObject {
+internal fun validateXamlCompilerPackage(root: Path, version: String? = null, expectedHostArch: String = xamlHostArch()): JsonObject {
+    xamlArchDirectory(expectedHostArch)
     val manifest = Json.parseToJsonElement(Files.readString(root.resolve("kotlin-xamlc.json")).removePrefix("\uFEFF")).jsonObject
-    require(manifest["schemaVersion"]?.jsonPrimitive?.int == 1 && manifest["protocolVersion"]?.jsonPrimitive?.int in 1..3) {
+    require(manifest["schemaVersion"]?.jsonPrimitive?.int == 1 && manifest["protocolVersion"]?.jsonPrimitive?.int in 3..4) {
         "Unsupported Kotlin XamlCompiler package or protocol version."
     }
-    require((version == null || manifest["version"]?.jsonPrimitive?.content == version) && manifest["host"]?.jsonPrimitive?.content == "win-x64") {
+    require((version == null || manifest["version"]?.jsonPrimitive?.content == version) && manifest["host"]?.jsonPrimitive?.content == expectedHostArch) {
         "XamlCompiler package version or host mismatch."
     }
     require(manifest["executable"]?.jsonPrimitive?.content == "XamlCompiler.exe") { "Unexpected XamlCompiler entry point." }
@@ -112,33 +112,30 @@ internal fun validateXamlCompilerPackage(root: Path, version: String? = null): J
             "XamlCompiler package file checksum mismatch: $name"
         }
     }
-    if (manifest["protocolVersion"]?.jsonPrimitive?.int in 2..3) {
-        val execution = manifest.getValue("execution").jsonObject
-        require(execution["kind"]?.jsonPrimitive?.content == "executable" &&
-            execution["arguments"]?.jsonArray?.map { it.jsonPrimitive.content } == listOf("input.json", "output.json")) {
-            "Unsupported Kotlin XamlCompiler execution contract."
-        }
-        val runtime = manifest.getValue("runtime").jsonObject
-        require(runtime["kind"]?.jsonPrimitive?.content == "net-framework" &&
-            runtime["minimumRelease"]?.jsonPrimitive?.intOrNull != null) {
-            "Unsupported Kotlin XamlCompiler runtime contract."
-        }
-        require(manifest["compatibility"] is JsonObject && manifest["features"] is JsonArray) {
-            "XamlCompiler protocol requires compatibility and feature declarations."
-        }
-        require(manifest["protocolVersion"]?.jsonPrimitive?.int != 3 ||
-            manifest.getValue("features").jsonArray.any { it.jsonPrimitive.content == "properties" }) {
-            "XamlCompiler protocol 3 requires x:Properties support."
-        }
+    require(manifest["compatibility"]?.jsonObject?.get("genXbfHost")?.jsonPrimitive?.content == expectedHostArch) {
+        "XamlCompiler GenXbf host mismatch. Expected $expectedHostArch."
+    }
+    val execution = manifest.getValue("execution").jsonObject
+    require(execution["kind"]?.jsonPrimitive?.content == "executable" &&
+        execution["arguments"]?.jsonArray?.map { it.jsonPrimitive.content } == listOf("input.json", "output.json")) {
+        "Unsupported Kotlin XamlCompiler execution contract."
+    }
+    val runtime = manifest.getValue("runtime").jsonObject
+    require(runtime["kind"]?.jsonPrimitive?.content == "net-framework" &&
+        runtime["minimumRelease"]?.jsonPrimitive?.intOrNull != null) {
+        "Unsupported Kotlin XamlCompiler runtime contract."
+    }
+    require(manifest["compatibility"] is JsonObject && manifest["features"] is JsonArray) {
+        "XamlCompiler protocol requires compatibility and feature declarations."
+    }
+    require(manifest.getValue("features").jsonArray.any { it.jsonPrimitive.content == "properties" }) {
+        "XamlCompiler protocol 3 or 4 requires x:Properties support."
     }
     return manifest
 }
 
 internal fun validateXamlCompilerHost(manifest: JsonObject) {
-    require(System.getProperty("os.name").startsWith("Windows") &&
-        System.getProperty("os.arch").lowercase() in setOf("amd64", "x86_64")) {
-        "Kotlin XamlCompiler requires a Windows x64 build host."
-    }
+    require(System.getProperty("os.name").startsWith("Windows")) { "Kotlin XamlCompiler requires Windows." }
     val runtime = manifest["runtime"]?.jsonObject ?: return
     val required = runtime.getValue("minimumRelease").jsonPrimitive.int
     val process = ProcessBuilder("reg.exe", "query", "HKLM\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full",

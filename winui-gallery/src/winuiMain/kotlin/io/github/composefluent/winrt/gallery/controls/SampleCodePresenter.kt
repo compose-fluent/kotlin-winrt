@@ -59,7 +59,7 @@ internal class SampleCodePresenter : UserControl() {
         val palette = if (actualTheme == ElementTheme.Dark) KotlinCodePalette.Dark else KotlinCodePalette.Light
         val highContrast = AccessibilitySettings().highContrast
         var start = 0
-        document.spans.forEach { span -> text.inlines!!.add(Run().apply { this.text = document.source.substring(start, span.end); foreground = if (highContrast) GalleryTheme.brush("TextFillColorPrimaryBrush") else brush(palette.style(span.kind).foreground); fontStyle = if (palette.style(span.kind).italic) FontStyle.Italic else FontStyle.Normal }); start = span.end }
+        document.spans.forEach { span -> text.inlines.add(Run().apply { this.text = document.source.substring(start, span.end); foreground = if (highContrast) GalleryTheme.brush("TextFillColorPrimaryBrush") else brush(palette.style(span.kind).foreground); fontStyle = if (palette.style(span.kind).italic) FontStyle.Italic else FontStyle.Normal }); start = span.end }
         CodePresenter.content = text
         text.selectionChanged.add { _, _ -> CopyButtonBorder.visibility = if (IsCopyButtonVisible && text.selectedText.isEmpty()) Visibility.Visible else Visibility.Collapsed }
         Substitutions.filterNot(subscriptions::containsKey).forEach { value -> val listener: () -> Unit = { Refresh() }; subscriptions[value] = listener; value.addValueChanged(listener) }
@@ -82,9 +82,9 @@ internal class SampleCodePresenter : UserControl() {
         bar.scroll.add { _, _ -> CopyButtonBorder.visibility = Visibility.Collapsed; timer.stop(); timer.start() }
     }
     companion object {
-        val CodeProperty: DependencyProperty = DependencyProperty.register("Code", String::class, SampleCodePresenter::class, PropertyMetadata(""))!!
-        val CodeSourceFileProperty: DependencyProperty = DependencyProperty.register("CodeSourceFile", String::class, SampleCodePresenter::class, PropertyMetadata(""))!!
-        val SampleTypeProperty: DependencyProperty = DependencyProperty.register("SampleType", String::class, SampleCodePresenter::class, PropertyMetadata("XAML"))!!
-        val IsCopyButtonVisibleProperty: DependencyProperty = DependencyProperty.register("IsCopyButtonVisible", Boolean::class, SampleCodePresenter::class, PropertyMetadata(true))!!
+        val CodeProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("Code", "")
+        val CodeSourceFileProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("CodeSourceFile", "")
+        val SampleTypeProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, String>("SampleType", "XAML")
+        val IsCopyButtonVisibleProperty: DependencyProperty = DependencyProperty.register<SampleCodePresenter, Boolean>("IsCopyButtonVisible", true)
     }
 }

@@ -71,10 +71,12 @@ val generateCallSiteIntegrationSources by tasks.registering(Test::class) {
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     filter.includeTestsMatching("*.KotlinScalarCallSiteSourceTest.scalar_conversions_and_storage_are_lowered_from_generated_markers")
+    filter.includeTestsMatching("*.KotlinScalarCallSiteSourceTest.reference_cells_round_trip_through_generated_outbound_and_ccw_code")
     filter.includeTestsMatching("*.KotlinGuidCallSiteSourceTest.guid_input_and_return_use_ir_marshaling")
     filter.includeTestsMatching("*.KotlinHStringCallSiteSourceTest.hstring_input_and_return_use_ir_marshaling")
     filter.includeTestsMatching("*.KotlinSharedCallSiteInputTest.generated_shared_inputs_preserve_null_disposal_and_enum_bits")
     filter.includeTestsMatching("*.KotlinDelegateInboundSourceTest.closed_scalar_delegates_use_typed_inbound_entries")
+    filter.includeTestsMatching("*.KotlinProjectionSemanticsTest.metadata_declarations_compile_on_both_runtime_targets")
     val outputDirectory = layout.buildDirectory.dir("generated/callsite-integration")
     outputs.dir(outputDirectory).withPropertyName("generatedCallSiteSources")
     systemProperty("winrt.callsite.integration.output", outputDirectory.get().asFile.absolutePath)

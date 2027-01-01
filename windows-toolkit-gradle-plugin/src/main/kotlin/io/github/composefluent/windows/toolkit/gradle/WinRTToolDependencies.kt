@@ -363,4 +363,4 @@ internal fun kotlinWinRTCodeSourceFile(typeName: String): File? =
 
 private fun kotlinWinRTPluginVersion(): String =
     KotlinWindowsToolkitPlugin::class.java.`package`.implementationVersion
-        ?: "0.1.0-SNAPSHOT"
+        ?: "0.2.0-SNAPSHOT"

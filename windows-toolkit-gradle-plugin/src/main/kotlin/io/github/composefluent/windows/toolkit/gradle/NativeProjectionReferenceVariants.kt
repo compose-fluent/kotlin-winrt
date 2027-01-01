@@ -101,8 +101,11 @@ internal fun configureNativeProjectionReferenceVariants(
         }
     }
     project.pluginManager.withPlugin("maven-publish") {
+        val publicationName = project.nativePublicationName(target)
+        val archive = publicationName == "kotlinMultiplatform"
+        if (archive && !hasBusinessArtifact) project.archiveProjectionHeader(referenceFile)
         project.extensions.getByType(PublishingExtension::class.java).publications
-            .withType(MavenPublication::class.java).matching { it.name == target.name }.configureEach { publication ->
+            .withType(MavenPublication::class.java).matching { it.name == publicationName }.configureEach { publication ->
                 businessReferenceFile?.let { file -> publication.artifact(file) {
                     it.classifier = "winrt-main-reference"
                     it.extension = "klib"
@@ -113,7 +116,7 @@ internal fun configureNativeProjectionReferenceVariants(
                 }
                 // KGP already publishes the classified contract for business libraries.
                 // Pure SDKs promote it to the primary artifact and need the named alias.
-                if (!referenceIsComponentArtifact) publication.artifact(referenceFile) {
+                if (archive || !referenceIsComponentArtifact) publication.artifact(referenceFile) {
                     it.classifier = "winrt-projection-reference"
                     it.extension = "klib"
                     it.builtBy(reference.compileTaskProvider)
@@ -151,40 +154,27 @@ internal fun addNativeReferenceMetadataVariant(
 ) {
     val document = Json.parseToJsonElement(metadata.readText()).jsonObject
     check(document["formatVersion"]?.jsonPrimitive?.content == "1.1") { "Unsupported Gradle module metadata format: $metadata" }
-    val variants = document.getValue("variants").jsonArray
-    val original = variants.map { it.jsonObject }.single { variant ->
-        val attributes = variant["attributes"]?.jsonObject
-        attributes?.get("org.jetbrains.kotlin.platform.type")?.jsonPrimitive?.content == "native" &&
-            attributes["org.gradle.usage"]?.jsonPrimitive?.content == "kotlin-api" &&
-            WINRT_NATIVE_PROJECTION_ARTIFACT.name !in attributes && variant["files"] != null
-    }
+    val original = document.mingwApi()
     val file = nativeModuleArtifact(reference, artifactName)
-    // KGP may snapshot main before the standalone projection artifact is added.
-    // Keep only the real business KLIB and add the independently compiled contract.
-    // Pure SDK owners have no main output; never hash or request a full implementation.
-    val published = JsonObject(original + ("files" to JsonArray(
-        original.getValue("files").jsonArray.filter {
-            businessReference != null &&
-                (it.jsonObject["url"]?.jsonPrimitive?.content ?: it.jsonObject.getValue("name").jsonPrimitive.content) == businessName
-        } + file)))
-    val variantName = original.getValue("name").jsonPrimitive.content + "-winrt-reference"
-    val contract = JsonObject(published.toMutableMap().apply {
-        put("name", JsonPrimitive(variantName))
-        put("attributes", JsonObject(original.getValue("attributes").jsonObject +
-            (WINRT_NATIVE_PROJECTION_ARTIFACT.name to JsonPrimitive("reference"))))
-        put("files", JsonArray(published.getValue("files").jsonArray.map {
-            val name = it.jsonObject["url"]?.jsonPrimitive?.content ?: it.jsonObject.getValue("name").jsonPrimitive.content
-            when {
-                businessReference != null && name == businessName -> nativeModuleArtifact(businessReference, businessReferenceName)
-                else -> it
+    val headers = listOfNotNull(businessReference?.let { nativeModuleArtifact(it, businessReferenceName) }, file)
+    val contract = original.withNativeFiles("reference", headers)
+    val published = when {
+        // The promoted projection is already the only platform KLIB in the archive.
+        original.isKotlinArchive() && businessReference == null -> listOf(original)
+        original.isKotlinArchive() -> document.archiveWithSupplement(original, "header", listOf(file))
+        else -> {
+            // KGP may snapshot main before the standalone projection artifact is added.
+            val business = original.getValue("files").jsonArray.filter {
+                businessReference != null && it.moduleFileName() == businessName
             }
-        }))
-    })
-    val result = JsonObject(document + ("variants" to JsonArray(variants.filterNot {
-        it.jsonObject.getValue("name").jsonPrimitive.content == variantName
-    }.map { if (it == original) published else it } + contract)))
-    metadata.writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), result) + "\n")
+            listOf(JsonObject(original + ("files" to JsonArray(business + file))))
+        }
+    }
+    document.writeNativeVariants(metadata, published + contract)
 }
+
+internal fun JsonElement.moduleFileName(): String =
+    (jsonObject["url"] ?: jsonObject.getValue("name")).jsonPrimitive.content
 
 internal fun nativeModuleArtifact(artifact: File, name: String): JsonObject {
     val bytes = artifact.readBytes()

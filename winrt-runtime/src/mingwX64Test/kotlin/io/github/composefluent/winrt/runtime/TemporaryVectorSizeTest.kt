@@ -23,9 +23,17 @@ private class VectorGetterFixture(override val nativeObject: ComObjectReference)
         readerProvider = "io.github.composefluent.winrt.runtime.IntVectorFixtureMetadata.reader")
     val items: MutableList<Int>? get() = mutableListOf(17)
 
+    @get:WinRTMappedVectorResultGetter(slot = 6, view = false,
+        readerProvider = "io.github.composefluent.winrt.runtime.IntVectorFixtureMetadata.reader")
+    val requiredItems: MutableList<Int> get() = mutableListOf(17)
+
     @get:WinRTMappedVectorResultGetter(slot = 6, view = true,
         readerProvider = "io.github.composefluent.winrt.runtime.IntVectorFixtureMetadata.viewReader")
     val view: List<Int>? get() = listOf(17)
+
+    @get:WinRTMappedVectorResultGetter(slot = 6, view = true,
+        readerProvider = "io.github.composefluent.winrt.runtime.IntVectorFixtureMetadata.viewReader")
+    val requiredView: List<Int> get() = listOf(17)
 
     @get:WinRTVectorResultGetter(slot = 6, iid = intVectorIid, view = false)
     val legacyItems: MutableList<Int>? get() = mutableListOf(17)
@@ -79,6 +87,9 @@ class TemporaryVectorSizeTest {
                         val expected = inside
                         inside = -1
                         assertEquals(12, requireNotNull(VectorGetterFixture(owner).view).size)
+                        assertEquals(expected, inside)
+                        inside = -1
+                        assertEquals(12, VectorGetterFixture(owner).requiredView.size)
                         assertEquals(expected, inside)
                     }
                     assertEquals(initial, view.currentReferenceCount())
@@ -135,11 +146,17 @@ class TemporaryVectorSizeTest {
                     assertEquals(2, getCalls)
                     assertEquals(2, sizeCalls)
                     assertEquals(initial, vector.currentReferenceCount())
+                    assertEquals(8, fixture.requiredItems.size)
+                    assertEquals(3, getCalls)
+                    assertEquals(3, sizeCalls)
+                    assertEquals(initial, vector.currentReferenceCount())
 
                     hasVector = false
                     assertFailsWith<IllegalArgumentException> { requireNotNull(fixture.items).size }
                     assertFailsWith<IllegalStateException> { checkNotNull(fixture.items).size }
-                    assertEquals(2, sizeCalls)
+                    assertEquals("WINRT_E_NULL_ABI_RETURN",
+                        assertFailsWith<IllegalStateException> { fixture.requiredItems.size }.message)
+                    assertEquals(3, sizeCalls)
                     hasVector = true
                     count = -1
                     assertEquals("IVector.Size exceeded Int.MAX_VALUE.",

@@ -243,30 +243,39 @@ val verifyWinuiKmpNativeComposableAuthoringHost by tasks.registering {
             "Expected local AutomationPeer TypeDetails to dispatch GetPeerFromPointCore through generated bridge."
         }
 
-        val projectedControls = sdkGeneratedRoot.get().asFile.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" &&
-                it.parentFile.invariantSeparatorsPath.endsWith("/microsoft/ui/xaml/controls") }
+        val shards = sdkGeneratedRoot.get().asFile.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }.toList()
+        fun packageSource(name: String) = shards
+            .filter { it.parentFile.invariantSeparatorsPath.endsWith("/microsoft/ui/xaml/$name") }
             .joinToString("\n") { it.readText() }
-        val buttonProjection = sdkGeneratedRoot.get().asFile.walkTopDown().single {
-            it.isFile && it.invariantSeparatorsPath.endsWith("/microsoft/ui/xaml/controls/Button.kt")
-        }.readText()
-        check(!buttonProjection.contains("public val flyoutProperty:")) {
+
+        // KotlinPoet emits top-level declarations and their closing braces at column zero.
+        // Keep each member assertion inside its owner, even when another class shares a shard.
+        fun singleClass(source: String, name: String): String {
+            val declarations = Regex("""(?m)^public (?:open )?class $name\b""").findAll(source).toList()
+            check(declarations.size == 1) { "Expected one projected $name class, found ${declarations.size}" }
+            val start = declarations.single().range.first
+            val end = source.indexOf("\n}", start)
+            check(end >= 0) { "Missing closing brace for projected $name" }
+            return source.substring(start, end)
+        }
+
+        val projectedControls = packageSource("controls")
+        val button = singleClass(projectedControls, "Button")
+        check(!button.contains("public val flyoutProperty:")) {
             "Unused Button static member must not be generated in the demand implementation."
         }
-        val buttonStatics = sdkGeneratedRoot.get().asFile.walkTopDown().single {
-            it.isFile && it.invariantSeparatorsPath.endsWith("/microsoft/ui/xaml/controls/IButtonStatics.kt")
-        }.readText()
-        check(buttonStatics.contains("FLYOUTPROPERTY_GETTER_SLOT: Int = 6") &&
-            !buttonStatics.contains("class NativeProjection")) {
+        check(button.contains("STATIC_FLYOUTPROPERTY_GETTER_SLOT: Int = 6") &&
+            !Regex("""\bIButtonStatics\b""").containsMatchIn(projectedControls)) {
             "A static-only ABI interface must retain its original slots without an unused object proxy."
         }
-        val automationProperties = sdkGeneratedRoot.get().asFile.walkTopDown().single {
-            it.isFile && it.invariantSeparatorsPath.endsWith("/microsoft/ui/xaml/automation/AutomationProperties.kt")
-        }.readText()
-        check(automationProperties.contains("public fun setAccessibilityView(")) {
+        val automationProperties = singleClass(packageSource("automation"), "AutomationProperties")
+        check(automationProperties.contains("public fun setAccessibilityView(") &&
+            automationProperties.contains("STATIC_SETACCESSIBILITYVIEW_SLOT: Int = 38")) {
             "A static member used by a transitive business library must be generated."
         }
-        check(projectedControls.contains("ComposableFactory.createInstanceForSubclass(this,")) {
+        check(button.contains("Metadata.__winrtCompose_createInstanceForSubclass(this,") &&
+            button.contains("ComWrappersSupport.createComposableCCWForObject(")) {
             "Expected generated WinUI projection to use composable factory subclass creation."
         }
         check(!projectedControls.contains("ComVtableInvoker.invokeGenericArgs")) {

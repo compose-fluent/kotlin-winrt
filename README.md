@@ -7,9 +7,9 @@
 
 **Build Windows apps with Kotlin, XAML and native WinUI 3 controls.**
 
-Kotlin/WinRT projects Windows Runtime APIs into Kotlin. Share application code and XAML between **Kotlin/Native `mingwX64` and Kotlin/JVM**, and use Gradle to generate API bindings, compile XAML and package your app. The project uses **Windows App SDK 2.5.1**.
+Kotlin/WinRT projects Windows Runtime APIs into Kotlin. Share application code and XAML between **Kotlin/Native `mingwX64` and Kotlin/JVM**, and use Gradle to generate API bindings, compile XAML and package your app. The project uses **Windows App SDK 2.7.2**.
 
-The source tree also includes a [UWP `Windows.UI.Xaml` application path](docs/UWP.md), with separate AppContainer hosting and Windows SDK XAML compilation. It is under integration validation and currently requires a local UWP compiler package; the WinUI setup below retains its existing defaults.
+The source tree also includes a [UWP `Windows.UI.Xaml` application path](docs/UWP.md), with separate AppContainer hosting and Windows SDK XAML compilation. It uses a UWP-specific XAML compiler. Native UWP runs in AppContainer, where JVM startup remains blocked.
 
 ![Kotlin WinUI Gallery home running on Windows](docs/Assets/winui-gallery.jpg)
 
@@ -84,7 +84,7 @@ rootProject.name = "hello-winrt"
 include(":app", ":winrt-projections")
 ```
 
-Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.1.0** from Maven Central, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
+Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.2.0** from Maven Central, Windows App SDK **2.7.2**, and a shared `winuiMain` source set.
 
 Place `MainWindow.xaml` beside `MainWindow.kt` under `app/src/winuiMain/kotlin/sample/hello/`:
 
@@ -125,6 +125,7 @@ Once the [application setup](docs/QUICKSTART.md) is complete, run either target 
 ## What you can build
 
 - Call WinRT APIs through generated Kotlin bindings, including the implemented activation, delegates, collections and async surfaces.
+- Run the [Kotlin Toolchain 0.15.0 sample](docs/KOTLIN_TOOLCHAIN.md) on JVM and Windows x64 with Kotlin Archives and a local WinMD generation plugin.
 - Write WinUI layouts with Kotlin code-behind, named controls, events, compiled bindings, resources and templates.
 - [Generate the APIs you need](docs/USAGE.md#projecting-winrt-apis) from Windows SDK, NuGet or local WinMD files. Share the generated module between libraries. Existing projects can still select [prebuilt projections](docs/USAGE.md#prebuilt-projections) explicitly.
 - Build JVM launchers and Native executables, author WinRT components, and create/sign MSIX packages through Gradle.
@@ -135,29 +136,30 @@ The implementation follows Microsoft's [CsWinRT](https://github.com/microsoft/Cs
 
 The **Kotlin WinUI Gallery** contains 122 routes and 355 example documents, with interactive controls and a XAML/Kotlin source viewer. Layouts and assets are ported from the official WinUI Gallery with [third-party attribution](winui-gallery/THIRD-PARTY-NOTICES.md).
 
-Download from the [0.1.0 release](https://github.com/compose-fluent/kotlin-winrt/releases/tag/v0.1.0) once the tag's release workflow completes:
+Download from the [0.2.0 release](https://github.com/compose-fluent/kotlin-winrt/releases/tag/v0.2.0) once the tag's release workflow completes:
 
 | Asset | Purpose |
 | --- | --- |
-| `Kotlin-WinUI-Gallery-0.1.0-mingwX64.msix` | Native Gallery |
-| `Kotlin-WinUI-Gallery-0.1.0-jvm.msix` | Gallery with a bundled JVM runtime |
-| `kotlin-winrt-ide-0.1.0-<variant>.zip` | IDE plugin |
+| `Kotlin-WinUI-Gallery-0.2.0-mingwX64.msix` | Native Gallery |
+| `Kotlin-WinUI-Gallery-0.2.0-jvm.msix` | Gallery with a bundled JVM runtime |
+| `Kotlin-UWP-Gallery-0.2.0-mingwX64.msix` | Native UWP Gallery |
+| `kotlin-winrt-ide-0.2.0-<variant>.zip` | IDE plugin |
 | `winui-gallery-signing.cer` | Public package signing certificate |
 | `SHA256SUMS.txt` | Download checksums |
 
-Install one Gallery variant at a time; both use the same application identity. The framework-dependent packages require the matching Windows App Runtime. If the signer is not already trusted, verify and trust the supplied public certificate before installing. See the [Gallery guide](winui-gallery/README.md) for source builds and packaging.
+Install one WinUI 3 Gallery variant at a time because the JVM and Native packages share an identity. The UWP Gallery has a separate identity. Framework-dependent WinUI 3 packages require the matching Windows App Runtime. If the signer is not already trusted, verify and trust the supplied public certificate before installing. See the [Gallery guide](winui-gallery/README.md) for source builds and packaging.
 
 ## Optional IDE plugin
 
-The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its **WinUI XAML Application** template creates the application and projection modules, shared sources, manifest, icons and bundled Maven toolchain; enable both targets.
+The IDE plugin adds completion, navigation, diagnostics, project templates and run/debug integration. Install the matching ZIP with **Settings → Plugins → Install Plugin from Disk**. Its **WinUI XAML Application** template creates the application and projection modules, shared sources, manifest, icons and Gradle wrapper. Enable both targets and select a Kotlin WinRT version available from Maven Central or your local build.
 
 | ZIP variant | IDE SDK used to build and validate it |
 | --- | --- |
-| `idea-262` | IntelliJ IDEA 2026.2.2 |
-| `as-261` | Android Studio Quail 4 / 2026.1.4.7 |
-| `as-canary-262` | Android Studio Rabbit 2 Canary 2 / 2026.2.2.2 |
+| `idea-263` | IntelliJ IDEA 2026.3.2 |
+| `as-262` | Android Studio Rabbit 3 / 2026.2.3.6 |
+| `as-canary-263` | Android Studio Stingray 2 Canary 2 / 2026.3.2.2 |
 
-IDE Run/Debug and Hot Reload currently target JVM WinUI applications. XAML Preview is temporarily disabled. UWP designer, Hot Reload and packaged `--debug-output` are not implemented. See [IDE setup](winrt-compiler-plugin/ide/README.md) and [Hot Reload](winrt-runtime/HOT_RELOAD.md) for supported edits and current limitations.
+WinUI development builds offer XAML Preview and Hot Reload for a limited set of edits. UWP designer, Hot Reload and packaged `--debug-output` are not implemented. See [IDE setup](winrt-compiler-plugin/ide/README.md) and [Hot Reload](winrt-runtime/HOT_RELOAD.md) for supported edits and current limitations.
 
 ## Further reading
 

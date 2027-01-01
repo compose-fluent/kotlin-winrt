@@ -26,6 +26,43 @@ import java.nio.file.Path
 /** Uses the real XML completion/PSI pipeline and the existing WinMD writer/loader. */
 @OptIn(KaAllowAnalysisOnEdt::class)
 class WinUIXamlEditorTest : BasePlatformTestCase() {
+    fun testConditionalNamespacePredicates() {
+        for (query in listOf("IsApiContractPresent(A.B,1)", "IsApiContractNotPresent(A.B,2,0)",
+            "IsTypePresent(A.B)", "IsTypeNotPresent(A.B)", "IsPropertyPresent(A.B,Value)",
+            "IsEventPresent(A.B,Clicked)", "IsMethodPresent(A.B,Run,2)", "IsEnumNamedValuePresent(A.B,On)")) {
+            assertNull(query, XamlCondition.problem(query))
+            assertEquals(listOf("sample"), WinUIXamlCatalog.namespaces("using:sample?$query"))
+        }
+        for (query in listOf("IsUnknown(A)", "IsMethodPresent(A)", "IsApiContractPresent(A,x)", "IsTypePresent()"))
+            assertNotNull(query, XamlCondition.problem(query))
+        myFixture.configureByText("Conditional.xaml", """<Grid xmlns:local="using:sample?IsType<caret>"/>""")
+        val variants = allowAnalysisOnEdt { myFixture.completeBasic().orEmpty().map { it.lookupString } }
+        assertTrue(variants.toString(), variants.containsAll(listOf("IsTypePresent", "IsTypeNotPresent")))
+    }
+
+    fun testUidResourcesAcrossLanguages() {
+        val resources = listOf("en-US", "fr-FR").map { language ->
+            myFixture.addFileToProject("Strings/$language/Labels.resw",
+                """<root><data name="Foo.Text"/><data name="Foo.ToolTip"/><data name="Food.Text"/></root>""")
+        }
+        myFixture.configureByText("Complete.xaml",
+            """<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Uid="Fo<caret>"/>""")
+        val variants = allowAnalysisOnEdt { myFixture.completeBasic().orEmpty().map { it.lookupString } }
+        assertTrue(variants.toString(), variants.containsAll(listOf("Foo", "Food")))
+        val file = myFixture.configureByText("Uid.xaml",
+            """<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Uid="Foo"/>""") as XmlFile
+        val uid = file.rootTag!!.getAttribute("x:Uid")!!.valueElement!!
+        val refs = io.github.composefluent.winrt.ide.resources.WinRTResourceReferences
+        assertEquals(4, refs.reference(uid)!!.multiResolve(false).size)
+        assertEquals(setOf("Foo", "Food"), refs.uidEntries(file).map { it.value.substringBefore('.') }.toSet())
+        allowAnalysisOnEdt { RenameProcessor(project, uid, "Heading", false, false).run() }
+        assertTrue(file.text.contains("Heading"))
+        for (resource in resources) {
+            assertTrue(resource.text, resource.text.contains("Heading.Text") && resource.text.contains("Heading.ToolTip"))
+            assertTrue(resource.text.contains("Food.Text"))
+        }
+    }
+
     private var root: Path? = null
 
     fun testSdkNamesAreNotRejectedBeforeMetadataButUnknownNamesRemainErrorsAfterLoading() {
@@ -57,8 +94,8 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         }
     }
 
-    private fun configure(markup: String): XmlFile {
-        myFixture.addFileToProject("Shell.kt", "package sample\nclass Shell { val reservedHandler = 0; fun onClick(sender: Any, args: Any) {} }")
+    private fun configure(markup: String, minimum: String? = null): XmlFile {
+        myFixture.addFileToProject("Shell.kt", "package sample\nclass Shell { val reservedHandler = 0; fun legacy(sender: Any?, args: RoutedEventArgs?) {}; fun onClick(sender: Any, args: Any) {} }")
         myFixture.addFileToProject("Widget.kt", """
             package sample
             open class WidgetBase {
@@ -69,7 +106,7 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
                 var Label: String = ""
                 var frame: String = ""
                 companion object {
-                    val frameProperty = microsoft.ui.xaml.DependencyProperty()
+                    val frameProperty = microsoft.ui.xaml.DependencyProperty.register()
                     val LabelProperty: String = "Not a dependency property"
                     val rowProperty = microsoft.ui.xaml.DependencyProperty()
                     fun GetRow(target: Any): Int = 0
@@ -77,7 +114,7 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
                 }
             }
         """.trimIndent())
-        myFixture.addFileToProject("DependencyProperty.kt", "package microsoft.ui.xaml\nclass DependencyProperty")
+        myFixture.addFileToProject("DependencyProperty.kt", "package microsoft.ui.xaml\nclass DependencyProperty { companion object { fun register() = DependencyProperty() } }")
         val file = myFixture.configureByText("Shell.xaml", markup) as XmlFile
         val directory = Files.createTempDirectory("winrt-ide-editor-").also { root = it }
         val metadata = directory.resolve("Controls.winmd")
@@ -114,7 +151,8 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         val sourceRoot = file.originalFile.virtualFile.parent.path
         project.service<WinRTProjectService>().replaceBuildModels(directory.toString(), listOf(
             WinRTModuleData(":", directory.toString(), directory.resolve("build").toString(), "2.4.0", "",
-                emptyList(), emptyList(), emptyList(), emptyList(), listOf(
+                listOf(io.github.composefluent.winrt.ide.gradle.WinRTSourceSetData("main", listOf(sourceRoot),
+                    emptyList(), emptyList(), compilerMinimumWindowsVersion = minimum)), emptyList(), emptyList(), emptyList(), listOf(
                     WinUIXamlCompilationData("analyzeWinRTXaml", listOf(sourceRoot), directory.resolve("declarations.json").toString(), input.toString(), "", ""),
                 )),
         ))
@@ -130,6 +168,232 @@ class WinUIXamlEditorTest : BasePlatformTestCase() {
         }, 10)
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         return file
+    }
+
+    private fun contracts(content: String): XmlFile {
+        val file = configure("""
+            <ControlTemplate xmlns="${WinUIXamlCatalog.PRESENTATION}" xmlns:x="${WinUIXamlCatalog.XAML}"
+                xmlns:local="using:Demo" TargetType="Button">$content</ControlTemplate>
+        """.trimIndent())
+        fun contract(name: String, vararg args: String) = WinRTCustomAttributeDefinition(
+            "Microsoft.UI.Xaml.${name}Attribute", args.map { WinRTCustomAttributeValue.StringValue(it) })
+        val ns = "Microsoft.UI.Xaml.Controls"
+        val base = WinRTTypeDefinition(ns, "Control", WinRTTypeKind.RuntimeClass, customAttributes = listOf(
+            contract("TemplatePart", "PART_Content", "$ns.Grid"),
+            contract("TemplateVisualState", "Normal", "Common"),
+            contract("TemplateVisualState", "Disabled", "Common"),
+            contract("TemplateVisualState", "Focused", "Focus"),
+            contract("StyleTypedProperty", "ItemContainerStyle", "$ns.Grid")))
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass, baseTypeName = base.qualifiedName,
+            properties = listOf(WinRTPropertyDefinition("Content", "String", getterMethodName = "get_Content",
+                setterMethodName = "put_Content")))
+        val grid = WinRTTypeDefinition(ns, "Grid", WinRTTypeKind.RuntimeClass)
+        val extension = WinRTTypeDefinition("Demo", "MakeExtension", WinRTTypeKind.RuntimeClass,
+            customAttributes = listOf(contract("Markup.MarkupExtensionReturnType", "$ns.Grid")))
+        val label = extension.copy(name = "LabelExtension", customAttributes = listOf(
+            contract("Markup.MarkupExtensionReturnType", "System.String")))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(base, button, grid)),
+            WinRTNamespace("Demo", listOf(extension, label))))
+        Files.writeString(root!!.resolve("Controls.xml"), """
+            <doc><members><member name="T:$ns.Button"><summary>Push &amp; release</summary></member>
+            <member name="P:$ns.Button.Content"><summary>Button label</summary></member></members></doc>
+        """.trimIndent())
+        val catalog = WinUIXamlCatalog(model, WinRTXmlDocumentation.load(listOf(root!!.resolve("Controls.winmd"))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        return file
+    }
+
+    fun testTemplateContractWarningsAndDocumentation() {
+        val file = contracts("""
+            <Button x:Name="PART_Content" Content="{local:Make}">
+              <Button.ItemContainerStyle><Style TargetType="Button"/></Button.ItemContainerStyle>
+            </Button>
+        """.trimIndent())
+        val button = file.rootTag!!.subTags.single()
+        val provider = WinUIXamlDocumentationProvider()
+        val catalog = WinUIXamlSymbols.catalog(file)!!
+        val content = button.getAttribute("Content")!!
+        assertEquals("LabelExtension", catalog.contractSuggestions(content, "{local:").single().first)
+        val target = provider.getCustomDocumentationElement(myFixture.editor, file, content.valueElement, content.textOffset)
+        assertEquals(content, target)
+        val docs = provider.generateDoc(button.getAttribute("x:Name")!!, null).orEmpty()
+        assertTrue(docs, "Push &amp; release" in docs && "PART_Content" in docs && "Focused" in docs && "ItemContainerStyle" in docs)
+        assertTrue(provider.generateDoc(button.getAttribute("Content")!!, null).orEmpty().contains("Button label"))
+        val messages = allowAnalysisOnEdt { myFixture.doHighlighting() }.mapNotNull { it.description }
+        for (prefix in listOf("PART_Content requires", "Button requires", "{local:Make} requires"))
+            assertTrue(messages.toString(), messages.any { it.startsWith(prefix) })
+    }
+
+    fun testStandardStatesAreFilteredByGroup() {
+        contracts("""<VisualStateGroup x:Name="Common"><VisualState x:Name="<caret>"/></VisualStateGroup>""")
+        allowAnalysisOnEdt { myFixture.complete(CompletionType.BASIC) }
+        val names = myFixture.lookupElementStrings.orEmpty()
+        assertTrue(names.toString(), "Normal" in names && "Disabled" in names && "Focused" !in names)
+    }
+
+    fun testTemplatePartAndSetterStyleSuggestions() {
+        val file = contracts("""
+            <Grid x:Name="PART_Content"/>
+            <Style TargetType="Button"><Setter Property="ItemContainerStyle">
+                <Setter.Value><Style TargetType="Grid"/></Setter.Value>
+            </Setter></Style>
+        """.trimIndent())
+        val catalog = WinUIXamlSymbols.catalog(file)!!
+        val part = file.rootTag!!.subTags.first().getAttribute("x:Name")!!
+        val style = file.rootTag!!.subTags.last().subTags.single().subTags.single().subTags.single().getAttribute("TargetType")!!
+        assertEquals("PART_Content", catalog.contractSuggestions(part, "").single().first)
+        assertEquals("Grid", catalog.contractSuggestions(style, "").single().first)
+        assertNull(catalog.contractWarning(part))
+        assertNull(catalog.contractWarning(style))
+    }
+
+    private fun versioned(markup: String, minimum: String = "10.0.19041.0"): XmlFile {
+        val file = configure(markup, minimum)
+        val contract = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.ContractVersionAttribute",
+            listOf(WinRTCustomAttributeValue.StringValue("Windows.Foundation.UniversalApiContract"),
+                WinRTCustomAttributeValue.IntegralValue(14L shl 16)))
+        val ns = "Microsoft.UI.Xaml.Controls"
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass,
+            customAttributes = listOf(contract),
+            properties = listOf(WinRTPropertyDefinition("Content", "String", customAttributes = listOf(contract))),
+            events = listOf(WinRTEventDefinition("Click", "Sample.ClickHandler", customAttributes = listOf(contract))))
+        val target = WinRTParameterDefinition("element", "Object")
+        val grid = WinRTTypeDefinition(ns, "Grid", WinRTTypeKind.RuntimeClass, methods = listOf(
+            WinRTMethodDefinition("GetRow", "Int32", listOf(target), isStatic = true),
+            WinRTMethodDefinition("SetRow", "Void", listOf(target, WinRTParameterDefinition("value", "Int32")),
+                isStatic = true, customAttributes = listOf(contract)),
+        ))
+        val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button, grid)))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        return file
+    }
+
+    fun testAnimationFixAndPropertyMetadata() {
+        val file = configure("""
+            <Grid xmlns="${WinUIXamlCatalog.PRESENTATION}" xmlns:x="${WinUIXamlCatalog.XAML}">
+              <Button x:Name="item" Opacity="0.5"/>
+              <DoubleAnimation Storyboard.TargetName="item" Storyboard.TargetProperty="Width"/>
+              <DoubleAnimation Storyboard.TargetName="item" Storyboard.TargetProperty="Opacity"/>
+              <DoubleAnimation Storyboard.TargetName="missing" Storyboard.TargetProperty="Width"/>
+              <DoubleAnimation Storyboard.TargetProperty="(Button.Width)" EnableDependentAnimation="True"/>
+              <PointAnimation Storyboard.TargetProperty="(Button.Transform).(Button.X)"/>
+              <ColorAnimation Storyboard.TargetProperty="(Unknown.Width)"/>
+              <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(Button.Width)"/>
+            </Grid>
+        """.trimIndent())
+        val ns = "Microsoft.UI.Xaml.Controls"
+        val animation = "Microsoft.UI.Xaml.Media.Animation"
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass,
+            availability = WinRTAvailabilityMetadata(marshalingBehavior = 1L),
+            methods = listOf(WinRTMethodDefinition("get_OpacityProperty", "DependencyProperty", isStatic = true,
+                customAttributes = listOf(WinRTCustomAttributeDefinition("$animation.IndependentlyAnimatableAttribute")))),
+            properties = listOf(
+                WinRTPropertyDefinition("Opacity", "Double", setterMethodName = "put_Opacity", customAttributes = listOf(
+                    WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.VariantAttribute"),
+                    WinRTCustomAttributeDefinition("Microsoft.UI.Xaml.CustomAttributes.MUXPropertyDefaultValueAttribute",
+                        listOf(WinRTCustomAttributeValue.StringValue("1.0f"))))),
+                WinRTPropertyDefinition("Width", "Double", setterMethodName = "put_Width"),
+                WinRTPropertyDefinition("Transform", "Button"),
+                WinRTPropertyDefinition("X", "Double", customAttributes = listOf(
+                    WinRTCustomAttributeDefinition("$animation.ConditionallyIndependentlyAnimatableAttribute")))))
+        val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button)))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        val tags = file.rootTag!!.subTags
+        val doc = WinUIXamlDocumentationProvider().generateDoc(tags.first().getAttribute("Opacity")!!, null).orEmpty()
+        for (note in listOf("Independently animatable", "Default value", "1.0", "PropertyValue", "MarshalingBehavior.None"))
+            assertTrue(doc, note in doc)
+        val properties = io.github.composefluent.winrt.ide.preview.WinUIXamlDesignerEditing.properties(tags.first(), catalog)
+        assertEquals("1.0", properties.single { it.name == "Opacity" }.defaultValue)
+        myFixture.editor.caretModel.moveToOffset(tags[1].getAttribute("Storyboard.TargetProperty")!!.valueElement!!.textOffset + 1)
+        allowAnalysisOnEdt {
+            fun warnings() = myFixture.doHighlighting().count { it.description?.startsWith("This dependent animation") == true }
+            assertEquals(2, warnings())
+            myFixture.launchAction(myFixture.findSingleIntention("Set EnableDependentAnimation to True"))
+            assertEquals("True", file.rootTag!!.subTags[1].getAttributeValue("EnableDependentAnimation"))
+            assertEquals(1, warnings())
+        }
+    }
+
+    fun testMigratedPropertyAndIntegerRange() {
+        val ns = "Microsoft.UI.Xaml.Controls"
+        configure("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" Level="9" Limit="4" Dynamic="{Binding Level}"/>""",
+            "10.0.19041.0")
+        fun number(n: Long) = WinRTCustomAttributeValue.IntegralValue(n)
+        fun contract(kind: String, name: String, major: Long) = WinRTCustomAttributeDefinition(
+            "Windows.Foundation.Metadata.${kind}Attribute",
+            listOf(WinRTCustomAttributeValue.StringValue("Windows.Foundation.$name"), number(major shl 16)))
+        val attributes = listOf(contract("ContractVersion", "UniversalApiContract", 14),
+            contract("PreviousContractVersion", "FoundationContract", 1),
+            WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.RangeAttribute", listOf(number(-1), number(4))))
+        val button = WinRTTypeDefinition(ns, "Button", WinRTTypeKind.RuntimeClass,
+            properties = listOf("Level", "Limit", "Dynamic").map {
+                WinRTPropertyDefinition(it, "Int", setterMethodName = "put_$it", customAttributes = attributes)
+            })
+        val catalog = WinUIXamlCatalog(WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(button)))))
+        project.service<WinUIXamlCatalogService>().publish(mapOf(root!!.resolve("input.json").toString() to catalog))
+        assertEquals(0, versionWarnings().size)
+        val warnings = allowAnalysisOnEdt { myFixture.doHighlighting() }.mapNotNull { it.description }
+        assertEquals(warnings.toString(), 1, warnings.count { it.startsWith("WinRT value 9") })
+    }
+
+    private fun versionWarnings() = allowAnalysisOnEdt {
+        myFixture.doHighlighting().filter { it.description?.startsWith("Requires Windows 10.0.22000.0") == true }
+    }
+
+    fun testConditionalPropertyFixAndElementWarning() {
+        val file = versioned("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" Con<caret>tent="next" Click="test"/>""")
+        assertEquals(3, versionWarnings().size)
+        val fix = allowAnalysisOnEdt { myFixture.findSingleIntention("Guard with IsApiContractPresent(Windows.Foundation.UniversalApiContract,14)") }
+        myFixture.launchAction(fix)
+        assertTrue(file.text, file.text.contains("contract:Content="))
+        assertTrue(file.text, file.text.contains("mc:Ignorable=\"contract\""))
+        assertEquals(2, versionWarnings().size)
+    }
+
+    fun testConditionalElementFixGuardsMembers() {
+        val file = versioned("""<But<caret>ton xmlns="${WinUIXamlCatalog.PRESENTATION}" Content="next"></Button>""")
+        assertEquals(2, versionWarnings().size)
+        myFixture.launchAction(allowAnalysisOnEdt { myFixture.findSingleIntention("Guard with IsApiContractPresent(Windows.Foundation.UniversalApiContract,14)") })
+        assertTrue(file.text, file.text.contains("</contract:Button>"))
+        assertTrue(versionWarnings().isEmpty())
+    }
+
+    fun testSufficientMinimum() {
+        versioned("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" Content="next"/>""", "10.0.22000.0")
+        assertTrue(versionWarnings().isEmpty())
+    }
+
+    fun testAttachedSetterAndWeakGuard() {
+        val uri = WinUIXamlCatalog.PRESENTATION
+        val file = versioned("""<Grid xmlns="$uri" xmlns:contract="$uri?IsApiContractPresent(Windows.Foundation.UniversalApiContract,10)" Grid.R<caret>ow="2"/>""")
+        assertEquals(1, versionWarnings().size)
+        myFixture.launchAction(allowAnalysisOnEdt { myFixture.findSingleIntention("Guard with IsApiContractPresent(Windows.Foundation.UniversalApiContract,14)") })
+        assertTrue(file.text, "contract1:Grid.Row" in file.text)
+        assertTrue(versionWarnings().isEmpty())
+    }
+
+    fun testAlreadyConditional() {
+        val uri = WinUIXamlCatalog.PRESENTATION
+        versioned("""<v:Button xmlns:v="$uri?IsTypePresent(Microsoft.UI.Xaml.Controls.Button)" xmlns:p="$uri?IsPropertyPresent(Microsoft.UI.Xaml.Controls.Button,Content)" p:Content="next"/>""")
+        assertTrue(versionWarnings().isEmpty())
+    }
+
+    fun testEventArgsSignatureFix() {
+        val file = configure("""<Button xmlns="${WinUIXamlCatalog.PRESENTATION}" xmlns:x="${WinUIXamlCatalog.XAML}" x:Class="sample.Shell" Click="leg<caret>acy"/>""")
+        projectedClickDelegate()
+        myFixture.launchAction(allowAnalysisOnEdt { myFixture.findSingleIntention("Make event arguments non-null") })
+        val owner = WinUIXamlSymbols.ownerClass(file.rootTag!!)!!
+        assertTrue(owner.text, owner.text.contains("legacy(sender: Any?, args: RoutedEventArgs)"))
+        assertNull(allowAnalysisOnEdt { WinUIXamlEventAnalysis.forAttribute(file.rootTag!!.getAttribute("Click")!!)!!.problem("legacy") })
+    }
+
+    fun testRegisteredPropertyGutterResolvesOnlyItsUsages() {
+        val file = configure("""<local:Widget xmlns:local="using:sample" Frame="a" Label="b"/>""")
+        val frame = file.rootTag!!.getAttribute("Frame")!!
+        allowAnalysisOnEdt {
+            val dp = WinUIXamlAttributeAnalysis.forAttribute(frame)!!.dependencyProperty as org.jetbrains.kotlin.psi.KtProperty
+            assertEquals(setOf(frame.nameElement), WinUIXamlRelatedMarker().propertyTargets(dp))
+        }
     }
 
     fun testXmlHighlightingAndInheritedMembersComeFromWinmd() {

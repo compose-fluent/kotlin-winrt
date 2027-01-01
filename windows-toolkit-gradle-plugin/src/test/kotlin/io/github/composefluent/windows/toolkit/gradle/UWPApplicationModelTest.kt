@@ -101,7 +101,7 @@ class UWPApplicationModelTest {
         assertTrue(runCatching { AppxManifestPackageSupport.applyApplicationModel(manifest, WindowsApplicationModel.UWP) }.isFailure)
     }
 
-    @Test fun uwp_compiler_requires_explicit_sdk_compatibility_and_locates_sdk_layout() {
+    @Test fun uwp_and_winui_compilers_validate_framework_and_genxbf_pairing_across_sdk_versions() {
         val root = Files.createTempDirectory("uwp-sdk-")
         val metadata = root.resolve("References/10.0.26100.0/Windows.Foundation.UniversalApiContract/1.0.0.0/Windows.Foundation.UniversalApiContract.winmd")
         Files.createDirectories(metadata.parent)
@@ -110,11 +110,34 @@ class UWPApplicationModelTest {
         Files.createDirectories(genXbf.parent)
         Files.write(genXbf, byteArrayOf())
         assertEquals(genXbf.parent.parent.toFile(), findUWPGenXbfDirectory(listOf(metadata.toFile()), "10.0.26100.0"))
-        val manifest = Json.parseToJsonElement("""{"compatibility":{"frameworks":["uwp"],"windowsSdkVersions":["10.0.26100.0"],"genXbfHost":"win-x64"}}""").jsonObject
-        validateXamlCompilerFramework(manifest, XamlFramework.UWP, listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, "10.0.26100.0")
-        assertTrue(runCatching { validateXamlCompilerFramework(manifest, XamlFramework.UWP,
-            listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, "10.0.19041.0") }.isFailure)
-        assertTrue(runCatching { validateXamlCompilerFramework(manifest, XamlFramework.WinUI,
+        val uwpManifest = Json.parseToJsonElement("""{"compatibility":{"frameworks":["uwp"],"windowsSdkVersions":["10.0.26100.0"],"genXbfHost":"win-x64"}}""").jsonObject
+        validateXamlCompilerFramework(uwpManifest, XamlFramework.UWP, listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, "10.0.26100.0")
+        validateXamlCompilerFramework(uwpManifest, XamlFramework.UWP, listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, "10.0.28000.0")
+        assertTrue(runCatching { validateXamlCompilerFramework(uwpManifest, XamlFramework.UWP,
+            listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, null) }.isFailure)
+        assertTrue(runCatching { validateXamlCompilerFramework(uwpManifest, XamlFramework.WinUI,
             listOf(metadata.toFile()), genXbf.parent.parent.toFile(), null, "10.0.26100.0") }.isFailure)
+
+        val winuiPkg = root.resolve("nuget/microsoft.windowsappsdk.winui/2.7.2")
+        val winuiMetadata = winuiPkg.resolve("metadata/Microsoft.UI.Xaml.winmd")
+        val winuiGenXbf = winuiPkg.resolve("tools/x64/GenXbf.dll")
+        Files.createDirectories(winuiMetadata.parent)
+        Files.createDirectories(winuiGenXbf.parent)
+        Files.write(winuiMetadata, byteArrayOf())
+        Files.write(winuiGenXbf, byteArrayOf())
+        Files.writeString(winuiPkg.resolve("microsoft.windowsappsdk.winui.nuspec"), """
+            <package><metadata><id>Microsoft.WindowsAppSDK.WinUI</id><version>2.7.2</version></metadata></package>
+        """.trimIndent())
+        val otherWinuiPkg = root.resolve("nuget/microsoft.windowsappsdk.winui/2.3.9")
+        val otherGenXbf = otherWinuiPkg.resolve("tools/x64/GenXbf.dll")
+        Files.createDirectories(otherGenXbf.parent)
+        Files.write(otherGenXbf, byteArrayOf())
+        Files.writeString(otherWinuiPkg.resolve("microsoft.windowsappsdk.winui.nuspec"), """
+            <package><metadata><id>Microsoft.WindowsAppSDK.WinUI</id><version>2.3.9</version></metadata></package>
+        """.trimIndent())
+        val winuiManifest = Json.parseToJsonElement("""{"version":"0.1.0-preview.6","compatibility":{"winuiPackage":"Microsoft.WindowsAppSDK.WinUI","winuiVersions":["2.3.9"],"windowsAppSdk":["2.5.1"],"genXbfHost":"win-x64"}}""").jsonObject
+        validateXamlCompilerFramework(winuiManifest, XamlFramework.WinUI, listOf(winuiMetadata.toFile()), winuiGenXbf.parent.parent.toFile(), "2.7.2", "10.0.28000.0")
+        assertTrue(runCatching { validateXamlCompilerFramework(winuiManifest, XamlFramework.WinUI,
+            listOf(winuiMetadata.toFile()), otherGenXbf.parent.parent.toFile(), "2.7.2", "10.0.28000.0") }.isFailure)
     }
 }

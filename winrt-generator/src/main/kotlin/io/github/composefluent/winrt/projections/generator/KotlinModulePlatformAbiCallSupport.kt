@@ -233,19 +233,23 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         invocation: KotlinTypedProjectionCallSiteInvocation,
         objectReceiver: Boolean = false,
         functionBody: Boolean = false,
+        requireResult: Boolean = false,
     ): CodeBlock {
         val arguments = listOf(CodeBlock.of("%L", if (objectReceiver) "this" else referenceExpression), slotExpression) +
             invocation.arguments
         val target = if (objectReceiver) null else invocationTarget(invocation.plan)
         if (target == null) record(invocation.plan)
         if (target == null || target.inlineCall != null) {
-            return inlineInvocation(target?.inlineCall ?: invocation.plan, arguments, objectReceiver, functionBody)
+            return inlineInvocation(target?.inlineCall ?: invocation.plan, arguments, objectReceiver, functionBody, requireResult)
         }
         val expression = renderTargetInvocation(target, arguments)
         if (!functionBody) return expression
         return if (invocation.plan.returnType == Unit::class.asClassName()) CodeBlock.of("%L\n", expression)
-            else CodeBlock.of("return(%L)\n", expression)
+            else CodeBlock.of("return(%L)%L\n", expression, resultCheck(requireResult))
     }
+
+    private fun resultCheck(required: Boolean): CodeBlock =
+        if (required) CodeBlock.of(" ?: error(%S)", "WINRT_E_NULL_ABI_RETURN") else CodeBlock.of("")
 
     internal fun observe(invocation: KotlinTypedProjectionCallSiteInvocation) {
         record(invocation.plan)
@@ -614,6 +618,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         arguments: List<CodeBlock>,
         objectReceiver: Boolean = false,
         functionBody: Boolean = false,
+        requireResult: Boolean = false,
     ): CodeBlock {
         val receiver = if (objectReceiver) WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(com.squareup.kotlinpoet.STAR)
             else COM_OBJECT_REFERENCE_CLASS_NAME
@@ -651,7 +656,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             .add(")\n")
             .apply {
                 if (plan.returnType != Unit::class.asClassName()) {
-                    add(if (functionBody) "return %L\n" else "%L\n", INLINE_CALL_SITE_RESULT_NAME)
+                    add(if (functionBody) "return %L%L\n" else "%L%L\n", INLINE_CALL_SITE_RESULT_NAME, resultCheck(requireResult))
                 }
                 if (!functionBody) unindent().add("}")
             }

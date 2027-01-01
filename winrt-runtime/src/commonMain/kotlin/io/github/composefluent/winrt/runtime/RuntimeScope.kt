@@ -27,14 +27,31 @@ class RuntimeScope private constructor(
         fun initializeSingleThreaded(): RuntimeScope =
             initialize(ApartmentType.SingleThreaded)
 
-        fun initializeMultithreaded(): RuntimeScope =
+        fun initializeMultiThreaded(): RuntimeScope =
             initialize(ApartmentType.MultiThreaded)
+
+        @Deprecated("Use initializeMultiThreaded() or multiThreaded { ... }", ReplaceWith("initializeMultiThreaded()"))
+        fun initializeMultithreaded(): RuntimeScope = initializeMultiThreaded()
+
+        inline fun <R> singleThreaded(block: (RuntimeScope) -> R): R = initializeSingleThreaded().use(block)
+
+        inline fun <R> multiThreaded(block: (RuntimeScope) -> R): R = initializeMultiThreaded().use(block)
+
+        /** Null when this runtime does not own the thread's original COM initialization. */
+        val currentApartmentType: ApartmentType? get() = currentRuntimeApartment?.type
 
         private fun initialize(apartmentType: ApartmentType): RuntimeScope {
             check(!platformCurrentThreadIsVirtual()) {
                 "RuntimeScope cannot initialize a COM apartment on a JVM virtual thread."
             }
             val comResult = PlatformRuntimeInitialization.initializeCom(apartmentType)
+            if (comResult == KnownHResults.RPC_E_CHANGED_MODE) {
+                val existing = currentApartmentType?.let { " ($it)" }.orEmpty()
+                error(
+                    "CoInitializeEx requested $apartmentType but this thread already has a different " +
+                        "COM apartment$existing (RPC_E_CHANGED_MODE, $comResult).",
+                )
+            }
             comResult.requireSuccess("CoInitializeEx")
             return RuntimeScope(platformCurrentThreadToken())
         }

@@ -5,6 +5,6 @@ internal class HomePageHeader : UserControl() {
     // #if WINUI2
     val WinAppSdkDetails: String = "WinUI 2.8.7 / UWP"
     // #else
-    val WinAppSdkDetails: String = "Windows App SDK 2.5.1"
+    val WinAppSdkDetails: String = "Windows App SDK 2.7.2"
     // #endif
 }

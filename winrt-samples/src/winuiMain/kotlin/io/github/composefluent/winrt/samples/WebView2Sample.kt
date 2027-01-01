@@ -131,21 +131,25 @@ internal fun reportWebView2Failure(
     }
 }
 
-internal fun executeWebView2Callback(
+internal inline fun executeWebView2Callback(
     failures: WebView2SampleFailures,
     name: String,
-    exit: () -> Unit,
+    noinline exit: () -> Unit,
     action: () -> Unit,
 ) {
     try {
         action()
     } catch (error: Exception) {
-        failures.recordFatal("WebView2 $name failed", error)
-        try {
-            exit()
-        } catch (exitError: Exception) {
-            failures.recordFatal("WebView2 automatic exit failed", exitError)
-        }
+        failures.callbackFailed(name, error, exit)
+    }
+}
+
+internal fun WebView2SampleFailures.callbackFailed(name: String, error: Exception, exit: () -> Unit) {
+    recordFatal("WebView2 $name failed", error)
+    try {
+        exit()
+    } catch (exitError: Exception) {
+        recordFatal("WebView2 automatic exit failed", exitError)
     }
 }
 
@@ -190,13 +194,13 @@ internal class WebView2SampleApp(
     private var browser: WebView2? = null
     private var initializationAction: WinRTAsyncActionReference? = null
 
+    private val exitOnFailure = ::exitAfterFatalFailure
+
+    private inline fun callback(name: String, action: () -> Unit) =
+        executeWebView2Callback(failures, name, exitOnFailure, action)
+
     override fun onLaunched(args: LaunchActivatedEventArgs?) {
-        executeWebView2Callback(
-            failures = failures,
-            name = "launch callback",
-            exit = ::exitAfterFatalFailure,
-            action = ::launch,
-        )
+        callback("launch callback", ::launch)
     }
 
     private fun launch() {
@@ -206,20 +210,21 @@ internal class WebView2SampleApp(
         val application = checkNotNull(Application.current) {
             "Expected current WinUI application while installing standard control resources."
         }
-        checkNotNull(checkNotNull(application.resources).mergedDictionaries).add(XamlControlsResources())
-        val subtleButtonStyle = checkNotNull(checkNotNull(application.resources)["SubtleButtonStyle"]) {
+        val resources = checkNotNull(application.resources)
+        resources.mergedDictionaries.add(XamlControlsResources())
+        val subtleButtonStyle = checkNotNull(resources["SubtleButtonStyle"]) {
             "Expected SubtleButtonStyle after installing standard control resources."
         }
         val selectedSurfaceBrush =
-            checkNotNull(checkNotNull(application.resources)["LayerOnMicaBaseAltFillColorDefaultBrush"]) {
+            checkNotNull(resources["LayerOnMicaBaseAltFillColorDefaultBrush"]) {
                 "Expected the layer-on-Mica surface brush after installing standard control resources."
             }
         val cardStrokeBrush =
-            checkNotNull(checkNotNull(application.resources)["CardStrokeColorDefaultBrush"]) {
+            checkNotNull(resources["CardStrokeColorDefaultBrush"]) {
                 "Expected the default card stroke brush after installing standard control resources."
             }
         val transparentBrush =
-            checkNotNull(checkNotNull(application.resources)["SubtleFillColorTransparentBrush"]) {
+            checkNotNull(resources["SubtleFillColorTransparentBrush"]) {
                 "Expected the transparent subtle-fill brush after installing standard control resources."
             }
         println("webview2: standard control resources installed")
@@ -247,24 +252,14 @@ internal class WebView2SampleApp(
 
         println("webview2: registering navigation events")
         webView.navigationStarting += { _, eventArgs ->
-            executeWebView2Callback(
-                failures = failures,
-                name = "navigation starting callback",
-                exit = ::exitAfterFatalFailure,
-            ) {
-                checkNotNull(eventArgs)
+            callback("navigation starting callback") {
                 loading.visibility = Visibility.Visible
                 status.visibility = Visibility.Collapsed
                 println("webview2: navigation starting uri=${eventArgs.uri}")
             }
         }
         webView.navigationCompleted += { _, eventArgs ->
-            executeWebView2Callback(
-                failures = failures,
-                name = "navigation completed callback",
-                exit = ::exitAfterFatalFailure,
-            ) {
-                checkNotNull(eventArgs)
+            callback("navigation completed callback") {
                 back.isEnabled = webView.canGoBack
                 forward.isEnabled = webView.canGoForward
                 println("webview2: navigation completed success=${eventArgs.isSuccess}")
@@ -280,12 +275,7 @@ internal class WebView2SampleApp(
             }
         }
         webView.coreWebView2Initialized += { _, eventArgs ->
-            executeWebView2Callback(
-                failures = failures,
-                name = "core initialization callback",
-                exit = ::exitAfterFatalFailure,
-            ) {
-                checkNotNull(eventArgs)
+            callback("core initialization callback") {
                 if (webView.coreWebView2 == null) {
                     val error = eventArgs.exception
                     println("webview2: core initialization failed error=${error.message}")
@@ -331,12 +321,7 @@ internal class WebView2SampleApp(
         }
         address.keyDown +=
             KeyEventHandler { _, eventArgs ->
-                executeWebView2Callback(
-                    failures = failures,
-                    name = "address key down callback",
-                    exit = ::exitAfterFatalFailure,
-                ) {
-                    checkNotNull(eventArgs)
+                callback("address key down callback") {
                     if (shouldSubmitWebView2Address(eventArgs.key, go.isEnabled)) {
                         eventArgs.handled = true
                         navigate(webView, address, loading, status)
@@ -349,21 +334,12 @@ internal class WebView2SampleApp(
         val mainWindow = Window()
         window = mainWindow
         mainWindow.closed += { _, _ ->
-            executeWebView2Callback(
-                failures = failures,
-                name = "window closed callback",
-                exit = ::exitAfterFatalFailure,
-            ) {
+            callback("window closed callback") {
                 close()
             }
         }
         mainWindow.sizeChanged += { _, eventArgs ->
-            executeWebView2Callback(
-                failures = failures,
-                name = "window size changed callback",
-                exit = ::exitAfterFatalFailure,
-            ) {
-                checkNotNull(eventArgs)
+            callback("window size changed callback") {
                 home.visibility = webView2HomeVisibility(eventArgs.size.width.toDouble())
             }
         }
@@ -412,12 +388,7 @@ internal class WebView2SampleApp(
     private fun registerClick(button: Button, name: String, handler: () -> Unit) {
         button.click +=
             RoutedEventHandler { _, _ ->
-                executeWebView2Callback(
-                    failures = failures,
-                    name = "$name callback",
-                    exit = ::exitAfterFatalFailure,
-                    action = handler,
-                )
+                callback("$name callback", handler)
             }
     }
 

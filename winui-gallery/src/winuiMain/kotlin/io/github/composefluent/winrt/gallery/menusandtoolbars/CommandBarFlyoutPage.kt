@@ -32,7 +32,7 @@ internal class CommandBarFlyoutPage : Page() {
         showMenu(true)
     }
 
-    private fun MyImageButton_ContextRequested(sender: UIElement?, args: ContextRequestedEventArgs?) { requireNotNull(args);
+    private fun MyImageButton_ContextRequested(sender: UIElement?, args: ContextRequestedEventArgs) {
         showMenu(false)
         args.handled = true
     }

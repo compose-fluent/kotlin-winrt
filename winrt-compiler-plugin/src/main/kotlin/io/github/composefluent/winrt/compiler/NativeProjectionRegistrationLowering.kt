@@ -236,8 +236,15 @@ internal fun lowerNativeProjectionRegistrations(
         return builder.irGetObject(holder)
     }
 
-    fun registration(entry: KotlinWinRTProjectionRegistrarEntry, builder: DeclarationIrBuilder): IrExpression {
-        identities[entry]?.let { return builder.irGetObject(it.symbol) }
+    fun registration(
+        entry: KotlinWinRTProjectionRegistrarEntry,
+        builder: DeclarationIrBuilder,
+        inlineScope: Boolean = false,
+    ): IrExpression {
+        // A serialized inline body must reference the same symbol in the reference
+        // and implementation KLIBs. Only the implementation may have a split
+        // identity. Its public companion already initializes that same singleton.
+        if (!inlineScope) identities[entry]?.let { return builder.irGetObject(it.symbol) }
         val (projectedClass, metadataClass) = resolved.getOrPut(entry) {
             val projectedClass = requireNotNull(context.findClassSymbol(
                 ClassId.topLevel(FqName(entry.kotlinClassName)), lookupFile,
@@ -461,7 +468,7 @@ internal fun lowerNativeProjectionRegistrations(
                 val calls = buildList {
                     if (initializeTypeNames) add(typeNameIndex(builder))
                     if (sequence == null || sequence.uses < 2) {
-                        selected.forEach { entry -> add(registration(entry, builder)) }
+                        selected.forEach { entry -> add(registration(entry, builder, inlineScope)) }
                     } else {
                         add(builder.irCall(sequence.function.symbol))
                     }

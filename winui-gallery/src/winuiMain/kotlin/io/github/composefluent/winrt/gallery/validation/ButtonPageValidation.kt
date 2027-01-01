@@ -32,7 +32,7 @@ internal fun validateButtonPage(page: ButtonPage) = with(page) {
         check(standardClickApplied())
         check(imageOutput.text == "You clicked: Image button")
         check(disableStateApplied(true))
-        check(checkNotNull(content).asWinRT<StackPanel>().children!!.size == 4)
+        check(checkNotNull(content).asWinRT<StackPanel>().children.size == 4)
         check(accentButton.style != null && subtleButton.style != null)
         check(wrappedFirst.maxWidth == 240.0 && wrappedSecond.maxWidth == 240.0)
         check(checkNotNull(wrappedFirst.content).asWinRT<TextBlock>().textWrapping == TextWrapping.WrapWholeWords)
@@ -46,11 +46,12 @@ internal fun validateButtonPage(page: ButtonPage) = with(page) {
         check("Slices.png" in imageMarkup && "standardButton" !in imageMarkup)
         check("onImageClick" !in checkNotNull(GalleryCodeCatalog.document("Button", "", 0)).source)
         stylesExample.sourcePresenter.isExpanded = true
-        val tabs = checkNotNull(stylesExample.sourcePresenter.content).asWinRT<Grid>().children!![0]!!.asWinRT<SelectorBar>()
+        val tabs = checkNotNull(stylesExample.sourcePresenter.content).asWinRT<Grid>().children[0]!!.asWinRT<SelectorBar>()
 // #if WINUI3
-        check(tabs.items!!.size == 1 && tabs.items!![0]!!.text == "XAML")
+        check(tabs.items.size == 1 && tabs.items[0]!!.text == "XAML")
 // #else
-        check(tabs.items!!.size == 1 && tabs.items!![0]!!.asWinRT<uwppackage.SegmentedItem>().content == "XAML")
+        val items = checkNotNull(tabs.items)
+        check(items.size == 1 && items[0]!!.asWinRT<uwppackage.SegmentedItem>().content == "XAML")
 // #endif
     })
 }

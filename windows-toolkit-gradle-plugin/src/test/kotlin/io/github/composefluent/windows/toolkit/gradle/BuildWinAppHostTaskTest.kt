@@ -10,7 +10,13 @@ import org.junit.Test
 class BuildWinAppHostTaskTest {
     @Test fun preview_entrypoint_is_separate_from_the_users_main_and_consumes_its_host_argument() {
         val source = applicationHostSource("sample.MainKt", WindowsPackageType.Packaged.name, WinAppJvmRuntimeMode.Bundled.name, "")
-        assertTrue(source.contains("--kotlin-winrt-xaml-preview"))
+        val preview = source.substringAfter("""wcscmp(wargv[i], L"--kotlin-winrt-xaml-preview")""", "")
+            .substringBefore("kotlin_winrt_preview_requested = 1;")
+        assertTrue(preview.contains("""if (!SetEnvironmentVariableW(L"KOTLIN_WINRT_XAML_PREVIEW", L"1")) return 1;"""))
+        val policy = source.substringAfter("CallStaticBooleanMethod(env, policy, allowed)", "")
+            .substringBefore("main_class =")
+        assertTrue(policy.contains("if (!kotlin_winrt_preview_requested &&"))
+        assertTrue(policy.contains("""SetEnvironmentVariableW(L"KOTLIN_WINRT_XAML_PREVIEW", NULL)"""))
         assertTrue(source.contains("io/github/composefluent/winrt/generated/xaml/KotlinWinUIXamlPreviewHost"))
         assertTrue(source.contains("kotlin_winrt_preview_requested ?"))
         assertTrue(source.contains("WinUIXamlDevelopmentBuildPolicy"))

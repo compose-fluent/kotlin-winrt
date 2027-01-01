@@ -41,7 +41,8 @@ private fun KotlinProjectionRenderer.createCallSiteRecipe(
         recipe = recipe,
         inputFactory = inputFactory,
         inputCodec = if (inputFactory == null) buildCallSiteInputCodec(binding, recipe) else null,
-        outputCodecs = emptyMap(),
+        outputCodecs = if (category == WinRTMetadataParameterCategory.Ref)
+            projectionOutputCodecs(binding, recipe) else emptyMap(),
     )
 }
 

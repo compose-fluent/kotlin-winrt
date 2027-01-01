@@ -13,7 +13,7 @@ import com.intellij.psi.xml.XmlFile
 import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtExperimentalApi
@@ -32,8 +32,6 @@ class WinUIXamlGeneratedNavigation : GotoDeclarationHandler {
     internal fun targets(expression: KtNameReferenceExpression): List<PsiElement> {
         if (DumbService.isDumb(expression.project)) return emptyList()
         val owner = analyze(expression) {
-            // 261's shipped name PSI does not implement the newer KtResolvable.
-            // Both validated SDKs expose this native reference resolution API.
             val symbol = expression.mainReference.resolveToSymbol() as? KaCallableSymbol ?: return@analyze null
             // A user property with the same name keeps normal Kotlin navigation.
             if (symbol.psi != null && symbol.psi !is org.jetbrains.kotlin.psi.KtClassOrObject) return@analyze null

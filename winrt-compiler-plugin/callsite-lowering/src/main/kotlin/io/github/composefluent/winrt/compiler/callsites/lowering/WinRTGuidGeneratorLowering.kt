@@ -77,7 +77,7 @@ internal fun lowerWinRTGuidGeneratorCalls(
     }
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
-            // The following delegate pass can only rewrite these two IR shapes.
+            // A direct event flow or wait may be the only delegate use in its file.
             override fun visitRichFunctionReference(expression: IrRichFunctionReference): IrExpression {
                 samFiles += currentFile
                 return super.visitRichFunctionReference(expression)
@@ -103,6 +103,7 @@ internal fun lowerWinRTGuidGeneratorCalls(
                     lowerClosedBorrowedInterfaceReference(call, pluginContext, currentScopeSymbol)?.let { return it }
                 }
                 val owner = call.symbol.owner
+                if (owner.isDirectEventArgumentsCall()) samFiles += currentFile
                 if (owner.name.asString() == "guidOf" && owner.fqNameWhenAvailable?.asString() == "io.github.composefluent.winrt.runtime.guidOf") {
                     val text = call.arguments.singleOrNull()?.stringConstant() ?: return call
                     val scope = currentScopeSymbol ?: return call

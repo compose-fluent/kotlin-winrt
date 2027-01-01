@@ -138,7 +138,7 @@ class KotlinProjectionReferenceDeclarationsTest {
             generator.generateTo(model, root)
             val file = root.toFile().walkTopDown().single { it.name == "referencefixture.kt" }
             val source = file.readText()
-            assertTrue(source, source.contains("public class Point("))
+            assertTrue(source, source.contains("public data class Point("))
             assertTrue(source, source.contains("WinRT reference projection"))
             assertEquals(0, generator.generateTo(model, root).writtenFiles)
         } finally {
@@ -150,8 +150,8 @@ class KotlinProjectionReferenceDeclarationsTest {
         val implementation = KotlinProjectionGenerator().generate(model).first { it.relativePath.endsWith("/Point.kt") }
         val reference = KotlinProjectionGenerator(referenceProjection = true).generate(model)
             .first { it.relativePath.endsWith("/Point.kt") }
-        assertTrue(reference.contents, reference.contents.contains("public class Point("))
-        assertTrue(implementation.contents, implementation.contents.contains("public class Point("))
+        assertTrue(reference.contents, reference.contents.contains("public data class Point("))
+        assertTrue(implementation.contents, implementation.contents.contains("public data class Point("))
         assertFalse(reference.contents, reference.contents.contains("import java."))
         assertTrue(reference.contents, reference.contents.contains("WinRT reference projection"))
         assertNotEquals(implementation.contents, reference.contents)

@@ -16,7 +16,7 @@ import com.intellij.psi.xml.XmlAttributeValue
 import com.intellij.psi.xml.XmlTag
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
@@ -33,7 +33,7 @@ import org.jetbrains.kotlin.types.Variance
  */
 @OptIn(KaExperimentalApi::class)
 internal object WinUIXamlEventAnalysis {
-    data class Handler(val name: String, val declaration: PsiElement?, val problem: String?)
+    data class Handler(val name: String, val declaration: PsiElement?, val problem: String?, val nullableArgs: Int? = null)
     data class Parameter(val name: String, val type: String)
     data class Result(val candidates: List<Handler>, val delegateAvailable: Boolean, val parameters: List<Parameter>? = null) {
         fun matching(name: String) = candidates.filter { it.name == name }.ifEmpty {
@@ -76,7 +76,19 @@ internal object WinUIXamlEventAnalysis {
                 }
                 Result(handlers.map { handler ->
                     val symbol = handler.symbol as KaNamedFunctionSymbol
-                    Handler(symbol.name.asString(), symbol.psi, handlerProblem(handler, invoke))
+                    val problem = handlerProblem(handler, invoke)
+                    val legacy = if (problem != null || invoke == null) null else
+                        handler.valueParameters.indices.firstOrNull { index ->
+                            val expected = invoke.valueParameters[index].returnType
+                            val actual = handler.valueParameters[index].returnType
+                            expected is org.jetbrains.kotlin.analysis.api.types.KaClassType &&
+                                expected.classId.shortClassName.asString().endsWith("EventArgs") &&
+                                !expected.isMarkedNullable && actual.isMarkedNullable &&
+                                actual.semanticallyEquals(expected.withNullability(true))
+                        }
+                    Handler(symbol.name.asString(), symbol.psi, problem ?: legacy?.let {
+                        "XAML event handler parameter ${it + 1} should match the non-null EventArgs signature."
+                    }, legacy)
                 }, invoke != null, parameters)
         }
     }
@@ -122,9 +134,17 @@ class WinUIXamlEventAnnotator : Annotator {
         if (value.value.isBlank() || value.value.trimStart().startsWith('{')) return
         val result = WinUIXamlEventAnalysis.forAttribute(attribute) ?: return
         val problem = result.problem(value.value) ?: return
-        val annotation = holder.newAnnotation(HighlightSeverity.ERROR, problem).range(value.valueTextRange)
+        val handler = result.matching(value.value).singleOrNull()
+        val legacy = handler?.nullableArgs
+        val annotation = holder.newAnnotation(if (legacy == null) HighlightSeverity.ERROR else HighlightSeverity.WARNING, problem).range(value.valueTextRange)
         WinUIXamlEventCreation.proposal(attribute, value.value, result)?.let { creation ->
             annotation.withFix(WinUIXamlCreateEventHandler(value, creation))
+        }
+        if (legacy != null) {
+            val function = handler.declaration as? KtNamedFunction
+            val type = function?.valueParameters?.getOrNull(legacy)?.typeReference
+            if (type != null && type.containingFile.isWritable && type.text.endsWith('?'))
+                annotation.withFix(WinUIXamlNormalizeHandler(type))
         }
         annotation.create()
     }

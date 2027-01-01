@@ -26,7 +26,8 @@ class WinRTTemplateGenerationTest : BasePlatformTestCase() {
         val settings = Files.readString(root.resolve("settings.gradle.kts"))
         assertFalse(settings.contains("includeBuild"))
         assertFalse(settings.contains(checkout.toString()))
-        assertTrue(settings.contains(".kotlin-winrt/toolchain/repository"))
+        assertTrue(settings.contains("mavenCentral()"))
+        assertFalse(Files.exists(root.resolve(".kotlin-winrt/toolchain")))
         assertTrue(Files.isRegularFile(root.resolve("gradle/wrapper/gradle-wrapper.jar")))
     }
 

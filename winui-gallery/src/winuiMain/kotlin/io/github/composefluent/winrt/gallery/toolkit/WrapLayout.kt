@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under the MIT license.
 package io.github.composefluent.winrt.gallery.toolkit
 
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
 import microsoft.ui.xaml.interop.*
@@ -111,9 +110,8 @@ internal class WrapLayout : VirtualizingLayout() {
         return finalSize
     }
     companion object {
-        private fun Changed(owner: DependencyObject?, args: DependencyPropertyChangedEventArgs?) { requireNotNull(owner); owner.asWinRT<WrapLayout>().apply { invalidateMeasure(); invalidateArrange() } }
-        val HorizontalSpacingProperty: DependencyProperty = DependencyProperty.register("HorizontalSpacing", Double::class, WrapLayout::class, PropertyMetadata(0.0, ::Changed))!!
-        val VerticalSpacingProperty: DependencyProperty = DependencyProperty.register("VerticalSpacing", Double::class, WrapLayout::class, PropertyMetadata(0.0, ::Changed))!!
-        val OrientationProperty: DependencyProperty = DependencyProperty.register("Orientation", microsoft.ui.xaml.controls.Orientation::class, WrapLayout::class, PropertyMetadata(microsoft.ui.xaml.controls.Orientation.Horizontal, ::Changed))!!
+        val HorizontalSpacingProperty: DependencyProperty = DependencyProperty.register<WrapLayout, Double>("HorizontalSpacing", 0.0) { invalidateMeasure(); invalidateArrange() }
+        val VerticalSpacingProperty: DependencyProperty = DependencyProperty.register<WrapLayout, Double>("VerticalSpacing", 0.0) { invalidateMeasure(); invalidateArrange() }
+        val OrientationProperty: DependencyProperty = DependencyProperty.register<WrapLayout, microsoft.ui.xaml.controls.Orientation>("Orientation", microsoft.ui.xaml.controls.Orientation.Horizontal) { invalidateMeasure(); invalidateArrange() }
     }
 }

@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import io.github.composefluent.windows.toolkit.gradle.toSafeRelativePath
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import io.github.composefluent.winrt.ide.resources.WinRTResourceEntry
 import io.github.composefluent.winrt.ide.resources.WinRTResourceIndex
 import kotlinx.serialization.json.*
@@ -23,13 +24,13 @@ internal class WinUIXamlPreviewSources(private val project: Project, private val
     private val applicationLookup = project.service<WinRTResourceIndex>().forFile(applicationModule.projectDirectory)
         ?.takeIf { it.module.projectDirectory == applicationModule.projectDirectory }
     private val roots = listOf(module, applicationModule).distinct().flatMap { it.xamlCompilations.flatMap { compilation -> compilation.sourceRoots } + it.sourceSets.flatMap { set -> set.kotlinRoots } }
-        .map { Path.of(it).toAbsolutePath().normalize() }.distinct().sortedByDescending { it.nameCount }
+        .map { winRTSourcePath(Path.of(it)) }.distinct().sortedByDescending { it.nameCount }
     fun read(path: String): String = ReadAction.compute<String?, RuntimeException> {
         LocalFileSystem.getInstance().findFileByPath(path.replace('\\', '/'))?.let { FileDocumentManager.getInstance().getCachedDocument(it)?.text }
     } ?: Files.readString(Path.of(path))
 
     fun target(path: String): String = (applicationLookup?.entries.orEmpty() + lookup?.entries.orEmpty()).firstOrNull { it.source.replace('\\', '/').equals(path.replace('\\', '/'), true) }?.target
-        ?: Path.of(path).toAbsolutePath().normalize().let { file ->
+        ?: winRTSourcePath(Path.of(path)).let { file ->
             roots.firstOrNull { file.startsWith(it) }?.relativize(file)?.toString()?.replace('\\', '/') ?: file.fileName.toString()
         }
 
@@ -57,7 +58,7 @@ internal class WinUIXamlPreviewSources(private val project: Project, private val
     }
 
     fun application(): String? = (if (applicationModule == module) files + applicationLookup?.xamlFiles.orEmpty()
-        else applicationLookup?.xamlFiles.orEmpty()).distinctBy { Path.of(it).toAbsolutePath().normalize() }.filter { path ->
+        else applicationLookup?.xamlFiles.orEmpty()).distinctBy { winRTSourcePath(Path.of(it)) }.filter { path ->
         // An application resource document is usable before XAMLC has exported
         // page declarations or the user's Application subclass has compiled.
         runCatching { io.github.composefluent.winrt.ide.hotreload.WinUIXamlHotReloadMarkup.parse(read(path)).isApplication }

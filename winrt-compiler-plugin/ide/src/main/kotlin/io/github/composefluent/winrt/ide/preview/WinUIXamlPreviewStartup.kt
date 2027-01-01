@@ -12,12 +12,17 @@ import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlHotReloadLaunchData
 import io.github.composefluent.winrt.ide.hotreload.WinRTStaticPreviewService
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import java.nio.file.Path
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import io.github.composefluent.winrt.ide.hotreload.WinRTSdkPreviewService
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -26,13 +31,34 @@ import io.github.composefluent.winrt.ide.hotreload.WinUIXamlHotReloadState
 import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol
 
 internal fun previewSourceModule(path: String, modules: List<WinRTModuleData>): WinRTModuleData? =
-    modules.filter { candidate -> runCatching {
-        Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(candidate.projectDirectory).toAbsolutePath().normalize())
-    }.getOrDefault(false) }.maxByOrNull { it.projectDirectory.length }
+    modules.filter { candidate -> withinSourceRoot(path, candidate.projectDirectory) }.maxByOrNull { it.projectDirectory.length }
 
 internal fun previewProjectLaunches(module: WinRTModuleData?, inherited: WinUIXamlHotReloadLaunchData?, static: Boolean) =
     (inherited?.let(::listOf) ?: module?.hotReloadLaunches.orEmpty())
         .filter { !static || it.previewExecutable.isNotBlank() }.distinctBy { it.executable }
+
+/** Editor transitions and the delayed stop run on the EDT. */
+internal class PreviewVisibility(
+    private val scope: CoroutineScope,
+    private val graceMillis: Long = 15_000,
+    private val stop: () -> Unit,
+) {
+    private var visible = 0
+    private var cleanup: Job? = null
+
+    fun changed(active: Boolean) {
+        if (active) {
+            visible++
+            cleanup?.cancel()
+            cleanup = null
+        } else if (--visible == 0) {
+            cleanup = scope.launch {
+                delay(graceMillis)
+                stop()
+            }
+        }
+    }
+}
 
 /** The editor owns/cancels each wait; the project owns the injected scope and
  * the eventual development session. During IDE restore the model may arrive
@@ -40,6 +66,11 @@ internal fun previewProjectLaunches(module: WinRTModuleData?, inherited: WinUIXa
  */
 @Service(Service.Level.PROJECT)
 internal class WinUIXamlPreviewStartup(private val project: Project, private val scope: CoroutineScope) {
+    val visibility = PreviewVisibility(CoroutineScope(scope.coroutineContext + Dispatchers.EDT)) {
+        project.getServiceIfCreated(WinRTStaticPreviewService::class.java)?.stop()
+        project.getServiceIfCreated(WinRTSdkPreviewService::class.java)?.stop()
+    }
+
     @Volatile private var preparation: CompletableDeferred<Unit>? = null
 
     fun prepare(path: String): kotlinx.coroutines.Job {
@@ -65,9 +96,9 @@ internal class WinUIXamlPreviewStartup(private val project: Project, private val
  * tab or code-only editor calls this. The normal effect shares its session.
  */
 internal fun prepareSelectedXamlPreview(project: Project, path: String) {
-    val source = Path.of(path).toAbsolutePath().normalize()
+    val source = winRTSourcePath(Path.of(path))
     if (FileEditorManager.getInstance(project).selectedFiles.none {
-            Path.of(it.path).toAbsolutePath().normalize() == source }) return
+            winRTSourcePath(Path.of(it.path)) == source }) return
     val modules = project.service<WinRTProjectService>().modules.value
     val module = previewSourceModule(path, modules) ?: return
     val preferences = PropertiesComponent.getInstance(project)

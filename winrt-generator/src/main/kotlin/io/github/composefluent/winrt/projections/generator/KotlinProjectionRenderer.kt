@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.MemberName
 
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
@@ -45,6 +46,7 @@ class KotlinProjectionRenderer(
     internal val nativeStaticMemberDemand: Set<String>? = null,
     internal val nativeAbiOnlyInterfaces: Set<String> = emptySet(),
     internal val nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
+    internal val documentation: WinRTXmlDocumentation = WinRTXmlDocumentation.EMPTY,
 ) {
     internal fun retainsFactories(plan: KotlinTypeProjectionPlan): Boolean =
         nativeInstanceMemberDemand?.retainsFactories(plan.type.qualifiedName) != false
@@ -56,8 +58,20 @@ class KotlinProjectionRenderer(
     internal var fileIids: KotlinProjectionFileIids? = null
     internal var runtimeClassRegistration: MemberName? = null
     internal var producerForType: ProjectionProducerLookup? = null
+    internal var emittedStructs: Set<String>? = null
     // Redirects and mapping options belong to this renderer. Value and generic argument
     // nullability also depend on the current model, including names in declaration positions.
+    internal var projectionOwner: WinRTTypeDefinition? = null
+        set(value) {
+            if (field !== value && (typeVariables.isNotEmpty() || (value?.genericParameterCount ?: 0) > 0)) {
+                resolvedTypeNames.clear()
+                callSiteRecipes?.clear()
+                typeVariables = value?.projectedTypeVariables().orEmpty()
+            }
+            field = value
+        }
+    internal var typeVariables: List<TypeVariableName> = emptyList()
+        private set
     internal val resolvedTypeNames = HashMap<String, ResolvedProjectionTypeName>()
     internal val callSiteRecipes = if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
         HashMap<Pair<KotlinProjectionAbiTypeBinding, WinRTMetadataParameterCategory?>, KotlinProjectionCallSiteRecipePlan>()
@@ -67,9 +81,12 @@ class KotlinProjectionRenderer(
             if (field !== value) {
                 resolvedTypeNames.clear()
                 callSiteRecipes?.clear()
+                collectionProperties = CollectionPropertyContracts(value)
             }
             field = value
         }
+    internal var collectionProperties = CollectionPropertyContracts(emptyMap())
+        private set
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
     private var cachedRuntimeClassForwardTargets: Map<String, RuntimeClassInterfaceProjectionForwardTarget> = emptyMap()
     private var cachedGuidSignatureTypes: Map<String, WinRTTypeDefinition>? = null
@@ -93,6 +110,7 @@ class KotlinProjectionRenderer(
         nativeStaticMemberDemand = nativeStaticMemberDemand,
         nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
         nativeInstanceMemberDemand = nativeInstanceMemberDemand,
+        documentation = documentation,
     ).also { it.producerForType = producerForType }
 
     /**
@@ -102,6 +120,7 @@ class KotlinProjectionRenderer(
      */
     internal fun collectCallSites(plan: KotlinTypeProjectionPlan) {
         projectionTypesByQualifiedName = plan.typesByQualifiedName
+        projectionOwner = plan.type
         // Inbound delegate declarations contain managed calls and annotations only. They do
         // not register outbound ABI calls; emit them once in the final projection pass.
         collectCallSitePlans(plan)
@@ -242,6 +261,7 @@ class KotlinProjectionRenderer(
         renderContents: Boolean,
     ): KotlinProjectionFile {
         projectionTypesByQualifiedName = plan.typesByQualifiedName
+        projectionOwner = plan.type
         val file = FileSpec.builder(plan.packageName, plan.type.name)
             .addGeneratedProjectionSuppressions(atomic = true)
             .apply {
@@ -266,7 +286,7 @@ class KotlinProjectionRenderer(
                 }
             }
             .apply {
-                addType(renderType(plan))
+                addType(withFieldConstants(renderType(plan), plan))
                 fileIids?.properties?.values?.forEach(::addProperty)
             }
             .build()
@@ -288,7 +308,8 @@ class KotlinProjectionRenderer(
             builder.addSuperinterface(resolveTypeName(implemented.interfaceName))
         }
         plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { builder.addFunction(renderInterfaceMethod(it)) }
+            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { builder.addFunction(renderInterfaceMethod(plan.type.qualifiedName, it)) }
+        builder.addTryOrNullFunctions()
         plan.type.properties.filterNot { it.isStatic }.filter { it.hasNativeProjectionPropertyAccessor() }
             .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { property ->
             val getterResolution = property
@@ -381,7 +402,7 @@ class KotlinProjectionRenderer(
         return if (type.genericParameterCount == 0) {
             className
         } else {
-            className.parameterizedBy((0 until type.genericParameterCount).map { index -> TypeVariableName("T$index") })
+            className.parameterizedBy(type.projectedTypeVariables())
         }
     }
 
@@ -415,29 +436,29 @@ class KotlinProjectionRenderer(
             suppressHResultCheck = method.isNoException,
         )
         val slotExpression = metadataSlotExpression(slotInterfaceType, method.abiSlotConstantName(slotInterfaceType.methods))
+        val result = methodResult(
+            slotInterfaceType.qualifiedName, method,
+            method.projectedKotlinReturnTypeName().substituteProjectedGenericTypeArguments(genericTypeArguments),
+        )
         val invocation = renderInlineAbiInvocation(
             invokeTargetExpression = invokeTargetExpression,
             slotExpression = slotExpression,
             callPlan = callPlan,
+            resultType = result,
         ) ?: error("Generator interface proxy parity failed to emit ${method.name}")
         val objectShape = closableMethodShape(slotInterfaceType, method) ?: runtimeObjectMethodShape(method)
         return FunSpec.builder(objectShape?.name ?: method.projectedMethodName())
             .addModifiers(KModifier.OVERRIDE)
-            .addMethodGenericParameters(method, objectShape)
+            .addTypeVariables(methodVariables(method))
             .addParameters(
                 objectShape?.parameters ?: method.projectedKotlinParameters().map { parameter ->
                     ParameterSpec.builder(
                         parameter.name,
-                        resolveValueTypeName(parameter.typeName.substituteProjectedGenericTypeArguments(genericTypeArguments)),
+                        resolveMethodType(method, parameter.typeName.substituteProjectedGenericTypeArguments(genericTypeArguments)),
                     ).build()
                 },
             )
-            .returns(
-                objectShape?.returnType ?: resolveValueTypeName(
-                    method.projectedKotlinReturnTypeName()
-                        .substituteProjectedGenericTypeArguments(genericTypeArguments),
-                ),
-            )
+            .returns(objectShape?.returnType ?: result)
             .addCode("%L\n", invocation)
             .build()
     }
@@ -452,9 +473,10 @@ class KotlinProjectionRenderer(
         val propertyTypeName = property
             .projectedPropertyTypeName(slotInterfaceType.qualifiedName, typesByQualifiedName)
             .substituteProjectedGenericTypeArguments(genericTypeArguments)
+        val propertyType = resolvePropertyType(slotInterfaceType.qualifiedName, property, propertyTypeName)
         val builder = PropertySpec.builder(
             property.name.replaceFirstChar(Char::lowercase),
-            resolveValueTypeName(propertyTypeName),
+            propertyType,
         )
             .mutable(!property.isReadOnly)
             .addModifiers(KModifier.OVERRIDE)
@@ -479,6 +501,7 @@ class KotlinProjectionRenderer(
                             invokeTargetExpression = invokeTargetExpression,
                             slotExpression = getterSlotExpression,
                             callPlan = getterCallPlan,
+                            resultType = propertyType,
                         ) ?: error("Generator interface proxy parity failed to emit getter ${property.name}"),
                     )
                     .build(),
@@ -536,7 +559,7 @@ class KotlinProjectionRenderer(
         slotInterfaceType: WinRTTypeDefinition,
         event: WinRTEventDefinition,
     ): List<FunSpec> {
-        val typeName = resolveTypeName(event.delegateTypeName)
+        val typeName = eventType(event.delegateTypeName)
         val propertyName = event.name.replaceFirstChar(Char::lowercase)
         return listOf(
             FunSpec.builder("add${event.name}")

@@ -1,8 +1,10 @@
 package io.github.composefluent.windows.toolkit.gradle
 
+import org.gradle.testfixtures.ProjectBuilder
 import org.gradle.testkit.runner.GradleRunner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -12,6 +14,49 @@ import java.nio.file.Files
 
 class WinAppCliTaskTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun azure_requires_one_complete_identity() {
+        val task = ProjectBuilder.builder().build().tasks.create("sign", SignWinAppPackageTask::class.java)
+        fun invalid() = assertThrows(IllegalArgumentException::class.java) { task.azureSigningArguments() }
+        assertEquals(null, task.azureSigningArguments())
+        task.azureConfigured.set(true)
+        invalid()
+        task.azureSubscription.set("subscription")
+        task.azureResourceGroup.set("group")
+        task.azureAccount.set("account")
+        invalid()
+        task.azureProfile.set(" ")
+        invalid()
+        task.azureProfile.set("profile")
+        assertEquals(listOf("--subscription", "subscription", "--resource-group", "group",
+            "--account", "account", "--profile", "profile"), task.azureSigningArguments())
+        task.signingCertificatePassword.set("password")
+        invalid()
+        task.signingCertificatePassword.set("")
+        task.signingCertificateThumbprint.set("ABC")
+        invalid()
+        task.signingCertificateThumbprint.set("")
+        task.signingCertificateFile.fileValue(folder.newFile("test.pfx"))
+        invalid()
+        task.signingCertificateFile.unset()
+        task.azureSigningMetadataFile.fileValue(folder.newFile("metadata.json"))
+        invalid()
+    }
+
+    @Test
+    fun named_variant_inherits_azure_metadata_and_rejects_a_local_pfx() {
+        val project = ProjectBuilder.builder().build()
+        val options = project.objects.newInstance(WinAppConfiguration::class.java, project)
+        val variant = options.variants.create("release")
+        val task = project.tasks.create("sign", SignWinAppPackageTask::class.java)
+        task.configureSigning(variant)
+        val file = folder.newFile("signing metadata.json")
+        options.azureSigning { it.metadataFile.fileValue(file) }
+        assertEquals(listOf("--metadata-file", file.absolutePath), task.azureSigningArguments())
+        variant.signingCertificateFile.fileValue(folder.newFile("release.pfx"))
+        assertThrows(IllegalArgumentException::class.java) { task.azureSigningArguments() }
+    }
 
     @Test
     fun unregister_uses_configured_manifest_paths_and_legacy_layouts_without_running_producers() {
@@ -81,7 +126,16 @@ class WinAppCliTaskTest {
             plugins { id("io.github.compose-fluent.windows-toolkit") }
             windows.application {
                 signPackage = true
-                azureSigningMetadataFile = layout.projectDirectory.file("signing metadata.json")
+                if (providers.gradleProperty("discover").isPresent) {
+                    azureSigning {
+                        subscription = providers.gradleProperty("discover")
+                        resourceGroup = "group"
+                        account = "account"
+                        profile = "profile"
+                    }
+                } else {
+                    azureSigningMetadataFile = layout.projectDirectory.file("signing metadata.json")
+                }
             }
             windows.winAppCliExecutable = file("winapp fixture.cmd").absolutePath
             tasks.named<PackageWinAppBundleTask>("bundleWinAppPackages") {
@@ -98,7 +152,7 @@ class WinAppCliTaskTest {
             if /I "%~1"=="ui" echo app=[%~4]
             if /I "%~1"=="pack" >"%~5" echo bundle
             if /I "%~1"=="az-sign" (
-              if not exist "%~4" exit /b 24
+              if "%~3"=="--metadata-file" if not exist "%~4" exit /b 24
               >>"%~2" echo signed
             )
             if exist "%~dp0fail-%~1.flag" (
@@ -139,6 +193,14 @@ class WinAppCliTaskTest {
             assertTrue(pack, pack.contains(argument))
         }
         assertTrue(calls.single { it.startsWith("az-sign ") }.contains("--metadata-file"))
+
+        val discovery = run("signWinAppBundle", "-Pdiscover=sub", "--rerun-tasks")
+        discovery.build()
+        val reused = discovery.build()
+        assertTrue(reused.output, reused.output.contains("Reusing configuration cache"))
+        assertEquals(2, Files.readAllLines(root.resolve("calls.log")).count {
+            it.startsWith("az-sign ") && it.contains("--subscription sub --resource-group group --account account --profile profile")
+        })
 
         Files.createFile(root.resolve("fail-az-sign.flag"))
         val signingFailure = run("signWinAppBundle", "--rerun-tasks").buildAndFail()

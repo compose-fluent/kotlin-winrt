@@ -11,6 +11,12 @@ object XamlRuntime {
     val framework: XamlFramework
         get() = XamlProjectionConfiguration.framework
 
+    internal fun beginHostSelection(framework: XamlFramework): Boolean =
+        XamlProjectionConfiguration.beginHostSelection(framework)
+
+    internal fun finishHostSelection(framework: XamlFramework, success: Boolean) =
+        XamlProjectionConfiguration.finishHostSelection(framework, success)
+
     fun initialize(framework: XamlFramework) {
         XamlProjectionConfiguration.initialize(framework)
     }

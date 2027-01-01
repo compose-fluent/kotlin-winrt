@@ -13,7 +13,42 @@ import javax.imageio.ImageIO
 import javax.xml.parsers.DocumentBuilderFactory
 
 class WinRTTemplatesTest {
-    @Test fun normalProjectUsesAPortableMavenToolchain() {
+    @Test fun componentAndKarUseThePublishedDsl() {
+        val files = WinRTTemplates.module(WinRTTemplateOptions("component", "sample.component",
+            WinRTTemplateKind.AuthoredComponent, kar = true))
+        val script = files.getValue("build.gradle.kts").decodeToString()
+        assertTrue(script.contains("publicationFormat = KotlinPublicationFormat.KOTLIN_ARCHIVE"))
+        assertTrue(script.contains("maven-publish"))
+        assertTrue(script.contains("sharedLib()"))
+        assertTrue(script.contains("Windows.Foundation.IStringable"))
+        assertFalse(script.contains(".set("))
+        assertTrue(files.getValue("src/winuiMain/kotlin/sample/component/Greeter.kt").decodeToString()
+            .contains("@WinRTAuthoredRuntimeClass"))
+    }
+
+    @Test fun experimentalToolchainProjectUsesTheVerifiedStarter() {
+        val files = WinRTTemplates.toolchainProject()
+        assertTrue(files.getValue("project.yaml").decodeToString().contains("  - ./winrt"))
+        assertTrue(files.getValue("shared/module.yaml").decodeToString().contains("platforms: [jvm, mingwX64]"))
+        assertTrue(files.getValue("kotlin.bat").decodeToString().contains("0.15.0"))
+        assertTrue(files.containsKey("winrt/src/Projection.kt"))
+        assertFalse(files.containsKey("build.gradle.kts"))
+    }
+
+    @Test fun dependencyPropertyTemplates() {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(
+            javaClass.getResourceAsStream("/liveTemplates/KotlinWinRT.xml"))
+        val entries = document.getElementsByTagName("template")
+        assertEquals(2, entries.length)
+        listOf("winrtdp", "winrtap").forEachIndexed { index, name ->
+            val entry = entries.item(index) as org.w3c.dom.Element
+            assertEquals(name, entry.getAttribute("name"))
+            assertTrue(entry.getAttribute("value").contains("DependencyProperty.register"))
+            assertTrue(entry.getElementsByTagName("option").item(0).attributes.getNamedItem("name").nodeValue.startsWith("KOTLIN"))
+        }
+    }
+
+    @Test fun normalProjectUsesMavenCentralAndOnlyBundlesTheWrapper() {
         val files = WinRTTemplates.project(WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication))
         val settings = files.getValue("settings.gradle.kts").toString(Charsets.UTF_8)
         listOf("jvm", "multiplatform").forEach { plugin ->
@@ -22,22 +57,34 @@ class WinRTTemplatesTest {
         assertFalse(settings.contains("includeBuild"))
         assertFalse(settings.contains("google {"))
         val repositories = files.getValue("build.gradle.kts").toString(Charsets.UTF_8)
-        assertTrue(repositories.contains("exclusiveContent {"))
+        assertFalse(repositories.contains("exclusiveContent"))
+        assertTrue("gradlePluginPortal()" in settings)
+        for (script in listOf(settings, repositories)) {
+            assertTrue("mavenCentral()" in script)
+            assertFalse("mavenLocal()" in script)
+            assertFalse(".kotlin-winrt" in script)
+        }
         assertFalse(repositories.contains("google {"))
         assertFalse(repositories.contains("androidx.collection"))
         assertFalse(repositories.contains("androidx.annotation"))
-        assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version"))
-        assertTrue(files.keys.any { it.contains("winrt-runtime-jvm/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
-        listOf("winrt-compiler-plugin", "callsite-lowering").forEach { module ->
-            listOf("", "-kotlin-2.4.0", "-kotlin-2.4.20").forEach { suffix ->
-                assertTrue(files.keys.any { "/$module$suffix/${WinRTBundledToolchain.VERSION}/" in it && it.endsWith(".jar") })
-            }
-        }
-        listOf("winrt-runtime", "winrt-authoring").forEach { module ->
-            assertTrue(files.keys.any { it.contains("$module-mingwx64/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".klib") })
-        }
+        assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version \"${WinRTBundledToolchain.VERSION}\""))
+        assertEquals(setOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar",
+            "gradle/wrapper/gradle-wrapper.properties"), WinRTBundledToolchain.files().keys)
+        assertFalse(files.keys.any { ".kotlin-winrt/toolchain" in it })
         assertTrue(files.keys.none { it.endsWith(".java") })
         assertTrue(files.keys.none { "/winrt-projections-" in it })
+    }
+
+    @Test fun explicitVersionAndLocalRepositoryAreOptIn() {
+        val options = WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.ConsoleApplication,
+            toolkitVersion = "0.3.1-rc.2", useMavenLocal = true)
+        val files = WinRTTemplates.project(options)
+        for (path in listOf("settings.gradle.kts", "build.gradle.kts")) {
+            val script = files.getValue(path).decodeToString()
+            assertTrue(script.indexOf("mavenLocal()") in 0 until script.indexOf("mavenCentral()"))
+        }
+        assertTrue("version \"0.3.1-rc.2\"" in files.getValue("settings.gradle.kts").decodeToString())
+        assertThrows(IllegalArgumentException::class.java) { options.copy(toolkitVersion = "1.0.+").validate() }
     }
 
     @Test fun applicationTemplatesPreserveQualifiedIconsAndManifestReferences() {
@@ -139,6 +186,8 @@ class WinRTTemplatesTest {
                 if (!ownsSdk) assertTrue(script.contains("project(\":winrt-projections\")"))
             }
             assertTrue(project.getValue("settings.gradle.kts").toString(Charsets.UTF_8).contains("kotlin(\"multiplatform\") version"))
+            val gradleProperties = project.getValue("gradle.properties").toString(Charsets.UTF_8)
+            assertEquals(mingw, gradleProperties.contains("kotlin.mpp.applyDefaultHierarchyTemplate=false"))
             val sourceSet = if (mingw) "winuiMain" else "main"
             assertTrue(project.getValue("app/src/$sourceSet/kotlin/sample/hello/MainWindow.xaml")
                 .toString(Charsets.UTF_8).contains("Title=\"hello\""))
@@ -151,6 +200,43 @@ class WinRTTemplatesTest {
         val window = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
             .parse(ByteArrayInputStream(files.getValue("src/winuiMain/kotlin/sample/app/MainWindow.xaml")))
         assertEquals("Project & \"Gallery\"", window.documentElement.getAttribute("Title"))
+    }
+
+    @Test fun uwpAndNativeTemplatesGenerateExpectedManifestsAndBuildScripts() {
+        val uwp = WinRTTemplates.project(WinRTTemplateOptions("uwpDemo", "sample.uwp", WinRTTemplateKind.UWPApplication))
+        val uwpScript = uwp.getValue("app/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpScript.contains("applicationModel = WindowsApplicationModel.UWP"))
+        assertTrue(uwpScript.contains("windowsAppSdkDeployment = WindowsAppSdkDeployment.None"))
+        assertTrue(uwpScript.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\")"))
+        assertFalse(uwpScript.contains("Microsoft.WindowsAppSDK"))
+        val uwpProjections = uwp.getValue("winrt-projections/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpProjections.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\") { generateProjection = true }"))
+        val uwpManifest = uwp.getValue("app/src/winuiMain/appxResources/AppxManifest.xml").toString(Charsets.UTF_8)
+        assertTrue(uwpManifest.contains("Windows.Universal"))
+        assertTrue(uwpManifest.contains("EntryPoint=\"sample.uwp.UWPApplication\""))
+        assertTrue(uwpManifest.contains("codeGeneration"))
+        assertTrue(uwp.containsKey("app/src/winuiMain/kotlin/sample/uwp/UWPApplication.xaml"))
+        assertTrue(uwp.containsKey("app/src/winuiMain/kotlin/sample/uwp/MainPage.xaml"))
+
+        val nativeOptions = WinRTTemplateOptions("nativeDemo", "sample.native", WinRTTemplateKind.NativeWinUIApplication)
+        assertFalse(nativeOptions.jvm)
+        assertTrue(nativeOptions.mingwX64)
+        val native = WinRTTemplates.project(nativeOptions)
+        val nativeScript = native.getValue("app/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(nativeScript.contains("mingwX64"))
+        assertFalse(nativeScript.contains("jvmToolchain"))
+        assertFalse(nativeScript.contains("runTask(\"runWindows\")"))
+        assertTrue(native.getValue("gradle.properties").toString(Charsets.UTF_8).contains("-Xmx4g"))
+        assertTrue(native.containsKey("app/src/winuiMain/kotlin/sample/native/MainWindow.xaml"))
+
+        val uwpControls = WinRTTemplates.project(WinRTTemplateOptions("uwpControls", "sample.uwpcontrols", WinRTTemplateKind.UWPControlLibrary, kar = true))
+        val uwpControlsScript = uwpControls.getValue("library/build.gradle.kts").toString(Charsets.UTF_8)
+        assertTrue(uwpControlsScript.contains("nugetPackage(\"Microsoft.UI.Xaml\", \"2.8.7\")"))
+        assertTrue(uwpControlsScript.contains("KotlinPublicationFormat.KOTLIN_ARCHIVE"))
+        assertFalse(uwpControlsScript.contains("WindowsApplicationModel.UWP"))
+        assertTrue(uwpControls.getValue("library/src/winuiMain/kotlin/sample/uwpcontrols/GreetingControl.kt").toString(Charsets.UTF_8)
+            .contains("import windows.ui.xaml.controls.UserControl"))
+        assertTrue(uwpControls.containsKey("library/src/winuiMain/kotlin/sample/uwpcontrols/GreetingControl.xaml"))
     }
 
 }

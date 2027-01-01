@@ -702,6 +702,25 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    fun reference_abi_verifiers_follow_projection_ownership_even_with_missing_outputs() {
+        for (local in listOf(false, true)) {
+            val project = ProjectBuilder.builder().build()
+            project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+            val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+            kotlin.jvm("desktop")
+            kotlin.mingwX64()
+            project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+            if (local) project.extensions.getByType(WindowsExtension::class.java).packageReferences.type("Windows.Foundation.Uri")
+            (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
+
+            val jvm = project.tasks.named("verifyKotlinWinRTProjectionDesktopReferenceAbi", VerifyWinRTReferenceAbiTask::class.java).get()
+            val native = project.tasks.named("verifyWinRTProjectionReferenceAbiMingwX64", VerifyWinRTNativeReferenceAbiTask::class.java).get()
+            assertEquals(local, jvm.onlyIf.isSatisfiedBy(jvm))
+            assertEquals(local, native.onlyIf.isSatisfiedBy(native))
+        }
+    }
+
+    @Test
     fun projection_compilations_follow_relocated_producers_without_importing_jvm_tasks_into_native() {
         val project = ProjectBuilder.builder().build()
         project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
@@ -766,6 +785,12 @@ class WindowsToolkitPluginTest {
             .attributes.getAttribute(WINRT_NATIVE_PROJECTION_ARTIFACT))
         assertTrue(project.tasks.getByName("releaseExecutableWinRTDemandImplementation") is BuildWinRTNativeDemandTask)
         val testDemand = project.tasks.getByName("debugTestWinRTDemandImplementation") as BuildWinRTNativeDemandTask
+        // Demand skips compilations without a business KLIB. Simulate completed
+        // outputs, including a reference output that must still be excluded.
+        assertTrue(testDemand.localUses.files.isEmpty())
+        listOf("main", "test", "winRTProjectionReference").forEach { name ->
+            target.compilations.getByName(name).output.classesDirs.files.forEach { it.mkdirs() }
+        }
         val localUses = testDemand.localUses.files.map { it.invariantSeparatorsPath }
         assertTrue(localUses.any { it.contains("/compileKotlinMingwX64/") })
         assertTrue(localUses.any { it.contains("/compileTestKotlinMingwX64/") })
@@ -861,6 +886,9 @@ class WindowsToolkitPluginTest {
         assertFalse(project.configurations.getByName(projection.compileDependencyConfigurationName)
             .allDependencies.any { it.name == "business-only" })
         assertTrue(producer.compilerOptions.freeCompilerArgs.get().any { it.endsWith("projectionSupportMode=embedded") })
+        assertTrue(producer.compilerOptions.freeCompilerArgs.get().any { it.endsWith("isolatedProjection=true") })
+        assertFalse(producer.compilerOptions.freeCompilerArgs.get().any { ":minWindowsVersion=" in it })
+        assertTrue(consumer.compilerOptions.freeCompilerArgs.get().any { it.endsWith(":minWindowsVersion=10.0.19041.0") })
         assertTrue(consumer.compilerOptions.freeCompilerArgs.get().any { it.endsWith("projectionSupportMode=external") })
         assertFalse(project.tasks.names.contains("generateAppxResourcesMingwX64WinRTProjection"))
         assertFalse(project.tasks.names.contains("packageAppxResourcesMingwX64WinRTProjection"))
@@ -2562,7 +2590,7 @@ class WindowsToolkitPluginTest {
             package io.github.composefluent.winrt.runtime
             const val WINRT_RUNTIME_IMPLEMENTATION_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
         """.trimIndent())
-        writeGradleFile(projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"), """
+        writeGradleFile(projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WinAppHostScope.kt"), """
             package io.github.composefluent.winrt.runtime
 
             const val WINRT_PROJECTION_RUNTIME_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}

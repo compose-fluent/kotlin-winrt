@@ -16,7 +16,7 @@ class WindowsAppSdkDeploymentJvmTest {
     val temporaryFolder = TemporaryFolder.builder().assureDeletion().build()
 
     @Test
-    fun staged_uwp_host_discovery_uses_the_host_configuration_resource() {
+    fun discovery_uses_host_metadata_for_uwp_and_runtime_dll_for_self_contained() {
         // CsWinRT ActivationFactory.cs anchors assets at AppContext.BaseDirectory;
         // a UWP application has host metadata there without a WASDK bootstrap DLL.
         val root = temporaryFolder.root.toPath()
@@ -40,9 +40,39 @@ class WindowsAppSdkDeploymentJvmTest {
             }
             System.clearProperty(propertyName)
             assertEquals(expected, WinAppHostConfiguration.fromStagedRuntimeAssets())
+
+            val dll = Files.createFile(root.resolve("Microsoft.WindowsAppRuntime.dll"))
+            thread.contextClassLoader = object : ClassLoader(originalLoader) {
+                override fun getResource(name: String): java.net.URL? =
+                    if (name == "${WinRTRuntimeAssets.runtimeAssetsDirectoryName}/${dll.fileName}") dll.toUri().toURL() else null
+            }
+            val selfContained = WinAppHostConfiguration.fromStagedRuntimeAssets(
+                WinAppPackageIdentity.Unpackaged, WindowsAppSdkDeploymentMode.SelfContained,
+            )
+            assertEquals(expected.runtimeAssetsRoot, selfContained.runtimeAssetsRoot)
         } finally {
             thread.contextClassLoader = originalLoader
             if (originalRoot == null) System.clearProperty(propertyName) else System.setProperty(propertyName, originalRoot)
+        }
+    }
+
+    @Test
+    fun packaged_framework_ignores_absent_or_unusable_bootstrap_assets() {
+        if (!PlatformRuntime.isWindows) return
+        val root = temporaryFolder.root.toPath()
+        val path = kotlinx.io.files.Path(root.toString())
+        val mode = WindowsAppSdkDeploymentMode.FrameworkDependent
+        val expected = WinAppHostConfiguration(WinAppPackageIdentity.Packaged, mode, path)
+        Files.writeString(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME), expected.toStagedProperties())
+        repeat(2) {
+            assertEquals(expected, WinAppHostConfiguration.fromStagedRuntimeAssets(path))
+            val config = WindowsAppSdkDeploymentConfiguration(mode, expected.packageIdentity, path)
+            assertNotNull(WindowsAppSdkDeployment.initialize(config)).use {
+                assertEquals(mode, it.deploymentMode)
+                assertFailsWith<IllegalStateException> { WindowsAppSdkDeployment.initialize(config) }
+            }
+            Files.writeString(root.resolve("Microsoft.WindowsAppRuntime.Bootstrap.dll"), "invalid")
+            Files.writeString(root.resolve("windows-app-sdk.properties"), "invalid")
         }
     }
 
@@ -82,7 +112,7 @@ class WindowsAppSdkDeploymentJvmTest {
                 val actual = WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath)
                 assertEquals(identity, actual.packageIdentity)
                 assertEquals(deployment, actual.windowsAppSdkDeployment)
-                if (deployment == WindowsAppSdkDeploymentMode.FrameworkDependent) {
+                if (identity == WinAppPackageIdentity.Unpackaged && deployment == WindowsAppSdkDeploymentMode.FrameworkDependent) {
                     assertEquals("preview.7", assertNotNull(actual.windowsAppSdkVersion).versionTag)
                 } else {
                     assertEquals(null, actual.windowsAppSdkVersion)
@@ -161,6 +191,17 @@ class WindowsAppSdkDeploymentJvmTest {
                 runtimeAssetsRoot = rootPath,
             )
         }
+    }
+
+    @Test
+    fun missing_manifest_reports_the_captured_win32_error() {
+        if (!PlatformRuntime.isWindows) return
+        val missing = temporaryFolder.root.toPath().resolve("missing.exe.manifest")
+        val failure = assertFailsWith<IllegalStateException> {
+            platformActivateWindowsManifest(kotlinx.io.files.Path(missing.toString()))
+        }
+        // ERROR_FILE_NOT_FOUND, captured before Java can overwrite the thread's last error.
+        kotlin.test.assertContains(failure.message.orEmpty(), "CreateActCtxW failed with GetLastError=2 for")
     }
 
     @Test

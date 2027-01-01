@@ -11,6 +11,10 @@ import kotlin.reflect.KClass
  * Metadata generation and markup interpretation remain compiler responsibilities.
  */
 internal object WinUIAuthoredTypeMetadata {
+    // The SDK provider can omit the framework base, leaving only our system stub.
+    private fun isMarkupExtensionBase(name: String) =
+        name == "Microsoft.UI.Xaml.Markup.MarkupExtension" || name == "Windows.UI.Xaml.Markup.MarkupExtension"
+
     private data class Type(val type: KClass<*>, val name: String, val baseName: String)
     private val types = ConcurrentCacheMap<String, Type>()
     private val definitions = ConcurrentCacheMap<String, WinUIXamlTypeDefinition>()
@@ -220,7 +224,8 @@ internal object WinUIAuthoredTypeMetadata {
                     definition?.shape?.let { shape -> output { PlatformAbi.writeInt8(it, if (shape.addToVector != null) 1 else 0) } } ?: inherited(10, 1),
                     output { PlatformAbi.writeInt8(it, if (definition?.activate != null) 1 else 0) },
                     definition?.shape?.let { shape -> output { PlatformAbi.writeInt8(it, if (shape.addToMap != null) 1 else 0) } } ?: inherited(12, 1),
-                    inherited(13, 1), // IsMarkupExtension
+                    if (isMarkupExtensionBase(baseName) || isMarkupExtensionBase(type.name))
+                        output { PlatformAbi.writeInt8(it, 1) } else inherited(13, 1),
                     if (definition?.isBindable == true) output { PlatformAbi.writeInt8(it, 1) } else inherited(14, 1),
                     definition?.shape?.let { shape -> output { PlatformAbi.writePointer(it,
                         shape.itemTypeName?.let { name -> resolve(name, shape.itemType, resolveType) } ?: PlatformAbi.nullPointer) } } ?: inherited(15, 1),
@@ -412,7 +417,7 @@ internal object WinUIAuthoredTypeMetadata {
                     boolean(), // IsCollection
                     boolean(), // IsConstructible
                     boolean(), // IsDictionary
-                    boolean(), // IsMarkupExtension
+                    boolean(isMarkupExtensionBase(name)), // IsMarkupExtension
                     boolean(), // IsBindable
                     pointer { PlatformAbi.nullPointer }, // ItemType
                     pointer { PlatformAbi.nullPointer }, // KeyType

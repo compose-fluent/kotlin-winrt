@@ -60,26 +60,26 @@ private abstract class AdaptedEventHandler<TArgs, TCallback : Any>(
     }
 }
 
-// These final adapters inherit identity equality and hashing. Their callbacks
+// These private adapters inherit identity equality and hashing. Their callbacks
 // cannot observe when the event builds its handler index.
 internal fun hasIdentityEventHandlerEquality(handler: Any): Boolean =
     handler is EventHandlerValueAdapter<*> || handler is FunctionEventHandlerValueAdapter<*> ||
         handler is TypedEventHandlerValueAdapter<*, *> || handler is FunctionTypedEventHandlerValueAdapter<*, *>
 
-private class EventHandlerValueAdapter<TArgs>(
+private open class EventHandlerValueAdapter<TArgs>(
     callback: EventHandler<TArgs>,
     descriptor: WinRTDelegateDescriptor,
 ) : AdaptedEventHandler<TArgs, EventHandler<TArgs>>(descriptor, callback) {
-    override fun invoke(sender: Any?, args: TArgs) {
+    final override fun invoke(sender: Any?, args: TArgs) {
         managedDelegate.invoke(sender, args)
     }
 }
 
-private class FunctionEventHandlerValueAdapter<TArgs>(
+private open class FunctionEventHandlerValueAdapter<TArgs>(
     callback: (Any?, TArgs) -> Unit,
     descriptor: WinRTDelegateDescriptor,
 ) : AdaptedEventHandler<TArgs, (Any?, TArgs) -> Unit>(descriptor, callback) {
-    override fun invoke(sender: Any?, args: TArgs) {
+    final override fun invoke(sender: Any?, args: TArgs) {
         managedDelegate(sender, args)
     }
 }
@@ -101,20 +101,54 @@ private abstract class AdaptedTypedEventHandler<TSender, TResult, TCallback : An
     }
 }
 
-private class TypedEventHandlerValueAdapter<TSender, TResult>(
+private open class TypedEventHandlerValueAdapter<TSender, TResult>(
     callback: TypedEventHandler<TSender, TResult>,
     descriptor: WinRTDelegateDescriptor,
 ) : AdaptedTypedEventHandler<TSender, TResult, TypedEventHandler<TSender, TResult>>(descriptor, callback) {
-    override fun invoke(sender: TSender, args: TResult) {
+    final override fun invoke(sender: TSender, args: TResult) {
         managedDelegate.invoke(sender, args)
     }
 }
 
-private class FunctionTypedEventHandlerValueAdapter<TSender, TResult>(
+private open class FunctionTypedEventHandlerValueAdapter<TSender, TResult>(
     callback: (TSender, TResult) -> Unit,
     descriptor: WinRTDelegateDescriptor,
 ) : AdaptedTypedEventHandler<TSender, TResult, (TSender, TResult) -> Unit>(descriptor, callback) {
-    override fun invoke(sender: TSender, args: TResult) {
+    final override fun invoke(sender: TSender, args: TResult) {
         managedDelegate(sender, args)
     }
 }
+
+// A generic cast to TResult is erased. Select this variant only for a required
+// reference, keeping nullable delegates and primitive event paths unchanged.
+@PublishedApi
+@Suppress("UNCHECKED_CAST")
+internal fun <A : Any> adaptWinRTRequiredEventHandler(
+    callback: Any?,
+    descriptor: WinRTDelegateDescriptor,
+): EventHandler<A> = when (callback) {
+    is EventHandler<*> -> object : EventHandlerValueAdapter<A>(callback as EventHandler<A>, descriptor) {
+        override fun invoke(arguments: List<Any?>) = invoke(arguments[0], arguments.requiredEventArgument() as A)
+    }
+    is Function2<*, *, *> -> object : FunctionEventHandlerValueAdapter<A>(callback as (Any?, A) -> Unit, descriptor) {
+        override fun invoke(arguments: List<Any?>) = invoke(arguments[0], arguments.requiredEventArgument() as A)
+    }
+    else -> error("Unsupported EventHandler callback value: ${callback?.let { it::class }}")
+}
+
+@PublishedApi
+@Suppress("UNCHECKED_CAST")
+internal fun <S, A : Any> adaptWinRTRequiredTypedEventHandler(
+    callback: Any?,
+    descriptor: WinRTDelegateDescriptor,
+): TypedEventHandler<S, A> = when (callback) {
+    is TypedEventHandler<*, *> -> object : TypedEventHandlerValueAdapter<S, A>(callback as TypedEventHandler<S, A>, descriptor) {
+        override fun invoke(arguments: List<Any?>) = invoke(arguments[0] as S, arguments.requiredEventArgument() as A)
+    }
+    is Function2<*, *, *> -> object : FunctionTypedEventHandlerValueAdapter<S, A>(callback as (S, A) -> Unit, descriptor) {
+        override fun invoke(arguments: List<Any?>) = invoke(arguments[0] as S, arguments.requiredEventArgument() as A)
+    }
+    else -> error("Unsupported TypedEventHandler callback value: ${callback?.let { it::class }}")
+}
+
+private fun List<Any?>.requiredEventArgument(): Any = this[1] ?: error("WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")

@@ -23,7 +23,7 @@ class GalleryApplication : Application() {
     override fun initializeComponent() {
         super.initializeComponent()
         unhandledException.add { _, args ->
-            println("Kotlin WinUI Gallery: ${args!!.message}")
+            println("Kotlin WinUI Gallery: ${args.message}")
         }
     }
 
@@ -62,7 +62,7 @@ class GalleryApplication : Application() {
             val size = appWindow.size
             if (size.width >= 640 && size.height >= 500) GalleryPreferences.putWindowSize(size)
         }
-        appWindow.changed.add { _, args -> if (args!!.didSizeChange) persistRestoredWindowSize() }
+        appWindow.changed.add { _, args -> if (args.didSizeChange) persistRestoredWindowSize() }
         galleryWindow.closed.add { _, _ ->
             persistRestoredWindowSize()
             GalleryWindows.closeAll()

@@ -27,8 +27,12 @@ import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTGradleTasks
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
+import io.github.composefluent.winrt.ide.ui.*
 import org.jetbrains.jewel.bridge.compose
+import org.jetbrains.jewel.ui.Orientation
 import org.jetbrains.jewel.ui.component.DefaultButton
+import org.jetbrains.jewel.ui.component.Divider
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextField
@@ -74,21 +78,21 @@ internal object WinUIXamlFileCreation {
 
     fun context(project: Project, directory: PsiDirectory, kind: WinUIXamlFileKind): Context? {
         if (!directory.isValid || !directory.virtualFile.isWritable) return null
-        val path = Path.of(directory.virtualFile.path).toAbsolutePath().normalize()
+        val path = winRTSourcePath(Path.of(directory.virtualFile.path))
         val modules = project.service<WinRTProjectService>().modules.value
-        if (modules.any { path.startsWith(Path.of(it.buildDirectory).toAbsolutePath().normalize()) }) return null
+        if (modules.any { path.startsWith(winRTSourcePath(Path.of(it.buildDirectory))) }) return null
         return modules.sortedByDescending { it.projectDirectory.length }.firstNotNullOfOrNull { module ->
-            val kotlinRoot = module.sourceSets.flatMap { it.kotlinRoots }.map { Path.of(it).toAbsolutePath().normalize() }
+            val kotlinRoot = module.sourceSets.flatMap { it.kotlinRoots }.map { winRTSourcePath(Path.of(it)) }
                 .filter { path.startsWith(it) }.maxByOrNull { it.nameCount }
             val resourceRoot = kind.kotlinBase == null && module.sourceSets.flatMap { it.appxResourceRoots }
-                .any { path.startsWith(Path.of(it).toAbsolutePath().normalize()) }
+                .any { path.startsWith(winRTSourcePath(Path.of(it))) }
             if (kotlinRoot != null || resourceRoot) Context(module, kotlinRoot) else null
         }
     }
 
     fun packageName(directory: PsiDirectory, context: Context): String {
         val declared = directory.files.filterIsInstance<KtFile>().map { it.packageFqName.asString() }.distinct().singleOrNull()
-        return declared?.takeIf { it.isNotBlank() } ?: context.kotlinRoot?.relativize(Path.of(directory.virtualFile.path).toAbsolutePath().normalize())
+        return declared?.takeIf { it.isNotBlank() } ?: context.kotlinRoot?.relativize(winRTSourcePath(Path.of(directory.virtualFile.path)))
             ?.joinToString(".").orEmpty()
     }
 
@@ -161,21 +165,44 @@ internal fun WinUINewXamlForm(kind: WinUIXamlFileKind, directory: String, name: 
             onCreate(); true
         } else false
     }
-    Column(Modifier.width(460.dp).height(340.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.width(460.dp).height(340.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (kind.kotlinBase == null) "Resource name" else "Class name")
-        TextField(name, enabled = !creating, modifier = Modifier.fillMaxWidth().focusRequester(focus).then(submitOnEnter).semantics { contentDescription = "XAML name" })
-        if (kind.kotlinBase != null) {
-            Text("Kotlin package")
-            TextField(packageName, enabled = !creating, modifier = Modifier.fillMaxWidth().then(submitOnEnter).semantics { contentDescription = "Kotlin package" })
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (kind.kotlinBase == null) "Resource name" else "Class name", color = WinRTUiTokens.secondaryTextColor)
+                TextField(
+                    name,
+                    enabled = !creating,
+                    placeholder = { Text(if (kind.kotlinBase == null) "ThemeResources" else "Details${kind.title.substringAfterLast(' ')}") },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).then(submitOnEnter).semantics { contentDescription = "XAML name" },
+                )
+            }
+            if (kind.kotlinBase != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Kotlin package", color = WinRTUiTokens.secondaryTextColor)
+                    TextField(
+                        packageName,
+                        enabled = !creating,
+                        placeholder = { Text("com.example.views") },
+                        modifier = Modifier.fillMaxWidth().then(submitOnEnter).semantics { contentDescription = "Kotlin package" },
+                    )
+                }
+            }
+            WinRTCard {
+                WinRTKeyValueRow("Location", directory)
+                if (name.text.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WinRTStatusBadge("${name.text}.xaml", WinRTStatusKind.Info)
+                        if (kind.kotlinBase != null) WinRTStatusBadge("${name.text}.kt", WinRTStatusKind.Neutral)
+                    }
+                }
+            }
+            if (name.text.isNotBlank()) problem?.let { WinRTStatusBanner(it, WinRTStatusKind.Error) }
         }
-        Text("Location: $directory")
-        if (name.text.isNotBlank()) Text("Files: ${name.text}.xaml${if (kind.kotlinBase != null) " + ${name.text}.kt" else ""}")
-        if (name.text.isNotBlank()) problem?.let { Text(it) }
-        }
+        Divider(Orientation.Horizontal)
         Row(Modifier.heightIn(min = 32.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DefaultButton(enabled = valid && !creating, onClick = onCreate) { Text(if (creating) "Creating…" else "Create") }
+            Spacer(Modifier.weight(1f))
             OutlinedButton(enabled = !creating, onClick = onCancel) { Text("Cancel") }
+            DefaultButton(enabled = valid && !creating, onClick = onCreate) { Text(if (creating) "Creating…" else "Create") }
         }
     }
 }

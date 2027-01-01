@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.compiler
 import io.github.composefluent.winrt.runtime.XamlFramework
 import io.github.composefluent.winrt.compiler.xaml.XamlSemanticOptions
 import io.github.composefluent.winrt.compiler.xaml.XamlFirRegistrar
+import io.github.composefluent.winrt.compiler.platform.WindowsPlatformOptions
 import io.github.composefluent.winrt.compiler.xaml.XamlPageBodies
 import io.github.composefluent.winrt.compiler.xaml.XamlConstruction
 import io.github.composefluent.winrt.compiler.xaml.XamlLibraryOptions
@@ -11,7 +12,6 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
 import io.github.composefluent.winrt.compiler.callsites.lowering.lowerWinRTProjectionCallSites
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
-import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTWarning
 import io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType
 import io.github.composefluent.winrt.compiler.authoring.AuthoringSourceFacts
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
@@ -60,8 +60,6 @@ import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
-import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
-import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
 import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -124,6 +122,8 @@ import java.nio.file.Path
 class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
     override val pluginId: String = PLUGIN_ID
     override val pluginOptions: Collection<AbstractCliOption> = XamlSemanticOptions.options + XamlLibraryOptions.options + listOf(
+        WindowsPlatformOptions.minimum,
+        WindowsPlatformOptions.applicationModel,
         CliOption("compilationSources", "<path>", "Live Kotlin source inventory for incremental compilation", false),
         CliOption(
             optionName = "metadataIndex",
@@ -248,6 +248,10 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             configuration.put(COMPILER_SUPPORT_MANIFEST_KEY, value)
         } else if (option.optionName == "compilerSupportClassOutputDirectory") {
             configuration.put(COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY, value)
+        } else if (option.optionName == WindowsPlatformOptions.applicationModel.optionName) {
+            WindowsPlatformOptions.setApplicationModel(configuration, value)
+        } else if (option.optionName == WindowsPlatformOptions.minimum.optionName) {
+            WindowsPlatformOptions.setMinimum(configuration, value)
         } else if (option.optionName == "isolatedProjection") {
             configuration.put(ISOLATED_PROJECTION_KEY, value.toBooleanStrict())
         } else if (option.optionName == "projectionRegistrationMode") {
@@ -285,7 +289,7 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             CompilerConfigurationKey("kotlin-winrt compiler support manifest")
         val COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt compiler support class output directory")
-        internal val ISOLATED_PROJECTION_KEY = CompilerConfigurationKey<Boolean>("kotlin-winrt isolated projection")
+        internal val ISOLATED_PROJECTION_KEY = WindowsPlatformOptions.isolated
         val SHRINKABLE_KEY = CompilerConfigurationKey<Boolean>("shrinkable JVM projection registration")
         val PROJECTION_SUPPORT_MODE_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt projection support mode")
@@ -300,6 +304,7 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        WindowsPlatformOptions.registrar(configuration)?.let { FirExtensionRegistrarAdapter.registerExtension(it) }
         val declarations = XamlSemanticOptions.declarations(configuration)
         val projection = KotlinWinRTIrGenerationExtension(
             isolatedProjection = configuration.get(KotlinWinRTCommandLineProcessor.ISOLATED_PROJECTION_KEY) == true,
@@ -604,62 +609,7 @@ class KotlinWinRTIrGenerationExtension(
         lowerAuthoredTypeConstructors(moduleFragment, pluginContext,
             localCandidates.values.mapTo(hashSetOf()) { it.sourceTypeName }, authoringRegistrarEntries)
         writeAuthoring()
-        if (winRTTypes.isEmpty()) return
-        reportRuntimeClassCastDiagnostics(moduleFragment, pluginContext, winRTTypes, authoredCandidates, generatedSourceRoot)
-
     }
-
-    @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun reportRuntimeClassCastDiagnostics(
-        moduleFragment: IrModuleFragment,
-        pluginContext: IrPluginContext,
-        winRTTypes: Map<String, IndexedWinRTType>,
-        authoredCandidates: List<KotlinWinRTAuthoredTypeCandidate>,
-        generatedSourceRoot: String?,
-    ) {
-        val runtimeClassNames = winRTTypes.values
-            .asSequence()
-            .filter { type -> type.kind == "RuntimeClass" }
-            .mapTo(mutableSetOf(), IndexedWinRTType::qualifiedName)
-        authoredCandidates.mapTo(runtimeClassNames, KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
-        if (runtimeClassNames.isEmpty()) {
-            return
-        }
-        val castOperators = setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.INSTANCEOF)
-        moduleFragment.files
-            .asSequence()
-            .filterNot { file -> isGeneratedSourceFile(file.fileEntry.name, generatedSourceRoot) }
-            .filterNot { file -> file.isKotlinWinRTGeneratedFile() }
-            .forEach { file ->
-                file.transformChildrenVoid(
-                    object : IrElementTransformerVoidWithContext() {
-                        override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
-                            val call = super.visitTypeOperator(expression) as IrTypeOperatorCall
-                            if (call.operator !in castOperators) {
-                                return call
-                            }
-                            val targetName = call.typeOperand.classFqName?.asString() ?: return call
-                            val runtimeClassName = runtimeClassCastTarget(targetName, runtimeClassNames) ?: return call
-                            pluginContext.reportWinRTWarning(
-                                "WinRT runtime class cast to $runtimeClassName is not projection-safe; use WinRT projection cast helpers instead.",
-                            )
-                            return call
-                        }
-                    },
-                )
-            }
-    }
-
-    private fun runtimeClassCastTarget(
-        targetName: String,
-        runtimeClassNames: Set<String>,
-    ): String? =
-        when {
-            targetName in runtimeClassNames -> targetName
-            else -> runtimeClassNames.firstOrNull { runtimeClassName ->
-                runtimeClassName.equals(projectionPackageToMetadataName(targetName), ignoreCase = true)
-            }
-        }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     private fun writeCompilerSupportClasses(

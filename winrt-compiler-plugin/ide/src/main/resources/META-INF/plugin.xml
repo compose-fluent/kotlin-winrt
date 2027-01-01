@@ -10,6 +10,7 @@
     <depends>com.intellij.gradle</depends>
     <!-- ANDROID_STUDIO_EXTENSION -->
     <dependencies>
+        <module name="intellij.libraries.jna"/>
         <module name="intellij.platform.compose"/>
         <module name="intellij.platform.jewel.ideLafBridge"/>
         <module name="intellij.platform.jewel.markdown.core"/>
@@ -33,9 +34,16 @@
         <xml.elementDescriptorProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlDescriptorProvider"/>
         <xml.implicitNamespaceDescriptorProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlNamespaceProvider"/>
         <xml.schemaProvider implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlSchemaProvider"/>
+        <lang.documentationProvider language="XML" order="first" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlDocumentationProvider"/>
         <completion.contributor language="XML" order="first" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlCompletionContributor"/>
         <psi.referenceContributor language="XML" implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlReferenceContributor"/>
+        <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlVersionAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlEventAnnotator"/>
+        <localInspection language="kotlin" shortName="WinRTModernization" displayName="Modernize WinRT projection calls" groupName="Kotlin WinRT"
+                         enabledByDefault="true" level="WARNING" implementationClass="io.github.composefluent.winrt.ide.analysis.WinRTModernizationInspection"/>
+        <localInspection language="kotlin" shortName="WinRTUnclosedResource" displayName="Discarded WinRT resource" groupName="Kotlin WinRT"
+                         enabledByDefault="true" level="WARNING" implementationClass="io.github.composefluent.winrt.ide.analysis.WinRTUnclosedResourceInspection"/>
+        <defaultLiveTemplates file="liveTemplates/KotlinWinRT.xml"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlBindingAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlMarkupAnnotator"/>
         <annotator language="XML" implementationClass="io.github.composefluent.winrt.ide.xaml.WinUIXamlAttributeAnnotator"/>
@@ -53,7 +61,7 @@
         <renamePsiElementProcessor implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlClassRenameProcessor" order="last"/>
         <renamePsiElementProcessor implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlKotlinRenameProcessor" order="last"/>
         <renameHandler implementation="io.github.composefluent.winrt.ide.xaml.WinUIXamlNameRenameHandler" order="first"/>
-        <toolWindow id="Kotlin WinRT" anchor="right"
+        <toolWindow id="Kotlin WinRT" anchor="right" icon="icons/toolWindowWinRT.svg"
                     factoryClass="io.github.composefluent.winrt.ide.ui.WinRTToolWindowFactory"/>
         <externalProjectDataService implementation="io.github.composefluent.winrt.ide.gradle.WinRTProjectDataService"/>
     </extensions>
@@ -62,6 +70,7 @@
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.kotlin">
         <supportsKotlinPluginMode supportsK1="false" supportsK2="true"/>
+        <codeinsight.quickfix.registrar implementation="io.github.composefluent.winrt.ide.analysis.WinRTQuickFixRegistrar"/>
         <bundledFirCompilerPluginProvider implementation="io.github.composefluent.winrt.ide.analysis.WinRTBundledFirProvider"/>
         <firCompilerPluginConfigurationProvider implementation="io.github.composefluent.winrt.ide.analysis.WinRTFirConfigurationProvider"/>
     </extensions>

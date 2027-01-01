@@ -33,12 +33,12 @@ internal class MediaPlayerElementPage : Page() {
 // #if WINUI3
             val picker = FileOpenPicker(checkNotNull(checkNotNull(Player1.xamlRoot).contentIslandEnvironment).appWindowId)
 // #else
-            val picker = FileOpenPicker().apply { fileTypeFilter!!.add("*") }
+            val picker = FileOpenPicker().apply { fileTypeFilter.add("*") }
 // #endif
-            val file = picker.pickSingleFileAsync()!!.await() ?: return@launch
+            val file = picker.pickSingleFileAsync().await() ?: return@launch
             Player1.mediaPlayer?.pause()
 // #if WINUI3
-            Player1.source = MediaSource.createFromStorageFile(StorageFile.getFileFromPathAsync(file.path)!!.await())
+            Player1.source = MediaSource.createFromStorageFile(StorageFile.getFileFromPathAsync(file.path).await())
 // #else
             Player1.source = MediaSource.createFromStorageFile(file)
 // #endif

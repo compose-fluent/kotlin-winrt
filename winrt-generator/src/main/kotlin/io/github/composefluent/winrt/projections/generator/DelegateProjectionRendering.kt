@@ -9,6 +9,7 @@ import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.LONG
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
+import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
@@ -16,8 +17,43 @@ import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.asClassName
+
+/** A concrete two-parameter event has its own nominal SAM and closed ABI factory.
+ * Keep these overloads separate from the delegate's always-visible metadata. */
+internal fun KotlinProjectionRenderer.eventArgumentExtensions(
+    plan: KotlinTypeProjectionPlan,
+    demand: NativeInstanceMemberDemand?,
+): KotlinProjectionFile? {
+    val shape = plan.delegateInvokeShape ?: return null
+    if (shape.returnBinding.kind != KotlinProjectionAbiValueKind.Unit || shape.parameterBindings.size != 2 ||
+        shape.parameterBindings.any { it.category != WinRTMetadataParameterCategory.In } ||
+        !supportsProjectedDelegateObjectMarshaller(plan, shape)) return null
+    val methods = listOf("subscribe", "asFlow", "awaitOnce").filter { demand?.usesExtension(plan.type.qualifiedName, it) != false }
+    if (methods.isEmpty()) return null
+    val runtime = "io.github.composefluent.winrt.runtime"
+    val delegate = ClassName(plan.packageName, plan.type.name)
+    val argument = delegateParameter(requireDelegateInvokeMethod(plan.type), 1)
+    val file = FileSpec.builder(plan.packageName, "${plan.type.name}EventExtensions").addGeneratedProjectionSuppressions()
+    for (method in methods) {
+        file.addImport(runtime, method)
+        file.addFunction(FunSpec.builder(method)
+            .receiver(ClassName(runtime, "WinRTEvent").parameterizedBy(delegate))
+            .apply {
+                if (method == "subscribe") {
+                    addParameter("handler", delegate)
+                    returns(ClassName("kotlin", "AutoCloseable"))
+                    addStatement("return subscribe<%T>(handler)", delegate)
+                } else {
+                    if (method == "awaitOnce") addModifiers(KModifier.SUSPEND).returns(argument)
+                    else returns(ClassName("kotlinx.coroutines.flow", "Flow").parameterizedBy(argument))
+                    addStatement("return %L·{ emit -> %T·{ _, args -> emit(args) } }", method, delegate)
+                }
+            }
+            .build())
+    }
+    return file.build().projectionFile(renderContents = true)
+}
 
 internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPlan): TypeSpec {
     val invokeMethod = requireDelegateInvokeMethod(plan.type)
@@ -68,9 +104,11 @@ internal fun KotlinProjectionRenderer.buildDelegate(plan: KotlinTypeProjectionPl
     builder.addFunction(
         FunSpec.builder("invoke")
             .addModifiers(KModifier.ABSTRACT, KModifier.OPERATOR)
+            .addKdoc(kdoc(invokeMethod))
+            .addAnnotations(declarationAnnotations(invokeMethod))
             .addParameters(
-                invokeMethod.parameters.map { parameter ->
-                    ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
+                invokeMethod.parameters.mapIndexed { index, parameter ->
+                    parameter.projectedParameter(delegateParameter(invokeMethod, index), override = true).build()
                 },
             )
             .returns(resolveValueTypeName(invokeMethod.returnTypeName))
@@ -180,7 +218,7 @@ internal fun KotlinProjectionRenderer.renderDelegateInboundCallSite(
             invokeMethod.parameters.forEachIndexed { index, parameter ->
                 val binding = invokeShape.parameterBindings[index]
                 addParameter(
-                    ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName))
+                    parameter.projectedParameter(delegateParameter(invokeMethod, index), override = true)
                         .addAnnotation(
                             AnnotationSpec.builder(WINRT_PROJECTION_PARAMETER_CLASS_NAME)
                                 .addMember(
@@ -231,7 +269,7 @@ internal fun KotlinProjectionRenderer.renderDelegateSamAdapter(plan: KotlinTypeP
         .addFunction(
             FunSpec.builder("invoke")
                 .addModifiers(KModifier.OVERRIDE)
-                .addParameters(invoke.parameters.map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
+                .addParameters(invoke.parameters.mapIndexed { i, p -> ParameterSpec.builder(p.name, delegateParameter(invoke, i)).build() })
                 .returns(resolveValueTypeName(invoke.returnTypeName))
                 .addCode("return managedDelegate(%L)\n", CodeBlock.builder().apply {
                     invoke.parameters.forEachIndexed { index, parameter ->
@@ -261,8 +299,8 @@ private fun KotlinProjectionRenderer.delegateSamAdapterFunctionName(plan: Kotlin
 internal fun KotlinProjectionRenderer.renderDelegateInlineSamAdapter(plan: KotlinTypeProjectionPlan): FunSpec {
     val invoke = requireDelegateInvokeMethod(plan.type)
     val delegateType = plan.projectedSelfTypeName()
-    val parameters = invoke.parameters.map {
-        ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build()
+    val parameters = invoke.parameters.mapIndexed { i, p ->
+        ParameterSpec.builder(p.name, delegateParameter(invoke, i)).build()
     }
     val resultType = resolveValueTypeName(invoke.returnTypeName)
     val implementation = TypeSpec.anonymousClassBuilder()
@@ -320,9 +358,7 @@ private fun KotlinProjectionRenderer.renderDelegateFromOwnedAbi(
     FunSpec.builder("fromAbi")
         .addModifiers(KModifier.INTERNAL)
         .apply {
-            repeat(plan.type.genericParameterCount) { index ->
-                addTypeVariable(TypeVariableName("T$index"))
-            }
+            addTypeVariables(plan.type.projectedTypeVariables())
             addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
             if (plan.type.genericParameterCount > 0) {
                 addParameter("interfaceId", GUID_CLASS_NAME)
@@ -438,9 +474,7 @@ private fun KotlinProjectionRenderer.renderDelegateRcwFactory(
     return FunSpec.builder("createRcw")
         .addModifiers(KModifier.PRIVATE)
         .apply {
-            repeat(plan.type.genericParameterCount) { index ->
-                addTypeVariable(TypeVariableName("T$index"))
-            }
+            addTypeVariables(plan.type.projectedTypeVariables())
         }
         .apply {
             if (staticHandle) {
@@ -458,7 +492,7 @@ private fun KotlinProjectionRenderer.renderDelegateRcwFactory(
         }
         .beginControlFlow(
             "override fun invoke(%L): %T",
-            invokeMethod.parameters.joinToString(", ") { "${it.name}: ${resolveValueTypeName(it.typeName)}" },
+            invokeMethod.parameters.mapIndexed { i, p -> "${p.name}: ${delegateParameter(invokeMethod, i)}" }.joinToString(", "),
             resolveValueTypeName(invokeMethod.returnTypeName),
         )
         .addCode(direct ?: dynamicDelegateInvokeBodyCode(invokeShape))

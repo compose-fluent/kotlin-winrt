@@ -13,7 +13,22 @@ import io.github.composefluent.winrt.ide.ui.*
 import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadStep
 import org.jetbrains.jewel.ui.component.*
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun WinUIXamlHotReloadState.canResetApplication(matchesLaunch: Boolean) =
+    matchesLaunch && connected && !busy && !rebuildingCode
+
+internal fun WinUIXamlHotReloadState.statusBadge() = when {
+    rebuildingCode -> "Rebuilding…" to WinRTStatusKind.Info
+    connected -> "Connected · ${roots.size} roots" to WinRTStatusKind.Success
+    else -> "Disconnected" to WinRTStatusKind.Neutral
+}
+
+internal fun hotReloadMessageKind(message: String) = when {
+    listOf("failed", "error", "cannot", "could not", "timed out").any { message.contains(it, true) } -> WinRTStatusKind.Error
+    listOf("requires", "skipped", "outdated", "unavailable", "build is needed", "paused").any { message.contains(it, true) } -> WinRTStatusKind.Warning
+    listOf("restored", "restarted", "applied").any { message.contains(it, true) } -> WinRTStatusKind.Success
+    else -> WinRTStatusKind.Info
+}
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun WinUIXamlHotReloadPanel(project: Project) {
     val service = project.service<WinUIXamlHotReloadService>()
@@ -23,63 +38,97 @@ internal fun WinUIXamlHotReloadPanel(project: Project) {
     var task by remember(module?.projectDirectory) { mutableStateOf<String?>(null) }
     val launches = module?.hotReloadLaunches.orEmpty().distinctBy { it.executable }
     val launch = launches.firstOrNull { it.taskName == task } ?: launches.firstOrNull()
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Text("XAML Hot Reload"); WinRTModulePicker(project) }
-        item {
-            when {
-                module == null -> Text("Sync Gradle to load your WinUI application.")
-                launches.isEmpty() -> Text("This module has no supported WinUI development launch. Select an application module and prepare XAML.")
-                else -> WinRTChoice("Launch", launches.map { it.taskName to
-                    it.taskName }, launch?.taskName) { task = it }
-            }
-            Text(state.message)
-            if (state.projectCodeChanged && state.pid != null) Text("The application is running the previous compiled code. Source changes are not loaded yet.")
-        }
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!state.connected) DefaultButton(enabled = launch != null && !state.busy && state.pid == null,
-                    onClick = { service.start(module!!, launch!!) }) { Text("Start application") }
-                else DefaultButton(enabled = !state.busy, onClick = service::apply) { Text("Apply changes") }
-                DefaultButton(enabled = launch != null && !state.busy && !state.rebuildingCode,
-                    onClick = { service.rebuild(module!!, launch!!) }) { Text("Rebuild and restart") }
-                if (state.pid != null) DefaultButton(onClick = service::stop) { Text("Stop") }
-            }
-            CheckboxRow("Apply changes automatically (rebuild when needed)", automatic, service::setAutomatic)
-        }
-        if (state.connected) item { Text("Connected · ${state.roots.size} loaded XAML roots") }
-        state.restartOutcome?.let { outcome -> item {
-            Text(outcome)
-            Link("Dismiss restart result", onClick = service::dismissRestartOutcome)
-        } }
-        item {
-            WinRTDetails("connection details") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DefaultButton(enabled = !state.busy, onClick = service::reconnect) { Text("Reconnect") }
-                    DefaultButton(onClick = service::disconnect) { Text("Disconnect") }
-                }
-                state.pid?.let { Text("Process: $it") }
-                state.roots.forEach { root ->
-                    Text("${root.className} · update ${root.version}")
-                    Text(root.resourcePath)
-                    Text("Named elements: ${root.elements.joinToString().ifEmpty { "none" }}")
-                }
-                state.values.forEach { value ->
-                    val path = value.path.joinToString("") { step -> when (step) {
-                        is WinUIXamlHotReloadStep.Property -> ".${step.name}"
-                        is WinUIXamlHotReloadStep.Key -> "[${step.name}]"
-                        is WinUIXamlHotReloadStep.Index -> "[${step.index}]"
-                    } }
-                    Text("${value.element.ifEmpty { "root" }}$path.${value.property} = ${value.value}")
+    val reset: @Composable () -> Unit = {
+        if (state.connected && module != null && launch != null) {
+            Tooltip(tooltip = { Text("Restart without restoring local control state") }) {
+                WinRTAction("Reload Application (Resets State)", "icons/preview/reset",
+                    enabled = state.canResetApplication(service.usesLaunch(module, launch))) {
+                    service.rebuild(module, launch, resetState = true)
                 }
             }
         }
-        item {
-            WinRTDetails("supported edits") {
-                Text("Properties, local resources, explicit styles and supported child collections update while the application runs.")
-                Text("Existing named-element events can switch to already compiled compatible handlers, or be disabled and restored without restarting.")
-                Text("New event handlers or slots, names, bindings, templates and parent changes require rebuilding. Moving controls preserves their objects; focus and Loaded/Unloaded state may change.")
-                Text("Theme expressions, implicit styles and external dictionaries require rebuilding.")
-                Text("Packaged applications and unpackaged toolkit hosts build code changes before restarting. A failed build keeps the current app; compatible named-control state is restored after a successful restart.")
+    }
+    Column(Modifier.fillMaxSize()) {
+        WinRTPanelHeader("XAML Hot Reload", "actions/restart", project, status = {
+            val (label, kind) = state.statusBadge()
+            WinRTStatusBadge(label, kind)
+        })
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                when {
+                    module == null -> WinRTEmptyState("No synced modules", "Sync Gradle to load your WinUI application.")
+                    launches.isEmpty() -> WinRTEmptyState("No development launches", "Select a WinUI application module and prepare XAML.")
+                    else -> WinRTCard {
+                        WinRTChoice("Launch", launches.map { it.taskName to it.taskName }, launch?.taskName) { task = it }
+                    }
+                }
+            }
+            if (state.message.isNotBlank()) item { WinRTStatusBanner(state.message, hotReloadMessageKind(state.message)) }
+            if (state.connected && state.reloadSuggested) item {
+                WinRTStatusBanner("This edit needs a rebuild. Reloading resets local page state.", WinRTStatusKind.Warning, action = reset)
+            }
+            if (state.projectCodeChanged && state.pid != null) item {
+                WinRTStatusBanner("The application is still running the previous compiled code.", WinRTStatusKind.Warning)
+            }
+            state.restartOutcome?.let { outcome -> item {
+                WinRTStatusBanner(outcome, hotReloadMessageKind(outcome), dismiss = service::dismissRestartOutcome)
+            } }
+            item {
+                WinRTToolbar {
+                    val idle = !state.busy && !state.rebuildingCode
+                    if (state.connected) WinRTAction("Apply Changes", "icons/preview/apply", idle, primary = true) { service.apply() }
+                    else if (module != null && launch != null) WinRTAction("Start Application", "actions/execute",
+                        idle && state.pid == null, primary = true) { service.start(module, launch) }
+                    if (module != null && launch != null) WinRTAction("Rebuild & Restart", "actions/restart", idle) {
+                        service.rebuild(module, launch)
+                    }
+                    if (!state.reloadSuggested) reset()
+                    if (state.pid != null) WinRTAction("Stop", "actions/stopRefresh") { service.stop() }
+                }
+                CheckboxRow("Apply changes automatically (rebuild when needed)", automatic, service::setAutomatic)
+            }
+            if (state.connected) item {
+                WinRTCollapsibleSection("Loaded XAML Roots", state.roots.size, initiallyExpanded = true) {
+                    state.roots.forEach { root ->
+                        WinRTCard {
+                            WinRTToolbar {
+                                Text(root.className, style = WinRTUiTokens.sectionTitleStyle)
+                                WinRTStatusBadge("v${root.version}")
+                            }
+                            WinRTKeyValueRow("Resource", root.resourcePath)
+                            WinRTCollapsibleSection("Named elements", root.elements.size) { Text(root.elements.joinToString()) }
+                        }
+                    }
+                }
+            }
+            if (state.values.isNotEmpty()) item {
+                WinRTCollapsibleSection("Live Overrides", state.values.size) {
+                    state.values.forEach { value ->
+                        val path = value.path.joinToString("") { step -> when (step) {
+                            is WinUIXamlHotReloadStep.Property -> ".${step.name}"
+                            is WinUIXamlHotReloadStep.Key -> "[${step.name}]"
+                            is WinUIXamlHotReloadStep.Index -> "[${step.index}]"
+                        } }
+                        WinRTKeyValueRow("${value.element.ifEmpty { "root" }}$path.${value.property}", value.value.toString())
+                    }
+                }
+            }
+            item {
+                WinRTCollapsibleSection("Connection Controls") {
+                    state.pid?.let { WinRTKeyValueRow("Process", it.toString()) }
+                    WinRTToolbar {
+                        WinRTAction("Reconnect", "actions/refresh", !state.busy) { service.reconnect() }
+                        WinRTAction("Disconnect", "icons/preview/close") { service.disconnect() }
+                    }
+                }
+            }
+            item {
+                WinRTCollapsibleSection("Supported Edits") {
+                    Text("• Update properties, local resources, explicit styles and supported child collections live.")
+                    Text("• Switch named-element events to compatible compiled handlers. Moving controls may change focus and load state.")
+                    Text("• Rebuild for new handlers, names, bindings, templates, parent changes, theme expressions and external dictionaries.")
+                    Text("• A failed build keeps the current app. Restart restores compatible named controls unless you reset state.")
+                }
             }
         }
     }

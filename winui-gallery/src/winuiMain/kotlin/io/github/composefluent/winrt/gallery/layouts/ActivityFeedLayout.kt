@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 package io.github.composefluent.winrt.gallery.layouts
 
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
 import windows.foundation.*
@@ -43,9 +42,8 @@ internal class ActivityFeedLayout : VirtualizingLayout() {
     }
     override fun arrangeOverride(context: VirtualizingLayoutContext?, finalSize: Size): Size { requireNotNull(context); contextBounds[context]?.forEach { (index, rect) -> context.getOrCreateElementAt(index)!!.arrange(rect) }; return finalSize }
     companion object {
-        private fun Changed(owner: DependencyObject?, args: DependencyPropertyChangedEventArgs?) { requireNotNull(owner); owner.asWinRT<ActivityFeedLayout>().invalidateMeasure() }
-        val RowSpacingProperty: DependencyProperty = DependencyProperty.register("RowSpacing", Double::class, ActivityFeedLayout::class, PropertyMetadata(0.0, ::Changed))!!
-        val ColumnSpacingProperty: DependencyProperty = DependencyProperty.register("ColumnSpacing", Double::class, ActivityFeedLayout::class, PropertyMetadata(0.0, ::Changed))!!
-        val MinItemSizeProperty: DependencyProperty = DependencyProperty.register("MinItemSize", Size::class, ActivityFeedLayout::class, PropertyMetadata(Size(0f, 0f), ::Changed))!!
+        val RowSpacingProperty: DependencyProperty = DependencyProperty.register<ActivityFeedLayout, Double>("RowSpacing", 0.0) { invalidateMeasure() }
+        val ColumnSpacingProperty: DependencyProperty = DependencyProperty.register<ActivityFeedLayout, Double>("ColumnSpacing", 0.0) { invalidateMeasure() }
+        val MinItemSizeProperty: DependencyProperty = DependencyProperty.register<ActivityFeedLayout, Size>("MinItemSize", Size(0f, 0f)) { invalidateMeasure() }
     }
 }

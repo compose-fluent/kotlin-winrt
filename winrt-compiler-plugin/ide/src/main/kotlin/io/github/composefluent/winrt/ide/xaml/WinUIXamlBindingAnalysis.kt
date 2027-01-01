@@ -19,7 +19,7 @@ import io.github.composefluent.winrt.ide.fir.WinRTIdeTypeNames
 import io.github.composefluent.winrt.metadata.winRTCollectionAbiNameForKotlinType
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.signatures.KaCallableSignature
 import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
@@ -64,12 +64,17 @@ internal object WinUIXamlBindingAnalysis {
             sites += Site(token.range, token.text, target, names.map { it.first }, null)
         }
         val owner = WinUIXamlSymbols.ownerClass(tag)
-        val anchor = owner ?: context?.dataType?.let { WinUIXamlSymbols.kotlinClass(value.containingFile, it) }
+        val designType = if (!syntax.compiled && syntax.elementName == null) XamlDesign.dataType(tag) else null
+        val anchor = owner ?: (designType ?: context?.dataType)?.let { WinUIXamlSymbols.kotlinClass(value.containingFile, it) }
             ?: return Result(syntax, sites)
         analyze(anchor) {
-            val root = if (syntax.compiled) context?.dataType?.let { type(it) } else syntax.elementName?.let { token ->
-                names.singleOrNull { it.first == token.text }?.second?.let { name ->
-                    ((name.parent as XmlAttribute).parent).let { source -> WinUIXamlSymbols.tagClass(source)?.classSymbol?.defaultType }
+            val root = when {
+                syntax.compiled -> context?.dataType?.let { type(it) }
+                designType != null -> type(designType)
+                else -> syntax.elementName?.let { token ->
+                    names.singleOrNull { it.first == token.text }?.second?.let { name ->
+                        WinUIXamlSymbols.tagClass((name.parent as XmlAttribute).parent)?.classSymbol?.defaultType
+                    }
                 }
             }
             fun members(receiver: KaType?, name: String? = null): List<KaCallableSignature<*>> {

@@ -1,12 +1,7 @@
 package io.github.composefluent.winrt.ide.hotreload
 
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
 import java.nio.file.Path
-
-/** IDE virtual files expand Windows 8.3 names, while Gradle and java.io.tmpdir may
- * retain them. Canonicalize existing parents too so delete/rename events still
- * match their source roots after the leaf disappears. */
-internal fun winRTSourcePath(path: Path): Path = runCatching { path.toFile().canonicalFile.toPath() }
-    .getOrElse { path.toAbsolutePath().normalize() }
 
 /** Importers may include generated directories in kotlinRoots. A nested source
  * root must never override the owning project's build/output exclusion. */

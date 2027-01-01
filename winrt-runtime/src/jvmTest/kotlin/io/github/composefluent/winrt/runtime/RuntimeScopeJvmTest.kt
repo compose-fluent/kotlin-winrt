@@ -248,8 +248,9 @@ class RuntimeScopeJvmTest {
             result.getOrThrow().close()
             throw AssertionError("CoInitializeEx unexpectedly accepted a conflicting apartment type.")
         }
-        val error = assertIs<WinRTIllegalStateException>(failure)
-        assertEquals(KnownHResults.RPC_E_CHANGED_MODE, error.hResult)
+        val error = assertIs<IllegalStateException>(failure)
+        kotlin.test.assertContains(error.message.orEmpty(), "different COM apartment")
+        kotlin.test.assertContains(error.message.orEmpty(), "0x80010106")
     }
 
     private fun runOnFreshPlatformThread(block: () -> Unit) {

@@ -1,0 +1,11 @@
+product: windows/app
+
+repositories:
+  - mavenLocal
+
+dependencies:
+  - ../shared
+
+settings:
+  native:
+    entryPoint: io.github.composefluent.winrt.samples.toolchain.main

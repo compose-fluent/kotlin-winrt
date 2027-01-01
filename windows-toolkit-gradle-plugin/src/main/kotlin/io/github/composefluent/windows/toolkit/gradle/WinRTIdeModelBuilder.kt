@@ -6,7 +6,9 @@ import org.gradle.tooling.provider.model.ToolingModelBuilder
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinSingleTargetExtension
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 /**
  * Imports configuration only. SDK/WinMD ingestion and projection policy remain owned by
@@ -36,6 +38,10 @@ internal class WinRTIdeModelBuilder : ToolingModelBuilder {
             project.tasks.withType(GenerateWinUIXamlApplicationHeaderTask::class.java).forEach { add(it.sourceOutputDirectory) }
             project.tasks.withType(GenerateWinUIXamlLibraryRegistrarTask::class.java).forEach { add(it.outputDirectory) }
         }.mapNotNull { it.orNull?.asFile?.toPath()?.toAbsolutePath()?.normalize() }.distinct()
+        val checkedSources = targets.filter { it.platformType == KotlinPlatformType.jvm || (it is KotlinNativeTarget && it.isMingwX64Target()) }
+            .flatMap { it.compilations }.filterNot { taskNameOwnsStaticProjectionSupport(it.compileKotlinTaskName) }
+            .flatMap { it.allKotlinSourceSets }.toSet()
+        val minimum = windows?.compilerMinimumWindowsVersion?.orNull.orEmpty()
         val sourceSets = if (windows == null) emptyList() else kotlin?.sourceSets.orEmpty().map { sourceSet ->
             IdeSourceSet(
                 sourceSet.name,
@@ -44,6 +50,7 @@ internal class WinRTIdeModelBuilder : ToolingModelBuilder {
                     .filter { source -> generatedRoots.any { source.startsWith(it) } }.map { it.toString() }.sorted(),
                 sourceSet.dependsOn.map { it.name }.sorted(),
                 appxResourceRoots(project, listOf(sourceSet.name)).map { it.toAbsolutePath().normalize().toString() },
+                if (sourceSet in checkedSources) minimum else "",
             )
         }.sortedBy { it.name }
         val metadataIndex = if (windows == null) "" else
@@ -192,6 +199,7 @@ private data class IdeSourceSet(
     override val generatedKotlinRoots: List<String>,
     override val dependsOn: List<String>,
     override val appxResourceRoots: List<String>,
+    override val compilerMinimumWindowsVersion: String,
 ) : WinRTIdeModel.SourceSet
 
 private data class IdeTarget(

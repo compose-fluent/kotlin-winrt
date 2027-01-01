@@ -26,6 +26,7 @@ import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTFundamentalType
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
+import io.github.composefluent.winrt.metadata.isRemoved
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTParameterDirection
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
@@ -88,6 +89,8 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
     private val winRTIteratorProjectionType = ClassName("io.github.composefluent.winrt.runtime", "WinRTIteratorProjection")
     private val winRTListProjectionType = ClassName("io.github.composefluent.winrt.runtime", "WinRTListProjection")
     private val winRTObjectMarshallerType = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaller")
+    private val winRTRefType = ClassName("io.github.composefluent.winrt.runtime", "WinRTRef")
+    private val nativeStringMarshallerType = ClassName("io.github.composefluent.winrt.runtime", "NativeStringMarshaller")
     private val winRTOutType = ClassName("io.github.composefluent.winrt.runtime", "WinRTOut")
     private val winRTReadOnlyDictionaryProjectionType = ClassName("io.github.composefluent.winrt.runtime", "WinRTReadOnlyDictionaryProjection")
     private val winRTReadOnlyListProjectionType = ClassName("io.github.composefluent.winrt.runtime", "WinRTReadOnlyListProjection")
@@ -623,6 +626,10 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         authoredRuntimeClassNames: Set<String>,
     ): CodeBlock {
         val method = vtableMethod.method
+        if (method.isRemoved) {
+            return CodeBlock.of("%T(signature = %L, handler = { %T.E_NOTIMPL.value })",
+                winRTInspectableMethodDefinitionType, renderSignature(method, typesByName, semanticHelpers), knownHResultsType)
+        }
         val dispatchMethodName = dispatchTarget.methodName(method)
         val receiveArrayParameter = method.receiveArrayResultParameter()
         validateAuthoredArrayParameterSupport(method, receiveArrayParameter)
@@ -740,12 +747,30 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
             }
             .apply {
                 method.parameters.forEachIndexed { index, parameter ->
-                    if (metadataParameterCategoryFor(parameter) == WinRTMetadataParameterCategory.Out) {
+                    val category = metadataParameterCategoryFor(parameter)
+                    if (category == WinRTMetadataParameterCategory.Ref || category == WinRTMetadataParameterCategory.Out) {
+                        val address = CodeBlock.of("rawArgs[%L] as %T", rawArgumentIndex(method.parameters, parameter), rawAddressType)
+                        if (category == WinRTMetadataParameterCategory.Ref && isWinRTStringTypeName(parameter.typeName)) {
+                            addStatement("val __previous%L = %T.readPointer(%L)", index, platformAbiType, address)
+                            addStatement("%T.writePointer(%L, %T.toOwnedAbi(__arg%L.value))",
+                                platformAbiType, address, nativeStringMarshallerType, index)
+                            addStatement("%T.disposeAbi(__previous%L)", nativeStringMarshallerType, index)
+                            return@forEachIndexed
+                        }
+                        val replaceCom = category == WinRTMetadataParameterCategory.Ref && parameter.hasComStorage(typesByName)
+                        if (replaceCom) addStatement("val __previous%L = %T.readPointer(%L)", index, platformAbiType, address)
+                        if (category == WinRTMetadataParameterCategory.Ref && typesByName[parameter.typeName]?.kind == WinRTTypeKind.Struct &&
+                            winRTMappedTypeForAbiName(parameter.typeName)?.scalarStructProjection == null
+                        ) {
+                            addStatement("%T.Metadata.disposeAbi(%L)", projectionClassName(parameter.typeName, semanticHelpers), address)
+                        }
                         add("%L\n", renderReturnProjection(
                             method.copy(returnTypeName = parameter.typeName, returnTypeSignature = parameter.type.normalized(), returnTypeIsByRef = false),
-                            CodeBlock.of("rawArgs[%L] as %T", rawArgumentIndex(method.parameters, parameter), rawAddressType),
-                            "__arg$index.value", typesByName, semanticHelpers,
+                            address, "__arg$index.value", typesByName, semanticHelpers,
                         ))
+                        if (replaceCom) {
+                            addStatement("%M(__previous%L)", MemberName(rawAddressType.packageName, "disposeComAbi"), index)
+                        }
                     }
                     if (parameter != receiveArrayParameter && parameter.isFillArrayParameter()) {
                         val rawIndex = rawArgumentIndex(method.parameters, parameter)
@@ -856,7 +881,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         authoredRuntimeClassNames: Set<String>,
     ): DirectInboundCallSitePlan? {
         val method = vtableMethod.method
-        if (method.receiveArrayResultParameter() != null) return null
+        if (method.isRemoved || method.receiveArrayResultParameter() != null) return null
         if (method.parameters.any { parameter ->
                 parameter.direction != WinRTParameterDirection.In ||
                     parameter.typeIsByRef ||
@@ -1014,6 +1039,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
                                 returnTypeName = property.typeName,
                                 returnTypeSignature = property.type,
                                 methodRowId = property.getterMethodRowId,
+                                customAttributes = property.customAttributes,
                             ),
                             property = property,
                             propertyAccessor = PropertyAccessor.Getter,
@@ -1028,6 +1054,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
                                     WinRTParameterDefinition("value", property.typeName, typeSignature = property.type),
                                 ),
                                 methodRowId = property.setterMethodRowId,
+                                customAttributes = property.customAttributes,
                             ),
                             property = property,
                             propertyAccessor = PropertyAccessor.Setter,
@@ -1054,6 +1081,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
                                 ),
                             ),
                             methodRowId = event.addMethodRowId,
+                            customAttributes = event.customAttributes,
                         ),
                     ),
                     AuthoredVtableMethod(
@@ -1067,6 +1095,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
                                 ),
                             ),
                             methodRowId = event.removeMethodRowId,
+                            customAttributes = event.customAttributes,
                         ),
                     ),
                 )
@@ -1185,8 +1214,8 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         typesByName: Map<String, WinRTTypeDefinition>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
         authoredRuntimeClassNames: Set<String>,
+        rawArg: CodeBlock = CodeBlock.of("rawArgs[%L]", index),
     ): CodeBlock {
-        val rawArg = CodeBlock.of("rawArgs[%L]", index)
         if (isWinRTObjectTypeName(parameter.typeName)) {
             return CodeBlock.of("%T.fromAbi(%L as %T)", winRTObjectMarshallerType, rawArg, rawAddressType)
         }
@@ -1222,6 +1251,12 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         return renderComplexParameterProjection(rawArg, parameter, typesByName, semanticHelpers, authoredRuntimeClassNames)
     }
 
+    private fun WinRTParameterDefinition.hasComStorage(typesByName: Map<String, WinRTTypeDefinition>): Boolean =
+        isWinRTObjectTypeName(typeName) || when (typesByName[type.normalized().qualifiedName]?.kind) {
+            WinRTTypeKind.Interface, WinRTTypeKind.RuntimeClass, WinRTTypeKind.Delegate -> true
+            else -> false
+        }
+
     private fun renderParameterProjectionStatement(
         index: Int,
         rawIndex: Int,
@@ -1234,6 +1269,30 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         if (metadataParameterCategoryFor(parameter) == WinRTMetadataParameterCategory.Out) {
             CodeBlock.of("val __arg%L = %T<%T>()\n", index, winRTOutType,
                 authoringProjectedTypeName(parameter.type.normalized(), typesByName, semanticHelpers))
+        } else if (metadataParameterCategoryFor(parameter) == WinRTMetadataParameterCategory.Ref) {
+            val address = CodeBlock.of("rawArgs[%L] as %T", rawIndex, rawAddressType)
+            val type = typesByName[parameter.typeName]
+            val mapped = winRTMappedTypeForAbiName(parameter.typeName)?.scalarStructProjection
+            val initial = when {
+                isWinRTGuidTypeName(parameter.typeName) -> CodeBlock.of("%T.readGuid(%L)", platformAbiType, address)
+                isWinRTStringTypeName(parameter.typeName) -> CodeBlock.of("%T.fromAbi(%T.readPointer(%L))",
+                    nativeStringMarshallerType, platformAbiType, address)
+                mapped != null -> CodeBlock.of("%T.%L(%L)", ClassName.bestGuess(mapped.helperQualifiedName), mapped.fromAbiFunctionName, address)
+                type?.kind == WinRTTypeKind.Enum -> {
+                    val descriptor = enumIntegralAbiDescriptor(type)
+                    CodeBlock.of("%T.Metadata.fromAbi(%T.%L(%L)%L)", projectionClassName(parameter.typeName, semanticHelpers),
+                        platformAbiType, "read" + descriptor.abiKindName, address, descriptor.rawCarrierConversionSuffix)
+                }
+                parameter.hasComStorage(typesByName) -> renderParameterProjection(
+                    rawIndex, parameter.copy(typeIsByRef = false), method, typesByName, semanticHelpers,
+                    authoredRuntimeClassNames, CodeBlock.of("%T.readPointer(%L)", platformAbiType, address),
+                )
+                type?.kind == WinRTTypeKind.Struct -> CodeBlock.of("%T.Metadata.fromAbi(%L)",
+                    projectionClassName(parameter.typeName, semanticHelpers), address)
+                else -> requireNotNull(renderArrayElementRead(parameter.type.normalized(), address, CodeBlock.of("0"),
+                    typesByName, semanticHelpers, authoredRuntimeClassNames)) { "Unsupported authored ref storage: ${parameter.typeName}" }
+            }
+            CodeBlock.of("val __arg%L = %T(%L)\n", index, winRTRefType, initial)
         } else if (parameter.type.normalized().kind == WinRTTypeRefKind.Array) {
             CodeBlock.of(
                 "val __arg%L = %L\n",
@@ -2721,6 +2780,8 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
     private fun generatedAuthoringTypeDetailsSuppressAnnotation(): AnnotationSpec =
         AnnotationSpec.builder(Suppress::class)
             .addMember("%S", "KOTLIN_WINRT_GENERATED")
+            .addMember("%S", "DEPRECATION")
+            .addMember("%S", "OPT_IN_USAGE")
             .addMember("%S", "USELESS_CAST")
             .addMember("%S", "UNCHECKED_CAST")
             .build()

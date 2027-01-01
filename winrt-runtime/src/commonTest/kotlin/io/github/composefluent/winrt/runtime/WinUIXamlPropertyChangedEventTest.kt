@@ -16,7 +16,7 @@ class WinUIXamlPropertyChangedEventTest {
         val calls = mutableListOf<String>()
         val duplicate = PropertyChangedEventHandler { actualSender, args ->
             assertSame(sender, actualSender)
-            calls += requireNotNull(args?.propertyName)
+            calls += requireNotNull(args.propertyName)
         }
         val changing = PropertyChangedEventHandler { _, _ -> event.remove(duplicate) }
         event.add(duplicate)

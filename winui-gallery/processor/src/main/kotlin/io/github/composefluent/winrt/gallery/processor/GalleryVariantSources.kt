@@ -7,6 +7,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
+import org.jetbrains.kotlin.lexer.KotlinLexer
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.w3c.dom.Element
 import java.io.StringReader
 import java.io.StringWriter
@@ -49,10 +51,19 @@ internal class GalleryUWPTypeNames(private val types: Set<String>) {
     }
 
     fun kotlin(source: String): String {
+        val words by lazy {
+            val lexer = KotlinLexer()
+            lexer.start(source)
+            buildSet {
+                while (lexer.tokenType != null) {
+                    if (lexer.tokenType == KtTokens.IDENTIFIER) add(lexer.tokenText.trim('`'))
+                    lexer.advance()
+                }
+            }
+        }
         val expanded = Regex("(?m)^import (microsoft\\.ui(?:\\.`?[a-z]+`?)+)\\.\\*[^\\S\\r\\n]*$").replace(source) { match ->
             val namespace = match.groupValues[1].replace("`", "")
             val windows = namespace.replaceFirst("microsoft.ui.", "windows.ui.")
-            val words = Regex("[A-Za-z_][A-Za-z0-9_]*").findAll(source).map { it.value }.toSet()
             buildList {
                 if (kotlinTypes.keys.any { it.substringBeforeLast('.') == windows }) add("import $windows.*")
                 // Explicit extension imports disambiguate controls that exist in both frameworks.

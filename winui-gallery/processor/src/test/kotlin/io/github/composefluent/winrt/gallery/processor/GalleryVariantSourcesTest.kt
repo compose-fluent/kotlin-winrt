@@ -66,6 +66,19 @@ class GalleryVariantSourcesTest {
         assertFailsWith<IllegalStateException> { selectGalleryVariant("// #if WINUI2", true) }
     }
 
+    @Test fun wildcardImportsIgnoreTypesMentionedOnlyInComments() {
+        val source = """
+            import microsoft.ui.xaml.controls.*
+            /** IElementFactory */
+            // AnimatedIcon
+            /* nested /* comment */ NavigationView */
+            val box = NumberBox()
+        """.trimIndent()
+        val types = setOf("IElementFactory", "AnimatedIcon", "NavigationView", "NumberBox")
+        val names = GalleryUWPTypeNames(types.map { "Microsoft.UI.Xaml.Controls.$it" }.toSet())
+        assertEquals(source.replace("controls.*", "controls.NumberBox"), names.kotlin(source))
+    }
+
     private val names = GalleryUWPTypeNames(setOf(
         "Windows.UI.Xaml.Controls.Button", "Windows.UI.Xaml.Controls.NavigationView",
         "Microsoft.UI.Xaml.Controls.NavigationView", "Microsoft.UI.Xaml.Controls.NumberBox",

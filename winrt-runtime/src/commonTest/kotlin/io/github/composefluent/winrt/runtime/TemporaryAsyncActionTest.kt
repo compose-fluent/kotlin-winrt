@@ -233,6 +233,11 @@ class TemporaryAsyncActionTest {
                     assertEquals("Required value was null.", assertFailsWith<IllegalArgumentException> { awaitTemporaryAsyncAction(receiver, 6) }.message)
                     assertEquals(listOf("method"), calls)
                     calls.clear()
+                    assertEquals("WINRT_E_NULL_ABI_RETURN", assertFailsWith<IllegalStateException> {
+                        awaitTemporaryAsyncRequiredAction(receiver, 6)
+                    }.message)
+                    assertEquals(listOf("method"), calls)
+                    calls.clear()
                     returnNull = false
 
                     statuses.add(WinRTAsyncStatus.Completed)

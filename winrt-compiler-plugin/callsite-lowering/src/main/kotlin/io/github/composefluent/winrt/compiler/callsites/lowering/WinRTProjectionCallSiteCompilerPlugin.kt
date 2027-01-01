@@ -262,7 +262,7 @@ fun lowerWinRTProjectionCallSites(
             )
             continue
         }
-        if (!symbols.lowerPlan(function, plan.descriptor, plan.callerOwnedConstructor, pluginContext)) {
+        if (!symbols.lowerPlan(function, plan, pluginContext)) {
             pluginContext.reportError(
                 function,
                 "cannot lower the typed call-site plan $metadata" +
@@ -304,7 +304,7 @@ fun lowerWinRTProjectionCallSites(
             )
             continue
         }
-        if (!symbols.lowerPlan(function, plan.descriptor, plan.callerOwnedConstructor, pluginContext)) {
+        if (!symbols.lowerPlan(function, plan, pluginContext)) {
             pluginContext.reportError(
                 result,
                 "cannot lower the typed call-site plan $metadata" +
@@ -615,16 +615,17 @@ private fun validateCallSiteFunction(
         val actual = parameters[parameterIndex++].type
         val expected = slot.recipe.projectedKotlinTypeName?.let(projectedTypes::canonicalize)
             ?: return "slot $slotIndex has a malformed or open projected type signature '${slot.recipe.typeSignature}'"
-        if (slot.direction == WinRTProjectionCallSiteSlotDirection.OUT) {
+        val holderName = slot.direction.holderName(actual)
+        if (holderName != null) {
             val holder = actual as? IrSimpleType
-                ?: return "slot $slotIndex must use WinRTOut<$expected>"
-            if (holder.classFqName != WINRT_OUT_FQ_NAME || holder.isNullable()) {
-                return "slot $slotIndex must use non-null WinRTOut<$expected>"
+                ?: return "slot $slotIndex must use ${holderName.shortName()}<$expected>"
+            if (holder.classFqName != holderName || holder.isNullable()) {
+                return "slot $slotIndex must use non-null ${holderName.shortName()}<$expected>"
             }
             val actualValue = holder.arguments.singleOrNull()?.typeOrNull?.let(projectedTypes::canonicalize)
-                ?: return "slot $slotIndex must use closed WinRTOut<$expected>"
+                ?: return "slot $slotIndex must use closed ${holderName.shortName()}<$expected>"
             if (actualValue != expected) {
-                return "slot $slotIndex expects WinRTOut<$expected> but declares WinRTOut<$actualValue>"
+                return "slot $slotIndex expects ${holderName.shortName()}<$expected> but declares ${holderName.shortName()}<$actualValue>"
             }
         } else {
             val actualType = projectedTypes.canonicalize(actual)
@@ -701,7 +702,6 @@ private fun IrClassSymbol.singleValueConstructor(): IrConstructorSymbol? =
 
 internal val WINRT_OBJECT_BASE_RECEIVER = FqName("io.github.composefluent.winrt.runtime.WinRTObjectBase")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
-private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
 private val KOTLIN_UNIT_FQ_NAME = FqName("kotlin.Unit")
 private val KOTLIN_BYTE_FQ_NAME = FqName("kotlin.Byte")
 private val KOTLIN_UBYTE_FQ_NAME = FqName("kotlin.UByte")

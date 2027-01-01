@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
@@ -60,6 +61,7 @@ class KotlinProjectionGenerator(
     private val nativeStaticMemberDemand: Set<String>? = null,
     private val nativeAbiOnlyInterfaces: Set<String> = emptySet(),
     private val nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
+    private val documentation: WinRTXmlDocumentation = WinRTXmlDocumentation.EMPTY,
 ) {
     private val authoringHostExportsClassName = winRTAuthoringHostExportsClassName(supportOwnerIdentity)
     private val authoringServerActivationFactoriesClassName = winRTAuthoringServerActivationFactoriesClassName(supportOwnerIdentity)
@@ -196,6 +198,7 @@ class KotlinProjectionGenerator(
         )
         val renderers = ModuleRenderers(
             modulePlatformAbiCalls = modulePlatformAbiCalls,
+            emittedStructs = projectionPlans.filter { it.type.kind == WinRTTypeKind.Struct }.mapTo(hashSetOf()) { it.type.qualifiedName },
             projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwPlans
                 .mapTo(linkedSetOf()) { plan -> plan.type.qualifiedName },
             semanticHelpers = semanticHelpers,
@@ -1389,6 +1392,7 @@ class KotlinProjectionGenerator(
         private val projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>,
         private val durationAliasPackages: Set<String>,
         private val projectedInterfaceCcwInputTypeNames: Set<String> = emptySet(),
+        private val emittedStructs: Set<String>? = null,
     ) {
         private val contexts = HashMap<Pair<Boolean, Boolean>, KotlinProjectionFileRenderer>()
 
@@ -1411,9 +1415,11 @@ class KotlinProjectionGenerator(
                     nativeStaticMemberDemand = nativeStaticMemberDemand,
                     nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
                     nativeInstanceMemberDemand = nativeInstanceMemberDemand,
+                    documentation = documentation,
                 )
                 if (emitSupportFiles) base.runtimeClassRegistration = runtimeClassRegistration
                 base.producerForType = renderer.producerForType
+                base.emittedStructs = emittedStructs
                 when (generationLayout) {
                     KotlinProjectionGenerationLayout.SingleSourceSet -> SingleSourceRenderer(base)
                     KotlinProjectionGenerationLayout.ExpectActualJvm -> KotlinExpectActualProjectionRenderer(base)
@@ -1710,6 +1716,7 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     }
     if (withinBudget && fitsInStableShard(packageDeclaredNames)) {
         val merged = FileSpec.builder(packageName, fileName)
+            .addKotlinDefaultImports(includeJvm = false, includeJs = false)
             .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
             .addAnnotations(flatMap { it.file.annotations }.distinct())
             .apply {

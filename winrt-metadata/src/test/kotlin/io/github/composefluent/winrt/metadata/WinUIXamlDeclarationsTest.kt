@@ -19,6 +19,26 @@ class WinUIXamlDeclarationsTest {
     }
 
     @Test
+    fun conditional_fields_round_trip_without_changing_legacy_indexes() {
+        val old = WinUIXamlDeclarations.parse(fixture())
+        val text = WinUIXamlDeclarations.canonicalText(old)
+        assertEquals(false, "FieldModifier" in text || "ApiInformation" in text)
+        val page = old.pages.single()
+        val query = WinUIXamlApiInformation("IsApiContractPresent", "contract5", true, listOf("Contract", "5"))
+        val button = page.connections.single { it.fieldName == "myButton" }
+        fun encode(modifier: String, condition: WinUIXamlApiInformation) =
+            WinUIXamlDeclarations.canonicalText(old.copy(schemaVersion = 4, pages = listOf(page.copy(
+                features = page.features + listOf("field-modifier", "conditionals"),
+                connections = listOf(button.copy(fieldModifier = modifier, apiInformation = condition,
+                    events = button.events.map { it.copy(apiInformation = query) })),
+            ))))
+        val updated = encode("private", query)
+        assertEquals(updated, WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarations.parse(updated)))
+        assertThrows(IllegalArgumentException::class.java) { encode("PRIVATE", query) }
+        assertThrows(IllegalArgumentException::class.java) { encode("private", query.copy(parameters = listOf("C", "-1"))) }
+    }
+
+    @Test
     fun source_fingerprint_survives_document_normalization_and_index_round_trips() {
         val plain = "<Page>\n  <TextBlock Text=\"Hello\"/>\n</Page>"
         val hash = WinUIXamlDeclarations.sourceFingerprint(plain)

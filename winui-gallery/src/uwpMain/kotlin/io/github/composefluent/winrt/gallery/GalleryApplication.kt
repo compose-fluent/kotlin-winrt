@@ -22,7 +22,7 @@ class GalleryApplication : Application() {
             }
             ActivationKind.ToastNotification -> {
                 val toast = args.asWinRT<ToastNotificationActivatedEventArgs>()
-                galleryLog("Activation: toast; arguments=${toast.argument}; inputs=${toast.userInput?.size}")
+                galleryLog("Activation: toast; arguments=${toast.argument}; inputs=${toast.userInput.size}")
                 showShell("AppNotification")
             }
             else -> super.onActivated(args)
@@ -53,7 +53,7 @@ class GalleryApplication : Application() {
             "Light" -> requestedTheme = ApplicationTheme.Light
         }
         super.initializeComponent()
-        unhandledException.add { _, args -> galleryLog("Unhandled: ${args?.message}") }
+        unhandledException.add { _, args -> galleryLog("Unhandled: ${args.message}") }
         enteredBackground.add { _, _ -> galleryLog("Lifecycle: entered background") }
         leavingBackground.add { _, _ -> galleryLog("Lifecycle: leaving background") }
         suspending.add { _, _ -> galleryLog("Lifecycle: suspending") }

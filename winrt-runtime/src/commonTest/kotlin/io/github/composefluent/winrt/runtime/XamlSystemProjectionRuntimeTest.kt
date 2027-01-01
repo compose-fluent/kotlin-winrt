@@ -231,14 +231,14 @@ class XamlSystemProjectionRuntimeTest {
                     val token = publisher.use { StandardDelegates.addEventHandler(it, 6, pointer) }
                     assertNull(WinRTInspectableComObject.tryProbeReferenceCount(address))
                     assertEquals(initial + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-                    notifier.raise(null, null)
+                    notifier.raise(null, PropertyChangedEventArgs(null))
                     assertEquals(1, calls)
                     ComWrappersSupport.createCCWForObject(notifier, view).use { next ->
                         StandardDelegates.removeEventHandler(next, 7, token)
                         StandardDelegates.removeEventHandler(next, 7, token)
                     }
                     assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-                    notifier.raise(null, null)
+                    notifier.raise(null, PropertyChangedEventArgs(null))
                     assertEquals(1, calls)
                     calls = 0
                 }
@@ -263,14 +263,14 @@ class XamlSystemProjectionRuntimeTest {
                         val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
                         val token = StandardDelegates.addEventHandler(source, 6, pointer)
                         StandardDelegates.removeEventHandler(other, 7, token)
-                        first.raise(null, null)
-                        second.raise(null, null)
+                        first.raise(null, PropertyChangedEventArgs(null))
+                        second.raise(null, PropertyChangedEventArgs(null))
                         assertEquals(1, calls)
                         source.queryInterface(IID.WUX_INotifyPropertyChanged).getOrThrow().use { alias ->
                             StandardDelegates.removeEventHandler(alias, 7, token)
                         }
                         assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-                        first.raise(null, null)
+                        first.raise(null, PropertyChangedEventArgs(null))
                         assertEquals(1, calls)
                     }
                 }
@@ -303,7 +303,7 @@ class XamlSystemProjectionRuntimeTest {
                         val listener = assertNotNull(current)
                         assertEquals(initial + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
                         WinRTDelegateBridge.createProjectedDelegateArgument(listener).use { assertEquals(pointer, it.abi) }
-                        listener(null, null)
+                        listener(null, PropertyChangedEventArgs(null))
                         assertEquals(1, calls)
                         StandardDelegates.removeEventHandler(publisher, 7, token)
                         kotlin.test.assertSame(listener, removed)
@@ -348,7 +348,7 @@ class XamlSystemProjectionRuntimeTest {
                 ) as INotifyPropertyChanged
 
             val received = mutableListOf<Pair<Any?, String?>>()
-            val handler: PropertyChangedEventHandler = { sender, args -> received += sender to args?.propertyName }
+            val handler: PropertyChangedEventHandler = { sender, args -> received += sender to args.propertyName }
             projected.addPropertyChanged(handler)
 
             notifier.raise("vm", PropertyChangedEventArgs("Title"))
@@ -653,7 +653,7 @@ class XamlSystemProjectionRuntimeTest {
 
         fun raise(
             sender: Any?,
-            args: PropertyChangedEventArgs?,
+            args: PropertyChangedEventArgs,
         ) {
             handlers.toList().forEach { handler -> handler(sender, args) }
         }

@@ -67,7 +67,7 @@ val sampleWinUIEnabled = providers.gradleProperty("kotlinWinRT.samples.enableWin
     .map(String::toBooleanStrict)
     .orElse(true)
 val sampleWindowsAppSdkVersion = providers.gradleProperty("kotlinWinRT.samples.windowsAppSdkVersion")
-    .orElse("2.5.1")
+    .orElse("2.7.2")
 val sampleWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.samples.windowsSdkVersion")
     .orElse("10.0.26100.0")
 val sampleWinUIEssentialVersion = providers.gradleProperty("kotlinWinRT.samples.winUIEssentialVersion")
@@ -258,6 +258,7 @@ val standardSampleSmokeDefaults = mapOf(
     "kotlin.winrt.samples.runNativeSmoke" to "true",
     "kotlin.winrt.samples.runComponentSmoke" to "true",
     "kotlin.winrt.samples.runWinUISmoke" to "true",
+    "kotlin.winrt.samples.enableShimmerLoading" to "true",
     "kotlin.winrt.samples.autoShowMenuFlyout" to "true",
     "kotlin.winrt.samples.autoExitWinUI" to "true",
 )

@@ -26,7 +26,7 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
         super.initializeComponent(); dataContext = this
         loaded.add { _, _ -> tasks.launch {
             try {
-                val groups = windows.media.capture.frames.MediaFrameSourceGroup.findAllAsync()!!.await()
+                val groups = windows.media.capture.frames.MediaFrameSourceGroup.findAllAsync().await()
                 if (groups!!.isEmpty()) frameSourceName.text = "No camera devices found."
                 else {
                     // ItemsSource requires a bindable/object collection. The native
@@ -36,8 +36,8 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
                     cameraSourceComboBox.selectedIndex = 0
                 }
                 if (!snapshotsExpanded) {
-                    snapshotsExpanded = true; val viewer = captureContainer.children!!.removeAt(0)
-                    captureContainer.children!!.add(ExpandToFillContainer().apply { children!!.add(viewer) })
+                    snapshotsExpanded = true; val viewer = captureContainer.children.removeAt(0)
+                    captureContainer.children.add(ExpandToFillContainer().apply { children.add(viewer) })
                 }
                 kotlinx.coroutines.awaitCancellation()
             } finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cameraLock.withLock { generation++; captureElement.source = null; releaseCapture() } } }
@@ -59,10 +59,10 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
                 candidate.initializeAsync(windows.media.capture.MediaCaptureInitializationSettings().apply {
                     this.sourceGroup = sourceGroup; sharingMode = windows.media.capture.MediaCaptureSharingMode.SharedReadOnly
                     streamingCaptureMode = windows.media.capture.StreamingCaptureMode.Video; memoryPreference = windows.media.capture.MediaCaptureMemoryPreference.Cpu
-                })!!.await()
+                }).await()
                 if (request != generation) return@withLock
-                val info = sourceGroup.sourceInfos!!.firstOrNull { it!!.sourceKind == windows.media.capture.frames.MediaFrameSourceKind.Color } ?: sourceGroup.sourceInfos!!.first()
-                previewSource = windows.media.core.MediaSource.createFromMediaFrameSource(checkNotNull(checkNotNull(candidate.frameSources)[info!!.id]))
+                val info = sourceGroup.sourceInfos.firstOrNull { it!!.sourceKind == windows.media.capture.frames.MediaFrameSourceKind.Color } ?: sourceGroup.sourceInfos.first()
+                previewSource = windows.media.core.MediaSource.createFromMediaFrameSource(checkNotNull(candidate.frameSources[info!!.id]))
                 captureElement.source = previewSource; mediaCapture = candidate; attached = true; captureButton.isEnabled = true
             } finally { if (!attached) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Default) { candidate.close() } }
         }
@@ -85,9 +85,9 @@ internal class CaptureElementPreviewPage : Page(), microsoft.ui.xaml.data.INotif
     private fun CapturePhoto_Click(sender: Any?, args: RoutedEventArgs?) { tasks.launch { cameraLock.withLock {
         val capture = mediaCapture ?: return@withLock
         windows.storage.streams.InMemoryRandomAccessStream().use { stream ->
-            capture.capturePhotoToStreamAsync(windows.media.mediaproperties.ImageEncodingProperties.createJpeg(), stream)!!.await(); stream.seek(0uL)
-            val bitmap = microsoft.ui.xaml.media.imaging.BitmapImage(); bitmap.setSourceAsync(stream)!!.await()
-            snapshots.children!!.add(0, Image().apply { source = bitmap }); capturedText.visibility = Visibility.Visible
+            capture.capturePhotoToStreamAsync(windows.media.mediaproperties.ImageEncodingProperties.createJpeg(), stream).await(); stream.seek(0uL)
+            val bitmap = microsoft.ui.xaml.media.imaging.BitmapImage(); bitmap.setSourceAsync(stream).await()
+            snapshots.children.add(0, Image().apply { source = bitmap }); capturedText.visibility = Visibility.Visible
             announce(captureButton, "Photo successfully captured.", "CameraPreviewSampleCaptureNotificationId")
         }
     } } }

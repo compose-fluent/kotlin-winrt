@@ -13,6 +13,31 @@ class RuntimePublicApiSurfaceTest {
         checkNotNull(javaClass.getResourceAsStream("$name.class")) { name }.use { it.readBytes() },
     )
 
+    @WinRTSupportedOSPlatform("Windows10.0")
+    @WinRTContractVersion("A", 1)
+    @WinRTContractVersion("B", 2)
+    @WinRTVersion(3)
+    @WinRTExperimental
+    @WinRTOverload("Operation")
+    @WinRTDefaultOverload
+    @WinRTAttributeUsage(16)
+    private class MetadataExample
+
+    @Test
+    fun projectionMetadataIsBinaryAndExperimentalRequiresOptIn() {
+        val example = model("RuntimePublicApiSurfaceTest\$MetadataExample")
+        val invisible = example.findAttribute(Attributes.runtimeInvisibleAnnotations()).orElseThrow()
+            .annotations().map { it.className().stringValue().substringAfterLast('/').removeSuffix(";") }
+        assertTrue(invisible.containsAll(listOf(
+            "WinRTSupportedOSPlatform", "WinRTContractVersion\$Container", "WinRTVersion",
+            "WinRTExperimental", "WinRTOverload", "WinRTDefaultOverload", "WinRTAttributeUsage",
+        )), invisible.toString())
+        val optIn = model("WinRTExperimental").findAttribute(Attributes.runtimeInvisibleAnnotations()).orElseThrow()
+            .annotations().single { it.className().equalsString("Lkotlin/RequiresOptIn;") }
+        val level = optIn.elements().single { it.name().equalsString("level") }.value()
+        assertEquals("WARNING", (level as java.lang.classfile.AnnotationValue.OfEnum).constantName().stringValue())
+    }
+
     private fun AttributedElement.hasMarker() =
         findAttribute(Attributes.runtimeInvisibleAnnotations()).orElse(null)?.annotations()?.any {
             it.className().equalsString("Lio/github/composefluent/winrt/runtime/InternalWinRTApi;")

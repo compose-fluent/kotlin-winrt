@@ -219,6 +219,7 @@ internal fun configureStandaloneWinRTJvmProjectionCompilation(
         project.tasks.register("verify${projectionTaskName.removePrefix("compile")}ReferenceAbi", VerifyWinRTReferenceAbiTask::class.java) { task ->
             task.group = "verification"
             task.description = "Checks independently compiled WinRT reference declarations against the implementation ABI."
+            task.onlyIf("the project generates local WinRT projections") { localGenerationRequired.get() }
             task.implementationAbi.set(jvmProjectionReferenceArtifact(project, projectionTaskName))
             task.referenceAbi.set(jvmProjectionReferenceArtifact(project, referenceTaskName))
             task.reportFile.set(project.layout.buildDirectory.file("reports/kotlin-winrt/$projectionTaskName-abi.txt"))
@@ -545,6 +546,7 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
             project.tasks.register("verifyWinRTProjectionReferenceAbi${target.name.replaceFirstChar(Char::uppercase)}",
                 VerifyWinRTNativeReferenceAbiTask::class.java) { task ->
                 task.group = "verification"
+                task.onlyIf("the project generates local WinRT projections") { localGenerationRequired.get() }
                 task.dependsOn(projection.compileTaskProvider, projectionReference.compileTaskProvider)
                 task.implementationKlib.set(project.layout.file(projection.compileTaskProvider.flatMap { it.outputFile }))
                 task.referenceKlib.set(project.layout.file(projectionReference.compileTaskProvider.flatMap { it.outputFile }))
@@ -648,8 +650,14 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
                     task.finalExecutable.set(binary is Executable)
                     task.dependencyEvidence.set(implementations.incoming.artifacts.resolvedArtifacts.map(::nativeDependencyEvidence))
                     localBusinessCompilations.forEach { compilation ->
-                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
-                        task.localEvidence.from(nativeProjectionEvidence(project, compilation.compileTaskProvider))
+                        // Projection-only modules can have tests but no main business KLIB.
+                        // Match PackWinRTNativeUsesTask and still require a manifest for
+                        // every compilation that produced output.
+                        val outputs = compilation.output.classesDirs
+                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider)
+                            .filter { outputs.files.any(File::exists) })
+                        task.localEvidence.from(nativeProjectionEvidence(project, compilation.compileTaskProvider)
+                            .filter { outputs.files.any(File::exists) })
                     }
                 }
                 project.tasks.register("explain${binary.name.replaceFirstChar(Char::uppercaseChar)}WinRTDemand",
@@ -693,7 +701,7 @@ internal fun configureStandaloneWinRTNativeProjectionCompilation(
                 }
                 binary.linkTaskProvider.configure { task ->
                     task.libraries.setFrom(implementations.filter {
-                        it != localReference.get() && it.exists() && (it.isDirectory || it.extension == "klib")
+                        it != localReference.get() && it.isNativeLibrary()
                     }, localBusinessOutputs, compilerHome.map { File(it, "klib/common/stdlib") },
                         demand.map { it.outputDirectory.get().asFileTree.matching { pattern -> pattern.include("*.klib") } })
                     task.dependsOn(demand)

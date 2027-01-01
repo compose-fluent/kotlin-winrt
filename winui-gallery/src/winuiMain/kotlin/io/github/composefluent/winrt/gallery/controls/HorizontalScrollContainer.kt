@@ -7,7 +7,7 @@ internal class HorizontalScrollContainer : UserControl() {
         get() = getValue(SourceProperty) as Any?
         set(value) { setValue(SourceProperty, value) }
 
-    private fun Scroller_ViewChanging(sender: Any?, args: ScrollViewerViewChangingEventArgs?) { requireNotNull(args);
+    private fun Scroller_ViewChanging(sender: Any?, args: ScrollViewerViewChangingEventArgs) {
         val offset = checkNotNull(args.finalView).horizontalOffset
         ScrollBackBtn.visibility = if (offset < 1) Visibility.Collapsed else Visibility.Visible
         ScrollForwardBtn.visibility = if (offset > scroller.scrollableWidth - 1) Visibility.Collapsed else Visibility.Visible
@@ -24,6 +24,6 @@ internal class HorizontalScrollContainer : UserControl() {
         ScrollForwardBtn.visibility = if (scroller.scrollableWidth > 0) Visibility.Visible else Visibility.Collapsed
     }
     companion object {
-        val SourceProperty: DependencyProperty = DependencyProperty.register("Source", Any::class, HorizontalScrollContainer::class, PropertyMetadata(null))!!
+        val SourceProperty: DependencyProperty = DependencyProperty.register<HorizontalScrollContainer, Any>("Source")
     }
 }

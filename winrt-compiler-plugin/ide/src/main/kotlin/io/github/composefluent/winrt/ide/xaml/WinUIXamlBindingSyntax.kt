@@ -22,7 +22,7 @@ internal object WinUIXamlBindingSyntax {
         val header = Regex("^\\s*\\{(?:([\\p{L}_][\\p{L}\\p{N}_]*):)?(Bind|Binding)\\s+").find(text) ?: return null
         val tag = (value.parent as? com.intellij.psi.xml.XmlAttribute)?.parent ?: return null
         val compiled = header.groupValues[2] == "Bind"
-        if (compiled && tag.getNamespaceByPrefix(header.groupValues[1]) != WinUIXamlCatalog.XAML) return null
+        if (compiled && tag.getNamespaceByPrefix(header.groupValues[1]).substringBefore('?') != WinUIXamlCatalog.XAML) return null
         if (!compiled && header.groupValues[1].isNotEmpty()) return null
         if (text.length > 16_384) return null
         val start = range.startOffset + header.range.last + 1

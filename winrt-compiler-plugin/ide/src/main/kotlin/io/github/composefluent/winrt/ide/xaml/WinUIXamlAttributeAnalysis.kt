@@ -1,5 +1,13 @@
 package io.github.composefluent.winrt.ide.xaml
 
+import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.project.Project
+import com.intellij.psi.PsiFile
+import com.intellij.psi.SmartPointerManager
+import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.xml.XmlFile
+import io.github.composefluent.winrt.metadata.WinRTPropertyAnimatability
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.Annotator
 import com.intellij.lang.annotation.HighlightSeverity
@@ -15,7 +23,7 @@ import com.intellij.psi.xml.XmlTag
 import io.github.composefluent.winrt.ide.analysis.WinUIXamlSnapshotService
 import io.github.composefluent.winrt.ide.fir.WinRTIdeTypeNames
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
@@ -32,7 +40,7 @@ internal object WinUIXamlAttributeAnalysis {
 
     fun forAttribute(attribute: XmlAttribute): Member? {
         if (!WinUIXamlSymbols.isXaml(attribute.containingFile) || attribute.isNamespaceDeclaration ||
-            attribute.namespace == WinUIXamlCatalog.XAML || DumbService.isDumb(attribute.project)) return null
+            XamlDesign.recognizes(attribute) || attribute.namespace == WinUIXamlCatalog.XAML || DumbService.isDumb(attribute.project)) return null
         return CachedValuesManager.getCachedValue(attribute) {
             CachedValueProvider.Result.create(inspect(attribute.parent, attribute.name), PsiModificationTracker.MODIFICATION_COUNT,
                 ProjectRootModificationTracker.getInstance(attribute.project), attribute.project.service<WinUIXamlSnapshotService>(),
@@ -49,7 +57,7 @@ internal object WinUIXamlAttributeAnalysis {
         val owner = if (attached) WinUIXamlSymbols.tagClass(tag, name.substringBefore('.'))
             else metadata?.owner?.let { WinUIXamlSymbols.kotlinClass(tag.containingFile, it) } ?: WinUIXamlSymbols.tagClass(tag)
         owner ?: return null
-        val property = name.substringAfter('.')
+        val property = if (!attached && metadata != null) metadata.name else name.substringAfter('.').substringAfter(':')
         if (property.contains(':')) return null
         return analyze(owner) {
             val symbol = owner.classSymbol as? KaNamedClassSymbol ?: return@analyze null
@@ -117,11 +125,95 @@ class WinUIXamlAttributeNavigation : com.intellij.codeInsight.navigation.actions
 class WinUIXamlAttributeAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val attribute = element as? XmlAttribute ?: return
+        if (!WinUIXamlSymbols.isXaml(attribute.containingFile)) return
+        if (attribute.isNamespaceDeclaration) {
+            val uri = attribute.value ?: return
+            if ('?' in uri && WinUIXamlCatalog.namespaces(uri).isNotEmpty()) {
+                XamlCondition.problem(uri.substringAfter('?'))?.let {
+                    holder.newAnnotation(HighlightSeverity.WARNING, it).range(attribute.valueElement ?: attribute).create()
+                }
+            }
+            return
+        }
+        if (XamlDesign.recognizes(attribute)) {
+            holder.newSilentAnnotation(HighlightSeverity.TEXT_ATTRIBUTES).range(attribute.nameElement ?: attribute)
+                .textAttributes(WinUIXamlMarkupColors.ATTRIBUTE).create()
+            return
+        }
+        if (!DumbService.isDumb(attribute.project)) {
+            if (attribute.name == "Storyboard.TargetProperty" && dependentAnimation(attribute)) {
+                holder.newAnnotation(HighlightSeverity.WARNING,
+                    "This dependent animation will not run without EnableDependentAnimation=\"True\".")
+                    .range(attribute.valueElement ?: attribute).withFix(EnableDependentAnimation(attribute)).create()
+            }
+            WinUIXamlSymbols.catalog(attribute.containingFile)?.contractWarning(attribute)?.let { message ->
+                holder.newAnnotation(HighlightSeverity.WARNING, message).range(attribute.valueElement ?: attribute).create()
+            }
+            val value = attribute.value?.trim()?.toLongOrNull()
+            if (value != null) {
+                val limits = WinUIXamlSymbols.member(attribute.parent, attribute.name)?.range
+                if (limits != null && !limits.isEmpty() && value !in limits.first.toLong()..limits.last.toLong()) {
+                    holder.newAnnotation(HighlightSeverity.WARNING, "WinRT value $value is outside the allowed range $limits.")
+                        .range(attribute.valueElement ?: attribute).create()
+                }
+            }
+        }
         val member = WinUIXamlAttributeAnalysis.forAttribute(attribute) ?: return
         val name = attribute.nameElement ?: return
         val color = if (member.dependencyProperty != null) WinUIXamlMarkupColors.DEPENDENCY_PROPERTY else WinUIXamlMarkupColors.ATTRIBUTE
         val range = if (member.attached) com.intellij.openapi.util.TextRange(
             name.textRange.startOffset + name.text.lastIndexOf('.') + 1, name.textRange.endOffset) else name.textRange
         holder.newSilentAnnotation(HighlightSeverity.TEXT_ATTRIBUTES).range(range).textAttributes(color).create()
+    }
+}
+
+private val animations = setOf("DoubleAnimation", "DoubleAnimationUsingKeyFrames", "ColorAnimation",
+    "ColorAnimationUsingKeyFrames", "PointAnimation", "PointAnimationUsingKeyFrames")
+private val simpleProperty = Regex("""\w+""")
+private val qualifiedProperty = Regex("""\(((?:\w+:)?\w+)\.(\w+)\)""")
+
+private fun dependentAnimation(attribute: XmlAttribute): Boolean {
+    val tag = attribute.parent
+    if (tag.localName !in animations || tag.namespace != WinUIXamlCatalog.PRESENTATION) return false
+    val enabled = tag.getAttribute("EnableDependentAnimation")
+    if (enabled != null && !enabled.value?.trim().equals("False", ignoreCase = true)) return false
+    if (tag.subTags.any { it.localName.endsWith(".EnableDependentAnimation") }) return false
+    val path = attribute.value?.trim() ?: return false
+    val file = tag.containingFile as? XmlFile ?: return false
+    val catalog = WinUIXamlSymbols.catalog(file) ?: return false
+    val member = if (simpleProperty.matches(path)) {
+        val target = tag.getAttributeValue("Storyboard.TargetName") ?: return false
+        if (target.isBlank()) return false
+        val element = PsiTreeUtil.findChildrenOfType(file, XmlTag::class.java).singleOrNull {
+            (it.getAttributeValue("Name", WinUIXamlCatalog.XAML) ?: it.getAttributeValue("Name")) == target
+        } ?: return false
+        val owner = catalog.resolve(element.namespace, element.localName) ?: return false
+        catalog.members(owner).singleOrNull { it.name == path && !it.isEvent }
+    } else {
+        // Only accept complete qualified segments. A trailing indexer or unknown owner is ambiguous.
+        val segments = qualifiedProperty.findAll(path).toList()
+        if (segments.isEmpty() || segments.joinToString(".") { it.value } != path) return false
+        segments.map { segment ->
+            val (name, property) = segment.destructured
+            val uri = tag.getNamespaceByPrefix(name.substringBefore(':', ""))
+            val owner = catalog.resolve(uri, name.substringAfter(':')) ?: return false
+            (catalog.members(owner) + catalog.attachedMembers(owner)).singleOrNull {
+                it.name == property && !it.isEvent
+            } ?: return false
+        }.last()
+    } ?: return false
+    return catalog.animatability(member) == WinRTPropertyAnimatability.Dependent
+}
+
+private class EnableDependentAnimation(attribute: XmlAttribute) : IntentionAction {
+    private val pointer = SmartPointerManager.createPointer(attribute)
+    override fun getText() = "Set EnableDependentAnimation to True"
+    override fun getFamilyName() = text
+    override fun startInWriteAction() = true
+    override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?) =
+        pointer.element?.let(::dependentAnimation) == true
+
+    override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
+        pointer.element?.takeIf(::dependentAnimation)?.parent?.setAttribute("EnableDependentAnimation", "True")
     }
 }

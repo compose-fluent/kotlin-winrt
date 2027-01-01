@@ -4,6 +4,8 @@ import io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringTypeDetailsRenderer
 import io.github.composefluent.winrt.compiler.authoring.projectionTypeIndexRecordForSourceType
+import io.github.composefluent.winrt.metadata.WinRTCustomAttributeDefinition
+import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
@@ -39,6 +41,56 @@ import java.net.URLClassLoader
 class KotlinWinRTCompilerPluginTest {
     @get:Rule
     val temporary = TemporaryFolder.builder().assureDeletion().build()
+
+    @Test
+    fun removed_methods_keep_their_abi_slot_without_dispatching_to_missing_kotlin_members() {
+        val removed = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.DeprecatedAttribute",
+            listOf(WinRTCustomAttributeValue.StringValue("Old"), WinRTCustomAttributeValue.IntegralValue(1)))
+        val definition = WinRTTypeDefinition("Sample", "ISource", WinRTTypeKind.Interface,
+            iid = Guid("a33e81ef-c665-503b-8827-d27ef1720a06"),
+            methods = listOf(
+                WinRTMethodDefinition("Old", "Int", methodRowId = 1, customAttributes = listOf(removed)),
+                WinRTMethodDefinition("Read", "Int", methodRowId = 2),
+            ))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(definition))))
+        val candidate = KotlinWinRTAuthoredTypeCandidate(
+            packageName = "sample", className = "Source", sourceTypeName = "sample.Source",
+            winRTBaseClassName = null, winRTInterfaceNames = listOf("Sample.ISource"), overridableInterfaceNames = emptyList(),
+        )
+        val output = temporary.newFolder().toPath()
+        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(listOf(candidate), model, output)
+        val code = output.resolve("sample/WinRT_Source_TypeDetails.kt").toFile().readText()
+        assertTrue(code, "E_NOTIMPL.value" in code)
+        assertTrue(code, code.indexOf("E_NOTIMPL.value") < code.lastIndexOf("abiEntryPoint ="))
+        assertFalse(code, ".old(" in code)
+    }
+
+    @Test
+    fun authoring_reads_ref_cells_before_invoking_and_replaces_owned_strings_afterwards() {
+        val api = WinRTTypeDefinition("Sample", "IEdit", WinRTTypeKind.Interface,
+            iid = Guid("f75bb2b1-bcb7-46a7-a495-f3848fa55823"),
+            methods = listOf(WinRTMethodDefinition("Change", "Unit", listOf(
+                WinRTParameterDefinition("number", "Int32", typeIsByRef = true),
+                WinRTParameterDefinition("text", "String", typeIsByRef = true),
+                WinRTParameterDefinition("item", "Object", typeIsByRef = true),
+            ), methodRowId = 6)))
+        val candidate = KotlinWinRTAuthoredTypeCandidate(
+            packageName = "sample", className = "Editor", sourceTypeName = "sample.Editor",
+            winRTBaseClassName = null, winRTInterfaceNames = listOf(api.qualifiedName), overridableInterfaceNames = emptyList(),
+        )
+        val output = temporary.newFolder().toPath()
+        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(listOf(candidate),
+            WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(api)))), output)
+        val code = output.resolve("sample/WinRT_Editor_TypeDetails.kt").toFile().readText().replace(Regex("\\s+"), " ")
+        assertFalse(code, code.contains("zeroBytes(rawArgs"))
+        assertTrue(code, code.contains("WinRTRef(PlatformAbi.readInt32"))
+        assertTrue(code, code.contains("WinRTRef(NativeStringMarshaller.fromAbi"))
+        assertTrue(code, code.contains("PlatformAbi.writeInt32(rawArgs[0] as RawAddress, __arg0.value as Int)"))
+        assertTrue(code, code.contains("NativeStringMarshaller.toOwnedAbi(__arg1.value)"))
+        assertTrue(code, code.contains("NativeStringMarshaller.disposeAbi(__previous1)"))
+        assertTrue(code, code.contains("WinRTObjectMarshaller.fromAbi(PlatformAbi.readPointer("))
+        assertTrue(code, code.contains("disposeComAbi(__previous2)"))
+    }
 
     @Test
     fun authoring_marshals_out_storage_and_runtime_mapped_arguments() {

@@ -689,7 +689,7 @@ internal fun assertHasKotlinWinRTModuleDependency(
         dependencies.any { dependency ->
             dependency.group == "io.github.compose-fluent" &&
                 dependency.name == moduleName &&
-                dependency.version == "0.1.0-SNAPSHOT"
+                dependency.version == "0.2.0-SNAPSHOT"
         },
     )
 }

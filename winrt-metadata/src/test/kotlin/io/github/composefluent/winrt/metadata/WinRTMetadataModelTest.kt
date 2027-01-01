@@ -3293,6 +3293,107 @@ class WinRTMetadataModelTest {
     }
 
     @Test
+    fun contract_platforms_use_the_first_covering_sdk_and_stop_at_the_last_known_version() {
+        val universal = "Windows.Foundation.UniversalApiContract"
+        val builds = listOf(10240, 10586, 14393, 15063, 16299, 17134, 17763, 18362, 19041, 19041,
+            20348, 20348, 22000, 22000, 22621, 26100, 26100, 26100, 26100)
+        builds.forEachIndexed { index, build ->
+            assertEquals("Universal v${index + 1}", "10.0.$build.0", getContractPlatform(universal, index + 1))
+        }
+        assertEquals(null, getContractPlatform(universal, 20))
+        assertEquals(null, getContractPlatform("Unknown.Contract", 1))
+        assertEquals("10.0.26100.0", getContractPlatform("Windows.AI.Actions.ActionsContract", 1))
+        assertEquals("10.0.26100.0", getContractPlatform("Windows.AI.Agents.AgentsContract", 2))
+        assertEquals("10.0.26100.0", getContractPlatform("Windows.Management.Update.WindowsUpdateContract", 2))
+        assertEquals("10.0.28000.0", getContractPlatform("Windows.Management.Update.Cluster.ClusterNativeUpdatingContract", 1))
+        assertEquals("10.0.22000.0", getContractPlatform("Windows.UI.Xaml.Hosting.HostingContract", 5))
+        assertEquals("10.0.22000.0", getContractPlatform("Windows.UI.UIAutomation.UIAutomationContract", 2))
+        assertEquals("10.0.20348.0", getContractPlatform("Windows.Storage.Provider.CloudFilesContract", 5))
+    }
+
+    @Test
+    fun repeatable_attributes_preserve_metadata_order_and_only_the_first_resolved_platform() {
+        fun contract(name: String, major: Int) = WinRTCustomAttributeDefinition(
+            "Windows.Foundation.Metadata.ContractVersionAttribute",
+            listOf(WinRTCustomAttributeValue.TypeValue(name), WinRTCustomAttributeValue.IntegralValue(major.toLong() shl 16)),
+        )
+        fun xaml(name: String, part: String) = WinRTCustomAttributeDefinition(
+            "Xaml.${name}Attribute", listOf(WinRTCustomAttributeValue.StringValue(part)),
+        )
+        val unknown = contract("Other.UnknownContract", 14)
+        val resolver = WinRTMetadataProjectionAttributeResolver()
+        assertFalse(resolver.resolve(listOf(unknown)).any { it.isPlatformAttribute })
+        val applications = listOf(
+            unknown, xaml("TemplatePart", "Header"), xaml("TemplateVisualState", "Normal"),
+            contract("Windows.Foundation.UniversalApiContract", 13), xaml("TemplatePart", "Footer"),
+            xaml("StyleTypedProperty", "HeaderStyle"), xaml("TemplateVisualState", "Normal"),
+            contract("Windows.Foundation.UniversalApiContract", 9), xaml("StyleTypedProperty", "FooterStyle"),
+            WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.CreateFromStringAttribute"),
+            WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.ApiContractAttribute"),
+        )
+        val method = WinRTMethodDefinition("Render", "Unit", customAttributes = applications)
+        val projected = resolver.resolve(method)
+        assertEquals(listOf(WinRTCustomAttributeValue.StringValue("Windows10.0.22000.0")),
+            projected.single { it.isPlatformAttribute }.arguments)
+        assertEquals(listOf(14, 13, 9), method.contractVersions.map { it.majorVersion })
+        val carried = projected.filterNot { it.isPlatformAttribute }
+        assertEquals(applications.map { it.typeName }, carried.map { it.metadataTypeName })
+        assertEquals(applications.map { it.fixedArguments }, carried.map { it.arguments })
+        assertEquals(carried, method.projectedAttributes(enablePlatformAttributes = false))
+        val marker = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.AllowMultipleAttribute")
+        val usage = resolver.resolve(listOf(marker, marker)).single()
+        assertEquals("System.AttributeUsage", usage.projectedTypeName)
+        assertEquals(listOf("System.AttributeTargets.All", "AllowMultiple = true"), usage.renderedArguments)
+        val explicit = WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.AttributeUsageAttribute",
+            listOf(WinRTCustomAttributeValue.EnumValue("Windows.Foundation.Metadata.AttributeTargets", 4)))
+        assertEquals(listOf("System.AttributeTargets.Event", "AllowMultiple = true"),
+            resolver.resolve(listOf(marker, explicit, explicit)).single().renderedArguments)
+    }
+
+    @Test
+    fun merging_definitions_keeps_member_attributes_out_of_signature_identity_and_in_projection_closure() {
+        fun definition(kind: Long): WinRTTypeDefinition {
+            val attributes = listOf(
+                WinRTCustomAttributeDefinition(" Windows.Foundation.Metadata.DeprecatedAttribute ", listOf(
+                    WinRTCustomAttributeValue.StringValue("Replaced"), WinRTCustomAttributeValue.IntegralValue(kind),
+                )),
+                WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.HasVariantAttribute"),
+                WinRTCustomAttributeDefinition("Windows.Foundation.Metadata.ContractVersionAttribute",
+                    listOf(WinRTCustomAttributeValue.IntegralValue(0x20000))),
+            )
+            fun tagged(name: String) = attributes + WinRTCustomAttributeDefinition("Sample.${name}Attribute",
+                listOf(WinRTCustomAttributeValue.TypeValue("Sample.${name}Arg")))
+            return WinRTTypeDefinition("Sample", "Owner", customAttributes = attributes,
+                implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition("Sample.I", customAttributes = tagged("Impl"))),
+                fields = listOf(WinRTFieldDefinition("Field", "Int", customAttributes = tagged("Field"))),
+                enumMembers = listOf(WinRTEnumMemberDefinition("Entry", 1u, tagged("Entry"))),
+                properties = listOf(WinRTPropertyDefinition("Name", "String", customAttributes = tagged("Property"))),
+                methods = listOf(WinRTMethodDefinition("Run", "Unit", customAttributes = tagged("Method"),
+                    parameters = listOf(WinRTParameterDefinition("value", "Int", customAttributes = tagged("Param"))),
+                    returnParameterAttributes = tagged("Result"))),
+                events = listOf(WinRTEventDefinition("Changed", "Handler", customAttributes = tagged("Event"))),
+            )
+        }
+        val dependencies = listOf("Impl", "Field", "Entry", "Property", "Method", "Param", "Result", "Event")
+            .flatMap { listOf(WinRTTypeDefinition("Sample", "${it}Attribute"), WinRTTypeDefinition("Sample", "${it}Arg")) }
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", dependencies + definition(0) + definition(1)))).normalized()
+        val filtered = model.filterProjectionSurface(types = setOf("Sample.Owner"))
+        assertEquals(dependencies.map { it.qualifiedName }.toSet() + "Sample.Owner", filtered.typesByQualifiedName.keys)
+        val type = filtered.typesByQualifiedName.getValue("Sample.Owner")
+        val method = type.methods.single()
+        assertEquals(8, method.returnParameterAttributes.size)
+        for (member in listOf(type, type.fields.single(), type.enumMembers.single(), type.properties.single(),
+            type.events.single(), method, method.parameters.single(), type.implementedInterfaces.single())) {
+            assertTrue(member.isDeprecated)
+            assertTrue(member.isRemoved)
+            assertFalse(member.isDeprecatedNotRemoved)
+            assertEquals("Replaced", member.deprecationMessage)
+            assertTrue(member.hasVariant)
+            assertEquals(listOf(2, 2), member.contractVersions.map { it.majorVersion })
+        }
+    }
+
+    @Test
     fun projected_attributes_follow_reference_custom_and_platform_filtering() {
         val type = WinRTTypeDefinition(
             namespace = "Sample.Foundation",

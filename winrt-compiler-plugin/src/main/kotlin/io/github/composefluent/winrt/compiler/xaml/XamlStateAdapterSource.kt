@@ -10,6 +10,7 @@ import kotlin.io.path.writeText
  * values and password contents are not overwritten by development state recovery. */
 internal fun writeXamlStateAdapterSource(root: Path, name: String, framework: XamlFramework) {
     val sdk = framework.xamlKotlinNamespace
+    val itemCount = if (framework == XamlFramework.UWP) "items?.size ?: 0" else "items.size"
     val file = root.resolve("io/github/composefluent/winrt/generated/xaml/${name}State.kt")
     Files.createDirectories(file.parent)
     file.writeText("""
@@ -56,7 +57,7 @@ internal fun writeXamlStateAdapterSource(root: Path, name: String, framework: Xa
                 selector != null -> {
                   type = "Selector"
                   if (unbound(selector, Selector.selectedIndexProperty, "SelectedIndex", protectedProperties) && unbound(selector, Selector.selectedItemProperty, "SelectedItem", protectedProperties)) {
-                  put("SelectedIndex", selector.selectedIndex); put("ItemCount", selector.items?.size ?: 0)
+                  put("SelectedIndex", selector.selectedIndex); put("ItemCount", selector.$itemCount)
                 }
                 }
                 range != null -> {
@@ -102,12 +103,13 @@ internal fun writeXamlStateAdapterSource(root: Path, name: String, framework: Xa
               }
               "Selector" -> {
                 val target = value.asWinRT<Selector>()
-                if (unbound(target, Selector.selectedIndexProperty, "SelectedIndex", protectedProperties) && unbound(target, Selector.selectedItemProperty, "SelectedItem", protectedProperties) &&
-                values["ItemCount"]?.toInt() == (target.items?.size ?: 0)) {
-                values["SelectedIndex"]?.toInt()?.let { index ->
-                  if (index >= -1 && index < (target.items?.size ?: 0)) target.selectedIndex = index
+                if (unbound(target, Selector.selectedIndexProperty, "SelectedIndex", protectedProperties) &&
+                    unbound(target, Selector.selectedItemProperty, "SelectedItem", protectedProperties)) {
+                  val count = target.$itemCount
+                  if (values["ItemCount"]?.toInt() == count) values["SelectedIndex"]?.toInt()?.let { index ->
+                    if (index >= -1 && index < count) target.selectedIndex = index
+                  }
                 }
-              }
               }
               "RangeBase" -> {
                 val target = value.asWinRT<RangeBase>()

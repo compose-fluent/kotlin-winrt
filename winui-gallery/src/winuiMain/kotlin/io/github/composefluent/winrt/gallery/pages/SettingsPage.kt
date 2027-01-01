@@ -15,7 +15,7 @@ internal class SettingsPage(private val root: FrameworkElement,private val theme
     val AboutTitle: String get() = "Kotlin WinUI Gallery ($galleryTargetName)"
     val Version: String get() = if (GalleryPreferences.packaged) checkNotNull(checkNotNull(Package.current).id).version.let { "${it.major}.${it.minor}.${it.build}.${it.revision}" } else ""
 // #if WINUI3
-    val WinAppSdkRuntimeDetails: String = "Windows App SDK 2.5.1"
+    val WinAppSdkRuntimeDetails: String = "Windows App SDK 2.7.2"
 // #else
     val WinAppSdkRuntimeDetails: String = "WinUI 2.8 / UWP"
 // #endif
@@ -57,11 +57,11 @@ internal class SettingsPage(private val root: FrameworkElement,private val theme
         Clipboard.setContent(DataPackage().apply { setText(gitCloneTextBlock.text) })
         announce(this,"Repository clone command copied","RepositoryCopied")
     }
-    private fun bugRequestCard_Click(sender: Any?,args: RoutedEventArgs?) { tasks.launch { windows.system.Launcher.launchUriAsync(Uri("https://github.com/compose-fluent/kotlin-winrt/issues/new"))!!.await() } }
+    private fun bugRequestCard_Click(sender: Any?,args: RoutedEventArgs?) { tasks.launch { windows.system.Launcher.launchUriAsync(Uri("https://github.com/compose-fluent/kotlin-winrt/issues/new")).await() } }
     private fun confirm(title: String,description: String,actionText: String,action: () -> Unit) {
         tasks.launch {
             val dialog = ContentDialog().apply { xamlRoot = root.xamlRoot; requestedTheme = root.actualTheme; this.title = title; content = description; primaryButtonText = actionText; closeButtonText = "Cancel"; defaultButton = ContentDialogButton.Primary }
-            try { if (dialog.showAsync()!!.await() == ContentDialogResult.Primary) { action(); CheckRecentAndFavoriteButtonStates() } } finally { dialog.hide() }
+            try { if (dialog.showAsync().await() == ContentDialogResult.Primary) { action(); CheckRecentAndFavoriteButtonStates() } } finally { dialog.hide() }
         }
     }
     private fun ClearRecentBtn_Click(sender: Any?,args: RoutedEventArgs?) { confirm("Clear recently visited samples?","This will remove all samples from your recent history.","Clear",clearRecents) }

@@ -47,25 +47,24 @@ internal class ValidatedPasswordBox : Control() {
         IsValid = errors.isEmpty()
         val text = ValidationRichText ?: return
         text.visibility = if (Password.isEmpty()) Visibility.Collapsed else Visibility.Visible
-        text.blocks!!.clear(); if (Password.isEmpty()) return
+        text.blocks.clear(); if (Password.isEmpty()) return
         val critical = !IsValid; val light = actualTheme == ElementTheme.Light
         val color = brush(if (critical) { if (light) 0xC42B1Cu else 0xFF99A4u } else { if (light) 0x0F7B0Fu else 0x6CCB5Fu })
-        text.blocks!!.add(Paragraph().apply {
+        text.blocks.add(Paragraph().apply {
             (if (critical) errors else listOf("Password is valid")).forEachIndexed { index, message ->
-                if (index > 0) inlines!!.add(LineBreak())
-                inlines!!.add(InlineUIContainer().apply { child = FontIcon().apply { glyph = if (critical) "\uEA39" else "\uE930"; fontSize = 14.0; foreground = color } })
-                inlines!!.add(Run().apply { this.text = " " }); inlines!!.add(Run().apply { this.text = message; foreground = color })
+                if (index > 0) inlines.add(LineBreak())
+                inlines.add(InlineUIContainer().apply { child = FontIcon().apply { glyph = if (critical) "\uEA39" else "\uE930"; fontSize = 14.0; foreground = color } })
+                inlines.add(Run().apply { this.text = " " }); inlines.add(Run().apply { this.text = message; foreground = color })
             }
         })
         if (AutomationPeer.listenerExists(AutomationEvents.LiveRegionChanged))
             FrameworkElementAutomationPeer.createPeerForElement(text)!!.raiseAutomationEvent(AutomationEvents.LiveRegionChanged)
     }
     companion object {
-        private fun OnPasswordChanged(owner: DependencyObject?, args: DependencyPropertyChangedEventArgs?) { requireNotNull(owner); owner.asWinRT<ValidatedPasswordBox>().UpdateValidationMessages() }
-        val PasswordProperty: DependencyProperty = DependencyProperty.register("Password", String::class, ValidatedPasswordBox::class, PropertyMetadata("", ::OnPasswordChanged))!!
-        val IsValidProperty: DependencyProperty = DependencyProperty.register("IsValid", Boolean::class, ValidatedPasswordBox::class, PropertyMetadata(false))!!
-        val MinLengthProperty: DependencyProperty = DependencyProperty.register("MinLength", Int::class, ValidatedPasswordBox::class, PropertyMetadata(8, ::OnPasswordChanged))!!
-        val HeaderProperty: DependencyProperty = DependencyProperty.register("Header", String::class, ValidatedPasswordBox::class, PropertyMetadata("", ::OnPasswordChanged))!!
-        val PlaceholderTextProperty: DependencyProperty = DependencyProperty.register("PlaceholderText", String::class, ValidatedPasswordBox::class, PropertyMetadata("", ::OnPasswordChanged))!!
+        val PasswordProperty: DependencyProperty = DependencyProperty.register<ValidatedPasswordBox, String>("Password", "") { UpdateValidationMessages() }
+        val IsValidProperty: DependencyProperty = DependencyProperty.register<ValidatedPasswordBox, Boolean>("IsValid", false)
+        val MinLengthProperty: DependencyProperty = DependencyProperty.register<ValidatedPasswordBox, Int>("MinLength", 8) { UpdateValidationMessages() }
+        val HeaderProperty: DependencyProperty = DependencyProperty.register<ValidatedPasswordBox, String>("Header", "") { UpdateValidationMessages() }
+        val PlaceholderTextProperty: DependencyProperty = DependencyProperty.register<ValidatedPasswordBox, String>("PlaceholderText", "") { UpdateValidationMessages() }
     }
 }

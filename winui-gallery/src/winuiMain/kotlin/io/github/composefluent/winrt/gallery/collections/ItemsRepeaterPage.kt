@@ -67,13 +67,13 @@ internal class ItemsRepeaterPage : ItemsPageBase() {
         LastSelectedColorButton?.let { microsoft.ui.xaml.automation.AutomationProperties.setName(it, it.content.toString()) }
         microsoft.ui.xaml.automation.AutomationProperties.setName(button, "${button.content} , selected"); LastSelectedColorButton = button
     }
-    private fun OnElementPrepared(sender: ItemsRepeater?, args: ItemsRepeaterElementPreparedEventArgs?) { requireNotNull(args);
+    private fun OnElementPrepared(sender: ItemsRepeater?, args: ItemsRepeaterElementPreparedEventArgs) {
         val item = microsoft.ui.xaml.hosting.ElementCompositionPreview.getElementVisual(checkNotNull(args.element))
         val viewport = microsoft.ui.xaml.hosting.ElementCompositionPreview.getElementVisual(Animated_ScrollViewer)
         val properties = microsoft.ui.xaml.hosting.ElementCompositionPreview.getScrollViewerManipulationPropertySet(Animated_ScrollViewer)
-        val scale = checkNotNull(properties!!.compositor).createExpressionAnimation("1 - abs((svVisual.Size.Y/2 - scrollProperties.Translation.Y) - (item.Offset.Y + item.Size.Y/2))*(.25/(svVisual.Size.Y/2))")!!.apply { setReferenceParameter("svVisual", viewport); setReferenceParameter("scrollProperties", properties); setReferenceParameter("item", item) }
-        item!!.startAnimation("Scale.X", scale); item.startAnimation("Scale.Y", scale)
-        item.startAnimation("CenterPoint", checkNotNull(properties.compositor).createExpressionAnimation("Vector3(item.Size.X/2, item.Size.Y/2, 0)")!!.apply { setReferenceParameter("item", item) })
+        val scale = properties!!.compositor.createExpressionAnimation("1 - abs((svVisual.Size.Y/2 - scrollProperties.Translation.Y) - (item.Offset.Y + item.Size.Y/2))*(.25/(svVisual.Size.Y/2))").apply { setReferenceParameter("svVisual", viewport); setReferenceParameter("scrollProperties", properties); setReferenceParameter("item", item) }
+        item.startAnimation("Scale.X", scale); item.startAnimation("Scale.Y", scale)
+        item.startAnimation("CenterPoint", properties.compositor.createExpressionAnimation("Vector3(item.Size.X/2, item.Size.Y/2, 0)").apply { setReferenceParameter("item", item) })
     }
     private fun FilterRecipes_FilterChanged(sender: Any?, args: RoutedEventArgs?) { UpdateSortAndFilter() }
     private fun OnSortAscClick(sender: Any?, args: RoutedEventArgs?) { if (IsSortDescending) { IsSortDescending = false; UpdateSortAndFilter() } }

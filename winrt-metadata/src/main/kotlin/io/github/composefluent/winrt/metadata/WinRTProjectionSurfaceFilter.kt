@@ -85,6 +85,7 @@ fun WinRTMetadataModel.projectionTypeNamesForUsage(
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
 ): Set<String> = if (roots.isEmpty()) emptySet() else projectionTypeNames(
     WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
+    implementationOnly = true,
 )
 
 /** Diagnostic counterpart of [projectionTypeNamesForUsage]. The first edge
@@ -96,6 +97,7 @@ fun WinRTMetadataModel.projectionDependencyParents(
 ): Map<String, String> = buildMap {
     if (roots.isNotEmpty()) projectionTypeNames(
         WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
+        implementationOnly = true,
     ) { child, owner -> put(child, owner) }
 }
 
@@ -108,7 +110,7 @@ fun WinRTMetadataModel.traceProjectionDependencies(
 ): Map<String, String> = buildMap {
     if (roots.isNotEmpty()) projectionTypeNames(
         WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
-        ProjectionTrace(typesByQualifiedName, visit),
+        ProjectionTrace(typesByQualifiedName, visit), implementationOnly = true,
     ) { child, owner -> put(child, owner) }
 }
 
@@ -169,6 +171,7 @@ private fun WinRTMetadataModel.projectionTypeNames(
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
     uses: StaticFactoryUses?,
     trace: ProjectionTrace? = null,
+    implementationOnly: Boolean = false,
     onDependency: ((child: String, owner: String) -> Unit)? = null,
 ): Set<String> {
     val byName = typesByQualifiedName
@@ -184,7 +187,7 @@ private fun WinRTMetadataModel.projectionTypeNames(
     val pending = ArrayDeque(includedNames)
     while (pending.isNotEmpty()) {
         val type = byName[pending.removeFirst()] ?: continue
-        for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses, trace)) {
+        for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses, trace, implementationOnly)) {
             if (referenced in byName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
                 includedNames.add(referenced)) {
                 onDependency?.invoke(referenced, type.qualifiedName)
@@ -248,8 +251,26 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
     uses: StaticFactoryUses?,
     trace: ProjectionTrace? = null,
+    implementationOnly: Boolean = false,
 ): Set<String> = buildSet {
     val refs = trace?.references ?: this
+    // Keep raw WinMD attributes in the contract. Attributes consumed solely by the
+    // metadata reader need no implementation class. Real signature, activation and
+    // explicit root edges remain independent of this decision.
+    fun MutableSet<String>.addCustomAttributeRefs(attribute: WinRTCustomAttributeDefinition) {
+        if (implementationOnly && attribute.typeName.startsWith("Windows.Foundation.Metadata.") &&
+            !WinRTMetadataProjectionAttributeResolver.projectsMetadataAttribute(
+                attribute.typeName.substringAfterLast('.').removeSuffix("Attribute"),
+            )) return
+        addTypeRef(WinRTTypeRef.fromDisplayName(attribute.typeName))
+        attribute.fixedArguments.forEach(::addCustomAttributeValueRefs)
+        attribute.namedArguments.forEach { argument -> addCustomAttributeValueRefs(argument.value) }
+    }
+
+    fun MutableSet<String>.addAttributeRefs(definition: WinRTAttributedDefinition) {
+        for (attribute in definition.customAttributes) addCustomAttributeRefs(attribute)
+    }
+
     fun addTypeRefWithAdditionalReferences(type: WinRTTypeRef) {
         refs.addTypeRef(type)
         additionalTypeReferences(type).forEach(refs::addTypeRef)
@@ -273,7 +294,11 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     }
     baseType?.let { hierarchy(it, "base") }
     defaultInterface?.let { hierarchy(it, "default-interface") }
-    implementedInterfaces.forEach { hierarchy(it.interfaceType, "interface") }
+    implementedInterfaces.forEach { implementation ->
+        hierarchy(implementation.interfaceType, "interface")
+        refs.addAttributeRefs(implementation)
+        trace?.emit(this, qualifiedName, "interface-attribute", implementation.interfaceName)
+    }
     genericParameters.forEach { parameter ->
         parameter.constraintTypes.forEach(::addTypeRefWithAdditionalReferences)
         trace?.emit(this, qualifiedName, "constraint", parameter.name)
@@ -282,15 +307,22 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
         refs.addCustomAttributeRefs(attribute)
         trace?.emit(this, qualifiedName, "attribute", attribute.typeName)
     }
+    enumMembers.forEach { member ->
+        refs.addAttributeRefs(member)
+        trace?.emit(this, qualifiedName, "enum-member", member.name)
+    }
     fields.forEach { field ->
+        refs.addAttributeRefs(field)
         addTypeRefWithAdditionalReferences(field.type)
         addTypeNameWithAdditionalReferences(field.typeName)
         trace?.emit(this, qualifiedName, "field", field.name)
     }
     methods.forEach { method ->
+        refs.addAttributeRefs(method)
         addTypeRefWithAdditionalReferences(method.returnType)
         addTypeNameWithAdditionalReferences(method.returnTypeName)
         method.parameters.forEach { parameter ->
+            refs.addAttributeRefs(parameter)
             addTypeRefWithAdditionalReferences(parameter.type)
             addTypeNameWithAdditionalReferences(parameter.typeName)
         }
@@ -298,11 +330,13 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
         trace?.emit(this, qualifiedName, "method", method.projectionTraceSignature())
     }
     properties.forEach { property ->
+        refs.addAttributeRefs(property)
         addTypeRefWithAdditionalReferences(property.type)
         addTypeNameWithAdditionalReferences(property.typeName)
         trace?.emit(this, qualifiedName, "property", property.name)
     }
     events.forEach { event ->
+        refs.addAttributeRefs(event)
         addTypeRefWithAdditionalReferences(event.delegateType)
         addTypeNameWithAdditionalReferences(event.delegateTypeName)
         trace?.emit(this, qualifiedName, "event", event.name)
@@ -334,12 +368,6 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
 }
 
 private const val STATIC_ATTRIBUTE = "Windows.Foundation.Metadata.StaticAttribute"
-
-private fun MutableSet<String>.addCustomAttributeRefs(attribute: WinRTCustomAttributeDefinition) {
-    addTypeRef(WinRTTypeRef.fromDisplayName(attribute.typeName))
-    attribute.fixedArguments.forEach(::addCustomAttributeValueRefs)
-    attribute.namedArguments.forEach { argument -> addCustomAttributeValueRefs(argument.value) }
-}
 
 private fun MutableSet<String>.addCustomAttributeValueRefs(value: WinRTCustomAttributeValue) {
     when (value) {

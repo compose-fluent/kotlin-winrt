@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('idea-262', 'as-261', 'as-canary-262')]
+    [ValidateSet('idea-263', 'as-262', 'as-canary-263')]
     [string] $Variant,
     [Parameter(Mandatory)]
     [string] $SdkVersion,
@@ -23,8 +23,7 @@ if (-not $OutputDirectory) {
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
-# Standalone ide-v releases retain their snapshot toolchain. A project release
-# bundles and selects the exact same stable toolchain as Maven Central.
+# Project releases use their matching Maven Central version as the wizard fallback.
 $previousRefType = $env:GITHUB_REF_TYPE
 try {
     $env:GITHUB_REF_TYPE = 'branch'
@@ -74,14 +73,18 @@ try {
         if ($plugin.'idea-plugin'.id -cne 'io.github.composefluent.winrt.ide' -or
             $plugin.'idea-plugin'.version -cne $Version -or
             $plugin.'idea-plugin'.'idea-version'.'since-build' -cne $buildLine -or
-            $plugin.'idea-plugin'.'idea-version'.'until-build' -cne "$buildLine.*") {
+            -not [string]::IsNullOrEmpty($plugin.'idea-plugin'.'idea-version'.'until-build')) {
             throw 'The installed plugin ID, version or IDE baseline does not match the release.'
+        }
+        $modules = $plugin.'idea-plugin'.dependencies.module.name
+        if (([int]$buildLine -ge 263) -ne ($modules -ccontains 'intellij.libraries.jna')) {
+            throw 'The JNA module dependency does not match the IDE baseline.'
         }
         $androidAdapter = $jar.GetEntry('META-INF/kotlin-winrt-android-studio.xml')
         if (($Variant.StartsWith('as-')) -ne ($null -ne $androidAdapter)) {
             throw 'The Android Studio gallery adapter does not match this distribution.'
         }
-        foreach ($resource in @('templates/toolchain.zip', 'templates/application-assets.zip')) {
+        foreach ($resource in @('templates/gradle-wrapper.zip', 'templates/application-assets.zip')) {
             if (-not $jar.GetEntry($resource)) { throw "Missing bundled resource: $resource" }
         }
     } finally { $jar.Dispose(); $memory.Dispose() }

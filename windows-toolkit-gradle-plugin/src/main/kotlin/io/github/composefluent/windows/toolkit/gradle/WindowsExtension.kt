@@ -17,12 +17,22 @@ import org.gradle.api.tasks.Nested
 import java.nio.file.Path
 import javax.inject.Inject
 
-private const val DEFAULT_WINUI_XAML_COMPILER_VERSION = "0.1.0-preview.6"
-private const val DEFAULT_WINUI_XAML_COMPILER_SHA256 =
-    "7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628"
-private const val DEFAULT_UWP_XAML_COMPILER_VERSION = "0.1.0-preview.7"
-private const val DEFAULT_UWP_XAML_COMPILER_SHA256 =
-    "c771ea8a7875500ed293e8da7d9de0b27d87695d9b4a8999143d50a2e63696d2"
+private const val DEFAULT_XAML_COMPILER_VERSION = "0.1.0-preview.8"
+private val xamlCompilerChecksums = mapOf(
+    (XamlFramework.WinUI to "win-x64") to "f4fbd1eb41a651fdc091c53167034d81f0c4143f7e22c6ba268dbdb9164ba177",
+    (XamlFramework.UWP to "win-x64") to "964d67b6db8fb2b489b0e74ddfeeb879798ddf5cdd6bd44a9b1c796a39699845",
+    (XamlFramework.WinUI to "win-arm64") to "b6b29be988aa915255fd3e8d84e33217b0ca7b13d50cd12b1d96c9d1812d97ed",
+    (XamlFramework.UWP to "win-arm64") to "1b3d3bdf1ee85b579a60423b43eabff4a56ed7b9aa319d4ec769134c3e2f11c3",
+)
+
+internal fun xamlHostArch(arch: String = System.getProperty("os.arch")) =
+    if (arch.lowercase() in setOf("aarch64", "arm64")) "win-arm64" else "win-x64"
+
+internal fun xamlArchDirectory(host: String): String = when (host) {
+    "win-x64" -> "x64"
+    "win-arm64" -> "arm64"
+    else -> error("Expected windows.xaml.hostArch to be win-x64 or win-arm64, got $host")
+}
 
 typealias NamedNuGetPackageContainer = NamedDomainObjectContainer<KotlinWinRTNuGetPackage>
 
@@ -218,23 +228,24 @@ abstract class WindowsExtension @Inject constructor(
         genXbfDirectory.convention(project.providers.gradleProperty("kotlinWinRT.xaml.genXbfDirectory").map { projectDirectory.dir(it) })
         // Each framework has its own archive and checksum. Explicit versions must
         // provide a matching checksum instead of inheriting a different release's pin.
-        compilerVersion.convention(project.providers.gradleProperty("kotlinWinRT.xaml.version").orElse(
-            framework.map { if (it == XamlFramework.WinUI) DEFAULT_WINUI_XAML_COMPILER_VERSION else DEFAULT_UWP_XAML_COMPILER_VERSION },
-        ))
+        hostArch.convention(project.providers.gradleProperty("kotlinWinRT.xaml.hostArch")
+            .orElse(project.providers.systemProperty("os.arch").map(::xamlHostArch)))
+        compilerVersion.convention(project.providers.gradleProperty("kotlinWinRT.xaml.version")
+            .orElse(DEFAULT_XAML_COMPILER_VERSION))
+        val packageKey = framework.zip(hostArch) { selected, host ->
+            xamlArchDirectory(host)
+            selected to host
+        }
         archiveSha256.convention(project.providers.gradleProperty("kotlinWinRT.xaml.sha256").orElse(
-            framework.zip(compilerVersion) { selected, version ->
-                when {
-                    selected == XamlFramework.WinUI && version == DEFAULT_WINUI_XAML_COMPILER_VERSION -> DEFAULT_WINUI_XAML_COMPILER_SHA256
-                    selected == XamlFramework.UWP && version == DEFAULT_UWP_XAML_COMPILER_VERSION -> DEFAULT_UWP_XAML_COMPILER_SHA256
-                    else -> ""
-                }
+            packageKey.zip(compilerVersion) { key, version ->
+                if (version == DEFAULT_XAML_COMPILER_VERSION) xamlCompilerChecksums.getValue(key) else ""
             },
         ))
-        archiveUrl.convention(compilerVersion.zip(framework) { version, selected ->
+        archiveUrl.convention(compilerVersion.zip(packageKey) { version, (selected, host) ->
             if (version.isBlank()) "" else {
                 val frameworkSuffix = if (selected == XamlFramework.UWP) "-uwp" else ""
                 "https://github.com/compose-fluent/microsoft-ui-xaml/releases/download/kotlin-xamlc-v$version/" +
-                    "kotlin-xamlc-$version$frameworkSuffix-win-x64.zip"
+                    "kotlin-xamlc-$version$frameworkSuffix-$host.zip"
             }
         })
         exportLibrarySchema.convention(project.providers.gradleProperty("kotlinWinRT.xaml.exportLibrarySchema")
@@ -250,6 +261,9 @@ abstract class WindowsExtension @Inject constructor(
 
     @get:Nested
     val application: WinAppConfiguration = objects.newInstance(WinAppConfiguration::class.java, project)
+
+    /** One minimum for all consumers of the same compiled classes, independent of package variants. */
+    internal val compilerMinimumWindowsVersion get() = application.minWindowsVersion.orElse(xaml.minimumWindowsVersion)
 
     fun packageReferences(action: Action<in PackageReferencesConfigurationSupport>) {
         action.execute(packageReferences)
@@ -294,11 +308,13 @@ abstract class WinUIXamlConfiguration @Inject constructor(objects: ObjectFactory
     /** UI framework used by the XAML schema and compiler; independent of AppX packaging. */
     val framework: Property<io.github.composefluent.winrt.runtime.XamlFramework> =
         objects.property(io.github.composefluent.winrt.runtime.XamlFramework::class.java)
+    val hostArch: Property<String> = objects.property(String::class.java)
     val compilerVersion: Property<String> = objects.property(String::class.java)
     val archiveSha256: Property<String> = objects.property(String::class.java)
     val archiveUrl: Property<String> = objects.property(String::class.java)
     val compilerDirectory: DirectoryProperty = objects.directoryProperty()
     val genXbfDirectory: DirectoryProperty = objects.directoryProperty()
+    /** Also the Kotlin WinRT API checker's fallback when windows.application.minWindowsVersion is unset. */
     val minimumWindowsVersion: Property<String> = objects.property(String::class.java).convention("10.0.19041.0")
     /**
      * Whether a library without XAML exports a XAML schema of its public classes, which takes a
@@ -339,6 +355,14 @@ abstract class NamedWinAppOptions @Inject constructor(
     }
 }
 
+class AzureSigningOptions internal constructor(objects: ObjectFactory) {
+    val metadataFile: RegularFileProperty = objects.fileProperty()
+    val subscription: Property<String> = objects.property(String::class.java)
+    val resourceGroup: Property<String> = objects.property(String::class.java)
+    val account: Property<String> = objects.property(String::class.java)
+    val profile: Property<String> = objects.property(String::class.java)
+}
+
 abstract class WinAppOptions @Inject constructor(
     objects: ObjectFactory,
     private val project: Project,
@@ -358,7 +382,11 @@ abstract class WinAppOptions @Inject constructor(
     val packageType: Property<WindowsPackageType> =
         objects.property(WindowsPackageType::class.java).convention(WindowsPackageType.Packaged)
 
-    /** Minimum supported Windows version. Required when staging an AppX manifest. */
+    /**
+     * Minimum supported Windows version. Required when staging an AppX manifest.
+     * The application-wide value takes precedence over windows.xaml.minimumWindowsVersion
+     * for Kotlin API checks. Named packaging variants do not recompile Kotlin.
+     */
     val minWindowsVersion: Property<String> = objects.property(String::class.java)
     /** Defaults to the module's selected Windows SDK; may describe a separately tested OS version. */
     val maxVersionTested: Property<String> = objects.property(String::class.java)
@@ -401,7 +429,15 @@ abstract class WinAppOptions @Inject constructor(
     val signToolExecutable: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateThumbprint: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateFile: RegularFileProperty = objects.fileProperty()
-    val azureSigningMetadataFile: RegularFileProperty = objects.fileProperty()
+    internal val azure = AzureSigningOptions(objects)
+    internal val azureConfigured = objects.property(Boolean::class.java).convention(false)
+    val azureSigningMetadataFile: RegularFileProperty get() = azure.metadataFile
+
+    fun azureSigning(action: Action<in AzureSigningOptions>) {
+        azureConfigured.set(true)
+        action.execute(azure)
+    }
+
     val signingCertificatePassword: Property<String> = objects.property(String::class.java).convention("")
     val signingTimestampUrl: Property<String> = objects.property(String::class.java).convention("")
     val signingHashAlgorithm: Property<String> = objects.property(String::class.java).convention("SHA256")
@@ -481,6 +517,11 @@ abstract class WinAppOptions @Inject constructor(
         signingCertificateThumbprint.convention(defaults.signingCertificateThumbprint)
         signingCertificateFile.convention(defaults.signingCertificateFile)
         azureSigningMetadataFile.convention(defaults.azureSigningMetadataFile)
+        azureConfigured.convention(defaults.azureConfigured)
+        azure.subscription.convention(defaults.azure.subscription)
+        azure.resourceGroup.convention(defaults.azure.resourceGroup)
+        azure.account.convention(defaults.azure.account)
+        azure.profile.convention(defaults.azure.profile)
         signingCertificatePassword.convention(defaults.signingCertificatePassword)
         signingTimestampUrl.convention(defaults.signingTimestampUrl)
         signingHashAlgorithm.convention(defaults.signingHashAlgorithm)

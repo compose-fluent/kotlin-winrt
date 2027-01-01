@@ -69,6 +69,21 @@ class UWPXamlInputResolutionTest {
     }
 
     @Test
+    fun winui_compiler_uses_the_selected_host_under_nuget_tools() {
+        val root = Files.createTempDirectory("winui-arm64-")
+        val project = ProjectBuilder.builder().withProjectDir(root.toFile()).build()
+        val task = project.tasks.register("compileWinUI", CompileWinUIXamlTask::class.java).get()
+        task.xamlFramework.set(XamlFramework.WinUI)
+        task.hostArch.set("win-arm64")
+        val metadata = Files.createFile(Files.createDirectories(root.resolve("metadata")).resolve("Microsoft.UI.Xaml.winmd"))
+        val manifest = root.resolve("resolved.tsv")
+        Files.writeString(manifest, "kotlin-winrt-prepared-metadata-v1\n" + metadataRow(metadata))
+        task.preparedMetadataManifest.set(manifest.toFile())
+        Files.createFile(Files.createDirectories(root.resolve("tools/arm64")).resolve("GenXbf.dll"))
+        assertEquals(root.resolve("tools").toFile(), task.inputGenXbfDirectory.get())
+    }
+
+    @Test
     fun uwp_compiler_uses_the_prepared_sdk_for_genxbf_and_compatibility() {
         // Microsoft.Windows.CsWinRT.targets derives metadata from TargetPlatformVersion.
         // Preserve that single resolved SDK when metadataInputs selects an older SDK.
@@ -79,6 +94,7 @@ class UWPXamlInputResolutionTest {
         task.windowsSdkVersion.set("10.0.28000.0")
         val manifest = root.resolve("resolved.tsv")
         task.preparedMetadataManifest.set(manifest.toFile())
+        task.hostArch.set("win-x64")
         for (version in listOf("10.0.26100.0", "10.0.28000.0")) {
             val metadata = root.resolve("References/$version/Windows.Foundation.UniversalApiContract/1.0.0.0/Windows.Foundation.UniversalApiContract.winmd")
             val genXbf = root.resolve("bin/$version/XamlCompiler/x64/GenXbf.dll")

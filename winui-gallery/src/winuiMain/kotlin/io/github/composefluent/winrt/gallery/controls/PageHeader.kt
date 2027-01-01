@@ -2,7 +2,6 @@
 package io.github.composefluent.winrt.gallery.controls
 import io.github.composefluent.winrt.gallery.*
 import io.github.composefluent.winrt.gallery.models.ControlInfoDataItem
-import io.github.composefluent.winrt.runtime.asWinRT
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
 import microsoft.ui.xaml.controls.primitives.ToggleButton
@@ -49,6 +48,6 @@ internal class PageHeader : UserControl() {
         GalleryPreferences.putFlag("HideCopyLinkTip",true); CopyLinkButtonTeachingTip.isOpen = false
     }
     companion object {
-        val ThemeButtonVisibilityProperty: DependencyProperty = DependencyProperty.register("ThemeButtonVisibility", Visibility::class, PageHeader::class, PropertyMetadata(Visibility.Visible))!!
+        val ThemeButtonVisibilityProperty: DependencyProperty = DependencyProperty.register<PageHeader, Visibility>("ThemeButtonVisibility", Visibility.Visible)
     }
 }

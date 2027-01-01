@@ -43,7 +43,7 @@ internal class ContentDialogPage : Page() {
             content = ContentDialogContent()
         }
         try {
-            val result = dialog.showAsync()!!.await()
+            val result = dialog.showAsync().await()
             output.text = when (result) {
                 ContentDialogResult.Primary -> if (noDefault) "User replaced the file" else "User saved their work"
                 ContentDialogResult.Secondary -> if (noDefault) "User kept the file" else "User did not save their work"

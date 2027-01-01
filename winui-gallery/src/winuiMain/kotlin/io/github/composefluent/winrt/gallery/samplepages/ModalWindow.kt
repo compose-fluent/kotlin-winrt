@@ -23,7 +23,7 @@ internal class ModalWindow : UserControl() {
         val scale = root.rasterizationScale
         host.resize(SizeInt32((400*scale).toInt(),(300*scale).toInt())); host.setIcon("Assets/Tiles/GalleryIcon.ico"); host.titleBar?.preferredTheme = TitleBarTheme.UseDefaultAppMode
         fun resize() { val size = host.clientSize; checkNotNull(source.siteBridge).moveAndResize(RectInt32(0,0,size.width,size.height)) }
-        host.changed.add { _, args -> if (args!!.didSizeChange) resize() }
+        host.changed.add { _, args -> if (args.didSizeChange) resize() }
         host.destroying.add { _, _ -> source.close(); hostWindow = null; GalleryWindows.forElement(owner)?.activate() }
         resize(); checkNotNull(source.siteBridge).show(); host.show()
     }

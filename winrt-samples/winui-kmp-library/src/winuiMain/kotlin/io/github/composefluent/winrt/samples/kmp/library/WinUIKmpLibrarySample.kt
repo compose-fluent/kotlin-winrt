@@ -8,8 +8,8 @@ import microsoft.ui.dispatching.DispatcherQueueTimer
 import microsoft.ui.xaml.Application
 import microsoft.ui.xaml.DependencyProperty
 import microsoft.ui.xaml.FocusState
+import microsoft.ui.xaml.FrameworkElement
 import microsoft.ui.xaml.LaunchActivatedEventArgs
-import microsoft.ui.xaml.PropertyMetadata
 import microsoft.ui.xaml.ResourceDictionary
 import microsoft.ui.xaml.Window
 import microsoft.ui.xaml.automation.AutomationProperties
@@ -27,6 +27,16 @@ import microsoft.ui.xaml.controls.Panel
 import microsoft.ui.xaml.controls.SwapChainPanel
 import microsoft.ui.xaml.controls.TextBox
 import microsoft.ui.xaml.controls.XamlControlsResources
+import microsoft.ui.xaml.controls.canvasLeft
+import microsoft.ui.xaml.controls.canvasTop
+import microsoft.ui.xaml.dependencyProperty
+import microsoft.ui.xaml.getValueOrDefault
+import microsoft.ui.xaml.getValueOrNull
+import microsoft.ui.xaml.getWinRTOrNull
+import microsoft.ui.xaml.hosting.ElementCompositionPreview
+import microsoft.ui.xaml.nullableDependencyProperty
+import microsoft.ui.xaml.register
+import microsoft.ui.xaml.registerAttached
 import windows.system.display.DisplayRequest
 import kotlin.time.Duration.Companion.milliseconds
 import windows.foundation.Point
@@ -98,7 +108,7 @@ class WinUIKmpLibraryApp : Application(), AutoCloseable {
         println("winui-kmp-library: install resources dictionary")
         val resources = checkNotNull(this.resources)
         println("winui-kmp-library: install resources merged dictionaries")
-        val mergedDictionaries = checkNotNull(resources.mergedDictionaries)
+        val mergedDictionaries = resources.mergedDictionaries
         println("winui-kmp-library: install resources create controls resources")
         val controlsResources = loadXamlControlsResources()
         println("winui-kmp-library: install resources add")
@@ -161,18 +171,53 @@ class WinUIKmpLibraryApp : Application(), AutoCloseable {
         println("winui-kmp-library: textBox initial text set")
         if (localControl != null) {
             localControl.content = "Local authored control"
+            check(localControl.sampleText == null && localControl.title == "")
             localControl.sampleText = "local metadata"
-            check(localControl.sampleText == "local metadata") {
+            check(localControl.title == "local metadata") {
                 "Local authored DependencyProperty did not round-trip: ${localControl.sampleText}"
+            }
+            localControl.title = "updated"
+            check(localControl.sampleText == "updated")
+            localControl.sampleText = null
+            val property = WinUIKmpLocalContentControl.SampleTextProperty
+            check(localControl.getValueOrNull<String>(property) == null)
+            check(localControl.getValueOrDefault(property, "fallback") == "fallback")
+            localControl.linkedButton = button
+            check(localControl.tag === button && localControl.linkedButton === button)
+            localControl.linkedButton = null
+            check(localControl.tag == null)
+            val resources = checkNotNull(localControl.resources)
+            resources["SampleLabel"] = "local metadata"
+            localControl.sampleText = resources.getWinRTOrNull<String>("SampleLabel")
+            check(localControl.sampleText == "local metadata" && resources.getWinRTOrNull<Int>("SampleLabel") == null)
+            check(resources.getWinRTOrNull<String>("MissingLabel") == null)
+            val label = DependencyProperty.register<WinUIKmpLocalContentControl, String>("Label", "initial") { args ->
+                tag = args.newValue
+            }
+            check(localControl.getValue(label) == "initial")
+            localControl.setValue(label, "changed")
+            check(localControl.tag == "changed")
+            localControl.tag = null
+            val attached = DependencyProperty.registerAttached<WinUIKmpLocalContentControl, String>("Annotation") { args ->
+                check(getValue(args.property) == args.newValue)
+                check(args.newValue == "attached")
+            }
+            button.setValue(attached, "attached")
+            check(button.getValue(attached) == "attached")
+            val compositor = ElementCompositionPreview.getElementVisual(button).compositor
+            compositor.createSpriteVisual().use { visual ->
+                compositor.createColorBrush().use { brush ->
+                    visual.brush = brush
+                    check(visual.brush == brush)
+                    visual.brush = null
+                }
             }
             println("winui-kmp-library: local authored dependency property round-trip")
         } else {
             println("winui-kmp-library: local authored dependency property skipped")
         }
         println("winui-kmp-library: resolving canvas children")
-        val children = checkNotNull(panel.children) {
-            "Canvas children collection was not initialized."
-        }
+        val children = panel.children
         println("winui-kmp-library: canvas children resolved size=${children.size}")
         println("winui-kmp-library: adding button to canvas")
         children.add(button)
@@ -194,9 +239,9 @@ class WinUIKmpLibraryApp : Application(), AutoCloseable {
             "Canvas.children[0] did not recover the Button runtime-class wrapper: ${children[0]?.let { it::class.qualifiedName }}"
         }
         println("winui-kmp-library: child runtime class recovered")
-        Canvas.setLeft(button, 24.0)
+        button.canvasLeft = 24.0
         Canvas.setTop(button, 12.0)
-        check(Canvas.getLeft(button) == 24.0 && Canvas.getTop(button) == 12.0) {
+        check(Canvas.getLeft(button) == 24.0 && button.canvasTop == 12.0) {
             "Canvas attached positioning did not round-trip"
         }
         println("winui-kmp-library: canvas attached positioning set")
@@ -389,23 +434,16 @@ internal class WinUIKmpLocalContentControl : ContentControl() {
         println("winui-kmp-library: local authored control init")
     }
 
-    var sampleText: String?
-        get() = getValue(SampleTextProperty) as String?
-        set(value) {
-            setValue(SampleTextProperty, value)
-        }
+    var sampleText: String? by nullableDependencyProperty(SampleTextProperty)
+    var title: String by dependencyProperty(SampleTextProperty, "")
+    var linkedButton: Button? by nullableDependencyProperty(checkNotNull(FrameworkElement.tagProperty))
 
     companion object {
         val SampleTextProperty: DependencyProperty = run {
             println("winui-kmp-library: local authored control register SampleTextProperty start")
-            val property = DependencyProperty.register(
-                "SampleText",
-                String::class,
-                WinUIKmpLocalContentControl::class,
-                PropertyMetadata(null),
-            )
+            val property = DependencyProperty.register<WinUIKmpLocalContentControl, String>("SampleText")
             println("winui-kmp-library: local authored control register SampleTextProperty done")
-            checkNotNull(property)
+            property
         }
     }
 }
@@ -421,9 +459,7 @@ internal class WinUIKmpLocalGridHostPanel(
 
     init {
         renderPanel.opacity = 0.999999
-        checkNotNull(children) {
-            "Authored Grid children collection was not initialized."
-        }.also { gridChildren ->
+        children.also { gridChildren ->
             gridChildren.add(renderPanel)
             gridChildren.add(contentPanel)
         }

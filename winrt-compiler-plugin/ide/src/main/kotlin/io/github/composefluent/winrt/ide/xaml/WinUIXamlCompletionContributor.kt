@@ -25,6 +25,20 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                 }
                 val attribute = value.parent as? XmlAttribute ?: return
                 val tag = attribute.parent
+                if (WinUIXamlSymbols.isDirective(attribute, "Uid")) {
+                    io.github.composefluent.winrt.ide.resources.WinRTResourceReferences.uidEntries(file)
+                        .map { it.value.substringBefore('.') }.distinct().filter(String::isNotBlank)
+                        .forEach { result.addElement(LookupElementBuilder.create(it)) }
+                    return
+                }
+                if (attribute.isNamespaceDeclaration) {
+                    val uri = value.value.substringBefore(CompletionUtilCore.DUMMY_IDENTIFIER_TRIMMED)
+                    if ('?' in uri && WinUIXamlCatalog.namespaces(uri).isNotEmpty()) {
+                        val matching = result.withPrefixMatcher(uri.substringAfter('?'))
+                        XamlCondition.predicates.forEach { matching.addElement(LookupElementBuilder.create(it)) }
+                        return
+                    }
+                }
                 val binding = WinUIXamlBindingAnalysis.forValue(value)
                 if (binding != null) {
                     val offset = parameters.offset - value.textRange.startOffset
@@ -57,8 +71,12 @@ class WinUIXamlCompletionContributor : CompletionContributor() {
                     return
                 }
                 val catalog = WinUIXamlSymbols.catalog(file)
+                val entered = value.value.substringBefore(CompletionUtilCore.DUMMY_IDENTIFIER_TRIMMED).trimStart()
+                catalog?.contractSuggestions(attribute, entered)?.forEach { (name, detail) ->
+                    result.addElement(LookupElementBuilder.create(name).withTailText(" — $detail", true))
+                }
                 val values = when {
-                    attribute.isNamespaceDeclaration -> listOf(WinUIXamlCatalog.PRESENTATION, WinUIXamlCatalog.XAML) +
+                    attribute.isNamespaceDeclaration -> listOf(WinUIXamlCatalog.PRESENTATION, WinUIXamlCatalog.XAML, XamlDesign.DESIGN, XamlDesign.COMPATIBILITY) +
                         catalog?.model?.namespaces.orEmpty().map { "using:${it.name}" } +
                         WinUIXamlSymbols.classNames(file).map { "using:${it.substringBeforeLast('.', "")}" }.filter { it != "using:" }
                     WinUIXamlSymbols.isDirective(attribute, "Class") -> WinUIXamlSymbols.classNames(file)

@@ -16,7 +16,7 @@ internal class SampleSystemBackdropsWindow : Window() {
     private var ready = false
     private var currentBackdrop = GalleryBackdropType.None
     private fun root(): Grid = checkNotNull(content).asWinRT<Grid>()
-    private fun SetNoneBackdropBackground() { root().background = SolidColorBrush(if (currentBackdrop == GalleryBackdropType.None && themeComboBox.selectedIndex != 0) { if (themeComboBox.selectedIndex == 1) rgb(0xFFFFFFu) else rgb(0u) } else Color(0u,0u,0u,0u)) }
+    private fun SetNoneBackdropBackground() { root().background = SolidColorBrush(if (currentBackdrop == GalleryBackdropType.None && themeComboBox.selectedIndex != 0) { if (themeComboBox.selectedIndex == 1) rgb(0xFFFFFFu) else rgb(0u) } else Color.fromArgb(0u)) }
     private fun ThemeComboBox_SelectionChanged(sender: Any?, args: SelectionChangedEventArgs?) {
         if (!ready) return
         root().requestedTheme = listOf(ElementTheme.Default,ElementTheme.Light,ElementTheme.Dark)[themeComboBox.selectedIndex.coerceIn(0,2)]
@@ -34,7 +34,7 @@ internal class SampleSystemBackdropsWindow : Window() {
         super.initializeComponent(); GalleryWindows.track(this); ready = true; appWindow?.setIcon("Assets/Tiles/GalleryIcon.ico"); extendsContentIntoTitleBar = true; setTitleBar(titleBar)
         root().requestedTheme = when (GalleryPreferences.text("Theme")) { "Light" -> ElementTheme.Light; "Dark" -> ElementTheme.Dark; else -> ElementTheme.Default }
         themeComboBox.selectedIndex = 0
-        activated.add { _, args -> configuration?.isInputActive = args!!.windowActivationState != WindowActivationState.Deactivated }
+        activated.add { _, args -> configuration?.isInputActive = args.windowActivationState != WindowActivationState.Deactivated }
         closed.add { _, _ -> ResetControllers() }
         root().actualThemeChanged.add { _, _ -> SetConfigurationSourceTheme() }
         val themeSettings = microsoft.ui.system.ThemeSettings.createForWindowId(checkNotNull(appWindow).id)

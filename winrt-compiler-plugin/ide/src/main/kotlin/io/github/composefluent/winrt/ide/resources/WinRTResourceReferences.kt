@@ -7,6 +7,9 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.patterns.PlatformPatterns
+import com.intellij.openapi.module.ModuleUtilCore
+import com.intellij.psi.search.FilenameIndex
+import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.*
 import com.intellij.psi.xml.*
 import com.intellij.util.ProcessingContext
@@ -69,7 +72,7 @@ internal object WinRTResourceReferences {
             else -> return null
         }
         if (value.isBlank()) return null
-        if (lookup == null && kind != Kind.Key && !(kind == Kind.File && dictionarySource)) return null
+        if (lookup == null && kind != Kind.Key && kind != Kind.Uid && !(kind == Kind.File && dictionarySource)) return null
         val token = key ?: value
         if (kind == Kind.File && token.contains(':') && !token.startsWith("ms-appx:", true)) return null
         val contentRange = ElementManipulators.getValueTextRange(element)
@@ -80,7 +83,7 @@ internal object WinRTResourceReferences {
                 val targets = when (kind) {
                     Kind.File -> files(file, lookup, token)
                     Kind.String -> strings(file, lookup!!, token)
-                    Kind.Uid -> strings(file, lookup!!, token, prefix = true)
+                    Kind.Uid -> uidEntries(file, token)
                     Kind.Key -> resourceKeys(file, lookup, (attribute?.parent ?: (element.parent as? XmlTag)), token).map { it.element }
                 }
                 return targets.distinct().map { PsiElementResolveResult(it) }.toTypedArray()
@@ -155,14 +158,38 @@ internal object WinRTResourceReferences {
         }.distinct()
     }
 
-    private fun strings(file: XmlFile, lookup: WinRTResourceLookup, value: String, prefix: Boolean = false): List<PsiElement> {
-        val logical = (if (prefix) value else path(value)) ?: return emptyList()
+    /** Include source resources before Gradle import and across all language variants. */
+    internal fun uidEntries(file: PsiFile, uid: String? = null): List<XmlAttributeValue> {
+        val original = file.originalFile as? XmlFile ?: return emptyList()
+        val lookup = original.virtualFile?.path?.let { file.project.service<WinRTResourceIndex>().forFile(it) }
+        val map = uid?.substringBeforeLast('/', "")?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
+        val key = uid?.substringAfterLast('/')
+        val resources = linkedSetOf<XmlFile>()
+        lookup?.entries?.filter { it.target.endsWith(".resw", true) }?.forEach {
+            xml(original, it.source)?.let(resources::add)
+        }
+        if (!com.intellij.openapi.project.DumbService.isDumb(file.project)) {
+            val scope = ModuleUtilCore.findModuleForPsiElement(original)?.let { GlobalSearchScope.moduleScope(it) }
+                ?: GlobalSearchScope.projectScope(file.project)
+            val manager = PsiManager.getInstance(file.project)
+            FilenameIndex.getAllFilesByExt(file.project, "resw", scope)
+                .filter { it.path.contains("/Strings/", ignoreCase = true) }
+                .mapNotNullTo(resources) { manager.findFile(it) as? XmlFile }
+        }
+        return resources.filter { map == null || it.name.substringBeforeLast('.').equals(map, true) }
+            .flatMap { xml -> xml.rootTag?.findSubTags("data").orEmpty().mapNotNull {
+                it.getAttribute("name")?.valueElement
+            } }.filter { '.' in it.value && (key == null || it.value.startsWith("$key.")) }
+    }
+
+    private fun strings(file: XmlFile, lookup: WinRTResourceLookup, value: String): List<PsiElement> {
+        val logical = path(value) ?: return emptyList()
         val key = logical.substringAfterLast('/')
         val map = logical.substringBeforeLast('/', "Resources").substringAfterLast('/')
         return lookup.entries.filter { it.target.endsWith(".resw", true) && it.target.substringAfterLast('/').substringBeforeLast('.').equals(map, true) }
             .flatMap { entry -> xml(file, entry.source)?.rootTag?.findSubTags("data").orEmpty().mapNotNull { data ->
                 val name = data.getAttribute("name") ?: return@mapNotNull null
-                name.valueElement?.takeIf { if (prefix) name.value?.startsWith("$key.") == true else name.value == key }
+                name.valueElement?.takeIf { name.value == key }
             } }
     }
 

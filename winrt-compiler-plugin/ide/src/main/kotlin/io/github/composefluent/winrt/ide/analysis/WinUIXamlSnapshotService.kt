@@ -16,6 +16,8 @@ import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.VirtualFileManager
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.winRTSourcePath
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +51,7 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
     private val snapshots = MutableStateFlow<Map<String, WinUIXamlSnapshot>>(emptyMap())
     val state: StateFlow<Map<String, WinUIXamlSnapshot>> = snapshots
     private val documents = ConcurrentHashMap<String, WinUIXamlDocument>()
-    private val edits = MutableSharedFlow<Boolean>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val edits = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val generation = AtomicLong()
     private val publishedGeneration = AtomicLong()
     override fun getModificationCount(): Long = publishedGeneration.get()
@@ -58,7 +60,12 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
         project.messageBus.connect(this).subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
                 if (project.isDisposed) return
-                if (events.any { event -> runCatching { key(event.path) }.getOrNull()?.let { it in snapshots.value } == true }) refresh()
+                val saved = snapshots.value.keys
+                if (saved.isNotEmpty() && events.any { event ->
+                        val name = event.path.substringAfterLast('/')
+                        saved.any { it.endsWith(name, ignoreCase = true) } &&
+                            runCatching { key(event.path) in saved }.getOrDefault(false)
+                    }) refresh()
                 if (events.any { it.path.endsWith(".xaml", true) && owns(it.path) }) queueEdit()
             }
         })
@@ -72,12 +79,11 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
             }
         }, this)
         scope.launch(Dispatchers.IO) {
-            edits.debounce(350).collectLatest { harvest ->
-                if (!harvest) return@collectLatest
+            edits.debounce(350).collectLatest {
                 val request = generation.get()
                 val current = documents.values.toList()
                 compilations().forEach { compilation ->
-                    val inputs = current.filter { document -> compilation.sourceRoots.any { root -> within(document.path, root) } }
+                    val inputs = current.filter { document -> compilation.sourceRoots.any { root -> withinSourceRoot(document.path, root) } }
                     try {
                         check(TrustedProjects.isProjectTrusted(project)) { "Trust this project before running XAML analysis." }
                         val text = WinUIXamlDocumentCompiler.harvest(compilation, inputs,
@@ -86,7 +92,9 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        if (generation.get() == request) publish(compilation.declarationsFile, EMPTY_DECLARATIONS, failure.message)
+                        if (generation.get() == request) {
+                            publish(compilation.declarationsFile, EMPTY_DECLARATIONS, failure.message ?: failure::class.java.simpleName)
+                        }
                     }
                 }
             }
@@ -101,13 +109,13 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
     fun currentText(declarationsFile: String): String? = snapshots.value[key(declarationsFile)]?.text
     fun refresh() { scope.launch(Dispatchers.IO) { refreshSavedDeclarations() } }
 
-    private fun queueEdit(harvest: Boolean = true) { generation.incrementAndGet(); edits.tryEmit(harvest) }
+    private fun queueEdit() {
+        generation.incrementAndGet()
+        edits.tryEmit(Unit)
+    }
 
     private fun compilations() = project.service<WinRTProjectService>().modules.value.flatMap { it.xamlCompilations }
-    private fun owns(path: String) = compilations().any { compilation -> compilation.sourceRoots.any { within(path, it) } }
-    private fun within(path: String, root: String) = runCatching {
-        Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(root).toAbsolutePath().normalize())
-    }.getOrDefault(false)
+    private fun owns(path: String) = compilations().any { compilation -> compilation.sourceRoots.any { withinSourceRoot(path, it) } }
 
     private fun refreshSavedDeclarations() {
         generation.incrementAndGet()
@@ -117,7 +125,7 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
             // Reimport/output refresh cannot replace an unsaved document's live
             // declaration with an older on-disk index while harvesting is pending.
             val live = previous[path]?.takeIf {
-                documents.values.any { document -> compilation.sourceRoots.any { within(document.path, it) } }
+                documents.values.any { document -> compilation.sourceRoots.any { withinSourceRoot(document.path, it) } }
             }
             val result = runCatching { Files.readString(Path.of(compilation.declarationsFile)) }
             path to (live ?: result.fold(
@@ -128,7 +136,10 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
         snapshots.value = next
         if (previous.mapValues { it.value.text } != next.mapValues { it.value.text }) invalidate(previous.hashCode(), next.hashCode())
         documents.keys.removeIf { !owns(it) }
-        queueEdit(documents.isNotEmpty() || next.values.any { value -> value.declarations.pages.any { it.sourceHash.isEmpty() } })
+        // A refresh with no work must not supersede a concurrent document edit.
+        if (documents.isNotEmpty() || next.values.any { value -> value.declarations.pages.any { it.sourceHash.isEmpty() } }) {
+            queueEdit()
+        }
         // The service may start after a XAML editor has already been modified,
         // or after sync assigns an existing document to a new source root.
         ApplicationManager.getApplication().invokeLater {
@@ -160,7 +171,7 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
         val index = WinUIXamlDeclarations.parse(text)
         WinUIXamlSnapshot(WinUIXamlDeclarations.canonicalText(index), index, error)
     }.getOrElse {
-        WinUIXamlSnapshot(EMPTY_DECLARATIONS, WinUIXamlDeclarations.parse(EMPTY_DECLARATIONS), error ?: it.message)
+        WinUIXamlSnapshot(EMPTY_DECLARATIONS, WinUIXamlDeclarations.parse(EMPTY_DECLARATIONS), error ?: it.message ?: it::class.java.simpleName)
     }
 
     @OptIn(KaPlatformInterface::class)
@@ -182,6 +193,8 @@ class WinUIXamlSnapshotService(private val project: Project, private val scope: 
 
     companion object {
         const val EMPTY_DECLARATIONS = "{\"SchemaVersion\":3,\"Pages\":[],\"Resources\":[]}"
-        fun key(path: String): String = Path.of(path).toAbsolutePath().normalize().toString().lowercase(java.util.Locale.ROOT)
+        fun key(path: String): String = winRTSourcePath(Path.of(path)).toString().let {
+            if (java.io.File.separatorChar == '\\') it.lowercase() else it
+        }
     }
 }

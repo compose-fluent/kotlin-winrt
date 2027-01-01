@@ -25,7 +25,7 @@ val releaseTagRegex = Regex("v\\d+\\.\\d+\\.\\d+(-.*)?")
  */
 fun resolveVersion() = providers
     .gradleProperty("winrt.baseVersion")
-    .orElse("0.1.0")
+    .orElse("0.2.0")
     .zip(
         providers
             .gradleProperty("winrt.releaseTag")
@@ -137,9 +137,10 @@ projectReviewPublicationModules.forEach { projectPath ->
             name = "projectReviewRemediation"
             url = projectReviewRemediationRepository.get().asFile.toURI()
         }
-        project(projectPath).tasks.matching { task -> task.name == projectReviewPublicationTaskName }.configureEach {
-            dependsOn(cleanProjectReviewRemediationRepository)
-        }
+        project(projectPath).tasks.withType(PublishToMavenRepository::class.java)
+            .matching { it.name.endsWith("ToProjectReviewRemediationRepository") }.configureEach {
+                dependsOn(cleanProjectReviewRemediationRepository)
+            }
     }
 }
 
@@ -188,6 +189,7 @@ val validatePublishedRuntimeOnlyConsumer by tasks.registering(Exec::class) {
         "--refresh-dependencies",
         "-Pkotlin.compiler.execution.strategy=in-process",
         "-PkotlinWinRT.test.repository=${publishedRuntimeBoundaryRepository.get().asFile.absolutePath}",
+        "-PkotlinWinRT.test.archive=${providers.gradleProperty("kotlin.publicationFormat").orNull == "KOTLIN_ARCHIVE"}",
         "-PkotlinWinRT.test.coordinate=io.github.compose-fluent:winrt-runtime:$winrtVersion",
     )
     environment("JAVA_HOME", buildJavaHome.get())
@@ -239,7 +241,7 @@ val windowsSdkProjectionVersion = providers.gradleProperty("kotlinWinRT.projecti
 val windowsAppSdkProjectionVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkArtifactVersion")
     .orElse(
         providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkVersion")
-            .orElse("2.5.1")
+            .orElse("2.7.2")
             .map { metadataVersion -> projectionArtifactVersion(metadataVersion, winrtVersion) },
     )
 val webView2ProjectionVersion = providers.gradleProperty("kotlinWinRT.projections.webView2ArtifactVersion")

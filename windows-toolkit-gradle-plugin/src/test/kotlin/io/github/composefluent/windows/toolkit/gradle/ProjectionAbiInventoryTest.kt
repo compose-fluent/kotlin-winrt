@@ -13,6 +13,18 @@ import kotlin.metadata.jvm.*
 import kotlinx.serialization.json.*
 
 class ProjectionAbiInventoryTest {
+    @Test fun native_inline_dump_ignores_only_the_artifact_path_in_the_header() {
+        fun dump(count: String, path: String, body: String = "") =
+            normalizeInlineIrHeader("// $count inlinable functions in $path\n$body")
+        assertEquals("// No inlinable functions\n", dump("No", "C:\\build dir\\implementation.klib"))
+        assertEquals(dump("No", "impl"), dump("No", "ref"))
+        assertEquals(dump("2", "impl", "IR\n"), dump("2", "ref", "IR\n"))
+        assertNotEquals(dump("No", "impl"), dump("1", "ref"))
+        assertNotEquals(dump("2", "impl", "IR\n"), dump("2", "ref", "IR \n"))
+        assertNotEquals(dump("1", "impl", "// No inlinable functions in a"),
+            dump("1", "ref", "// No inlinable functions in b"))
+    }
+
     @Test fun projection_module_names_are_short_and_artifact_specific() {
         val artifacts = listOf(
             "windows-sdk", "windows-webview2",

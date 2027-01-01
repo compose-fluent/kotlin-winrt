@@ -24,7 +24,7 @@ windows {
         windowsSdk("10.0.26100.0", includeExtensions = false, generateProjection = false)
         // These dictionaries need compiler metadata and GenXbf, but own no SDK
         // bindings or authored Kotlin types.
-        nugetPackage(if (galleryUsesWinUI2) "Microsoft.UI.Xaml" else "Microsoft.WindowsAppSDK", if (galleryUsesWinUI2) "2.8.7" else "2.5.1") {
+        nugetPackage(if (galleryUsesWinUI2) "Microsoft.UI.Xaml" else "Microsoft.WindowsAppSDK", if (galleryUsesWinUI2) "2.8.7" else "2.7.2") {
             generateProjection = false
         }
     }

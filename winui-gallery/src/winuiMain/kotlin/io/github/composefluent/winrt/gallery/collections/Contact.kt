@@ -23,14 +23,14 @@ internal class Contact(val FirstName: String, val LastName: String, val Company:
                 ?.let { Path(it, "Assets", "SampleMedia", "Contacts.txt") }
             if (path != null && SystemFileSystem.exists(path)) {
                 val winPath = path.toString().removePrefix("""\\?\""").replace('/', '\\')
-                return checkNotNull(StorageFile.getFileFromPathAsync(winPath)!!.await())
+                return checkNotNull(StorageFile.getFileFromPathAsync(winPath).await())
             }
             // #endif
-            return checkNotNull(StorageFile.getFileFromApplicationUriAsync(Uri("ms-appx:///$asset"))!!.await())
+            return checkNotNull(StorageFile.getFileFromApplicationUriAsync(Uri("ms-appx:///$asset")).await())
         }
         suspend fun GetContactsAsync(): List<Contact> {
             val file = openContacts()
-            return FileIO.readLinesAsync(file)!!.await()!!.chunked(3).filter { it.size == 3 }.map { Contact(it[0], it[1], it[2]) }
+            return FileIO.readLinesAsync(file).await()!!.chunked(3).filter { it.size == 3 }.map { Contact(it[0], it[1], it[2]) }
         }
     }
 }

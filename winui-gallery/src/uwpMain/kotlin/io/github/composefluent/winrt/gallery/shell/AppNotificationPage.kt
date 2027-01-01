@@ -20,7 +20,7 @@ internal class AppNotificationPage : Page() {
             loadXml("""<toast launch="AppNotification"><visual><binding template="ToastGeneric">$binding</binding></visual>$actions$audio</toast>""")
         }
         val notification = ToastNotification(xml).apply { tag = "gallery"; group = "samples" }
-        notification.failed.add { _, args -> galleryLog("Toast failed: ${args?.errorCode}") }
+        notification.failed.add { _, args -> galleryLog("Toast failed: ${args.errorCode}") }
         val notifier = checkNotNull(ToastNotificationManager.createToastNotifier())
         notifier.show(notification)
         galleryLog("Toast submitted: setting=${notifier.setting}")

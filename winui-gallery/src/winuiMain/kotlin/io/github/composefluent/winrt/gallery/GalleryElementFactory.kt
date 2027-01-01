@@ -6,8 +6,8 @@ import microsoft.ui.xaml.IElementFactory
 // #endif
 import microsoft.ui.xaml.controls.*
 
-/** Native IElementFactory implementation for code-defined item content. */
 // #if WINUI3
+/** Native IElementFactory implementation for code-defined item content. */
 internal class GalleryElementFactory(private val render: (Any?) -> UIElement) : IElementFactory {
     override fun getElement(args: ElementFactoryGetArgs?): UIElement = ItemContainer().apply { requireNotNull(args);
         dataContext = args.data

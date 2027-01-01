@@ -157,7 +157,7 @@ class WinRTNuGetTest : BasePlatformTestCase() {
         assertEquals(0, WinRTNuGetVersion.compare("2.0.0.0+one", "2.0+two"))
     }
 
-    fun testBrowserUsesTheIdeHttpClientWithoutFollowingCredentialRedirects() {
+    fun testBrowserFollowsPublicRedirectsAndBlocksCredentialOrInsecureRedirects() {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
         val address = "http://localhost:${server.address.port}"
         fun respond(path: String, text: String) = server.createContext(path) { exchange ->
@@ -179,7 +179,19 @@ class WinRTNuGetTest : BasePlatformTestCase() {
             assertEquals("Sample", WinRTNuGetBrowser(WinRTNuGetSource("local", "$address/index.json", null)).search("Sample", false).single().id)
             assertEquals("# Package README", WinRTNuGetBrowser(WinRTNuGetSource("local", "$address/index.json", null)).readme("Sample", "1.0"))
             assertNull(WinRTNuGetBrowser(WinRTNuGetSource("local", "$address/index.json", null)).readme("Missing", "1.0"))
-            assertNotNull(runCatching { WinRTNuGetBrowser(WinRTNuGetSource("local", "$address/redirect", null)).search("Sample", false) }.exceptionOrNull())
+            // Public unauthenticated feeds (e.g. api.nuget.org -> nuget.azure.cn) follow 302 redirects cleanly.
+            assertEquals("Sample", WinRTNuGetBrowser(WinRTNuGetSource("local", "$address/redirect", null)).search("Sample", false).single().id)
+            // Authenticated sources must refuse cross-origin redirects and HTTPS sources must refuse HTTP downgrades.
+            val publicHttps = WinRTNuGetSource("nuget.org", "https://api.nuget.org/v3/index.json", null)
+            assertEquals(URI("https://nuget.azure.cn/v3/index.json"),
+                WinRTNuGetHttp.resolveRedirect(publicHttps, URI("https://api.nuget.org/v3/index.json"), "https://nuget.azure.cn/v3/index.json"))
+            assertNotNull(runCatching {
+                WinRTNuGetHttp.resolveRedirect(publicHttps, URI("https://api.nuget.org/v3/index.json"), "http://nuget.azure.cn/v3/index.json")
+            }.exceptionOrNull())
+            val privateSource = WinRTNuGetSource("private", "https://private.test/v3/index.json", null, authorization = "Basic dXNlcjpwYXNz")
+            assertNotNull(runCatching {
+                WinRTNuGetHttp.resolveRedirect(privateSource, URI("https://private.test/v3/index.json"), "https://other.test/v3/index.json")
+            }.exceptionOrNull())
         }
         finally { server.stop(0) }
     }

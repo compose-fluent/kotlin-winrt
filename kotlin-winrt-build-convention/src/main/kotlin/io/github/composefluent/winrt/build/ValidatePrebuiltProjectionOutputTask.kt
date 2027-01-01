@@ -172,9 +172,14 @@ abstract class ValidatePrebuiltProjectionOutputTask : DefaultTask() {
     }
 
     private companion object {
-        val PACKAGE_REGEX = Regex("(?m)^package\\s+([A-Za-z0-9_.]+)")
+        val PACKAGE_REGEX = Regex("(?m)^package\\s+([A-Za-z0-9_.`]+)")
+        // WinRTEvent<Foo>.subscribe and WinRTEvent<Bar>.subscribe are distinct
+        // declarations in the same package. Keep the receiver in the audit key.
+        const val CALLABLE_NAME = """((?:[A-Za-z_][A-Za-z0-9_<>?,. ]+\.)?[A-Za-z_][A-Za-z0-9_]*)"""
         val TOP_LEVEL_DECLARATION_REGEX = Regex(
-            """(?m)^(?:public\s+|internal\s+|private\s+|expect\s+|actual\s+|sealed\s+|data\s+|value\s+|enum\s+|open\s+|abstract\s+)*(?:(?:fun\s+interface|class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)|fun\s+(?:[A-Za-z_][A-Za-z0-9_<>?,. ]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(|(?:val|var)\s+(?:[A-Za-z_][A-Za-z0-9_<>?,. ]+\.)?([A-Za-z_][A-Za-z0-9_]*))""",
+            """(?m)^(?:(?:public|internal|private|expect|actual|sealed|data|value|enum|open|abstract|suspend)\s+)*""" +
+                """(?:(?:fun\s+interface|class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)|""" +
+                """fun\s+$CALLABLE_NAME\s*\(|(?:val|var)\s+$CALLABLE_NAME)""",
         )
         val DEFAULT_FORBIDDEN_PATTERNS = listOf(
             "ComVtableInvoker", "invokeGenericArgs", "Class.forName", "Proxy.newProxyInstance", "java.lang.reflect",

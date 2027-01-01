@@ -142,7 +142,7 @@ The Gallery uses adjacent XAML and Kotlin code-behind files. WinUI 3 preserves a
 activation page. Both use the static layouts, resources,
 styles and templates from official WinUI Gallery `v2.9.3`, commit
 `14a4a1a2b8ddc527dc4a7d5f7e743d7c2bc97db7`.
-Windows App SDK remains **2.5.1**.
+Windows App SDK remains **2.7.2**.
 
 Application code is shared by `winuiJvm` and `mingwX64` under
 `src/winuiMain/kotlin`. Runtime, metadata, projection and authoring behavior
@@ -165,10 +165,9 @@ The semantic JAR or KLIB is not an application dependency. JVM and Native final
 outputs have separate directories.
 
 The toolkit pins the CI Release
-[`kotlin-xamlc-v0.1.0-preview.6`](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.6),
-protocol 3, from fork commit `089179eeecac14b587981afe05cf8686c9da0923`.
-Its archive SHA-256 is
-`7718088e70e1d4e95446e0b1e6891fcce09ab70c82ba3ae6027d6aaa43fbc628`.
+[`kotlin-xamlc-v0.1.0-preview.8`](https://github.com/compose-fluent/microsoft-ui-xaml/releases/tag/kotlin-xamlc-v0.1.0-preview.8),
+protocol 4, with separate `win-x64` and `win-arm64` archives.
+See the [host selection and SHA-256 pins](../windows-toolkit-gradle-plugin/XAML.md).
 Download and package checks run in Gradle, not the Kotlin compiler. GenXbf comes
 from the selected Windows App SDK package. Building the application does not
 require the XamlCompiler checkout or a local tool override.

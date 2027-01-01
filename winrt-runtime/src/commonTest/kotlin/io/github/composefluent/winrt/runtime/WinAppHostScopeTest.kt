@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 
@@ -59,30 +60,61 @@ internal fun verifyApplicationHostApartments() {
     )
     FeatureSwitches.clearForTests()
     try {
-        RuntimeScope.initializeMultithreaded().use {
+        val desktop = WinAppHostConfiguration.fromStagedRuntimeAssets(
+            WinAppPackageIdentity.Packaged, WindowsAppSdkDeploymentMode.FrameworkDependent,
+        )
+        assertFailsWith<IllegalStateException> {
+            WinAppHostScope.initialize(desktop.copy(packageIdentity = WinAppPackageIdentity.Unpackaged))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            WinAppHostScope.ensureInitialized { throw IllegalArgumentException("configuration") }
+        }
+        RuntimeScope.singleThreaded {
+            assertEquals(ApartmentType.SingleThreaded, RuntimeScope.currentApartmentType)
+            // Deployment failed before COM, so selection of a different framework can proceed to COM.
+            val conflict = assertFailsWith<IllegalStateException> { WinAppHostScope.initialize(uwp) }
+            assertContains(conflict.message.orEmpty(), "SingleThreaded")
+            assertContains(conflict.message.orEmpty(), "MultiThreaded")
+            // The COM failure must also undo the tentative system XAML choice.
+            WinAppHostScope.run(desktop) {
+                assertEquals(true, WinAppHostScope.isActive)
+                WinAppHostScope.ensureInitialized { error("Already hosted") }.close()
+                assertEquals(42, WinAppHostScope.run { 42 })
+                assertFailsWith<IllegalStateException> { WinAppHostScope.initialize(desktop) }
+            }
+            assertEquals(false, WinAppHostScope.isActive)
+            assertEquals(ApartmentType.SingleThreaded, RuntimeScope.currentApartmentType)
+            val alreadySelected = assertFailsWith<IllegalStateException> { WinAppHostScope.initialize(uwp) }
+            assertContains(alreadySelected.message.orEmpty(), "XAML is already initialized for WinUI")
+            assertEquals(XamlFramework.WinUI, XamlRuntime.framework)
+        }
+        assertEquals(null, RuntimeScope.currentApartmentType)
+        FeatureSwitches.clearForTests()
+        RuntimeScope.multiThreaded {
+            assertEquals(ApartmentType.MultiThreaded, RuntimeScope.currentApartmentType)
             WinAppHostScope.initialize(uwp).use {
-                val conflict = assertFailsWith<WinRTIllegalStateException> {
+                val conflict = assertFailsWith<IllegalStateException> {
                     RuntimeScope.initializeSingleThreaded().close()
                 }
-                assertEquals(KnownHResults.RPC_E_CHANGED_MODE, conflict.hResult)
+                assertContains(conflict.message.orEmpty(), "RPC_E_CHANGED_MODE")
             }
             // Closing the host balances only its own initialization, not the enclosing MTA.
-            val conflict = assertFailsWith<WinRTIllegalStateException> {
+            val conflict = assertFailsWith<IllegalStateException> {
                 RuntimeScope.initializeSingleThreaded().close()
             }
-            assertEquals(KnownHResults.RPC_E_CHANGED_MODE, conflict.hResult)
+            assertContains(conflict.message.orEmpty(), "RPC_E_CHANGED_MODE")
         }
         RuntimeScope.initializeSingleThreaded().use {
-            val conflict = assertFailsWith<WinRTIllegalStateException> {
+            val conflict = assertFailsWith<IllegalStateException> {
                 WinAppHostScope.initialize(uwp).close()
             }
-            assertEquals(KnownHResults.RPC_E_CHANGED_MODE, conflict.hResult)
+            assertContains(conflict.message.orEmpty(), "RPC_E_CHANGED_MODE")
             // A failed host releases ownership, and desktop/system-XAML hosting stays STA.
             WinAppHostScope.initialize(uwp.copy(applicationModel = WinAppApplicationModel.Desktop)).use {
-                val desktopConflict = assertFailsWith<WinRTIllegalStateException> {
-                    RuntimeScope.initializeMultithreaded().close()
+                val desktopConflict = assertFailsWith<IllegalStateException> {
+                    RuntimeScope.initializeMultiThreaded().close()
                 }
-                assertEquals(KnownHResults.RPC_E_CHANGED_MODE, desktopConflict.hResult)
+                assertContains(desktopConflict.message.orEmpty(), "RPC_E_CHANGED_MODE")
             }
         }
     } finally {

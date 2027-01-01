@@ -11,8 +11,8 @@ internal fun galleryHorizontalScroll(content: UIElement): Grid = Grid().apply {
         horizontalScrollBarVisibility = ScrollBarVisibility.Hidden
         verticalScrollBarVisibility = ScrollBarVisibility.Hidden
         this.content = Grid().apply {
-            margin = Thickness(36.0, 0.0, 36.0, 0.0)
-            children!!.add(content)
+            margin = Thickness(36.0, 0.0)
+            children.add(content)
         }
     }
     fun arrow(left: Boolean) = Button().apply {
@@ -46,9 +46,9 @@ internal fun galleryHorizontalScroll(content: UIElement): Grid = Grid().apply {
         scroller.changeView(scroller.horizontalOffset + scroller.viewportWidth, null, null)
         back.focus(FocusState.Programmatic)
     }
-    scroller.viewChanging.add { _, args -> update(checkNotNull(args!!.finalView).horizontalOffset) }
+    scroller.viewChanging.add { _, args -> update(checkNotNull(args.finalView).horizontalOffset) }
     scroller.sizeChanged.add { _, _ -> update() }
     scroller.loaded.add { _, _ -> update() }
-    children!!.add(scroller); children!!.add(back); children!!.add(forward)
+    children.add(scroller); children.add(back); children.add(forward)
     update()
 }

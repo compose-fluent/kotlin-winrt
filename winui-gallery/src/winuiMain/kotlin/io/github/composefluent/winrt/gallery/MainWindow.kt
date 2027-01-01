@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.gallery
 
 import io.github.composefluent.winrt.runtime.WinUIXamlContentHost
 import io.github.composefluent.winrt.runtime.asWinRT
+import io.github.composefluent.winrt.runtime.asWinRTOrNull
 
 import microsoft.ui.xaml.*
 import microsoft.ui.xaml.controls.*
@@ -76,19 +77,19 @@ internal class MainWindow : UserControl() {
         updateUWPTitleBarNavigation()
 // #endif
         GalleryCatalog.home.let { home ->
-            navigation.menuItems!!.add(menu(home.id, home.title, home.glyph.ifBlank { null }))
+            navigation.menuItems.add(menu(home.id, home.title, home.glyph.ifBlank { null }))
         }
         var controlsHeaderAdded = false
         GalleryCatalog.groups.forEach { group ->
             if (!group.isSpecialSection && !controlsHeaderAdded) {
-                navigation.menuItems!!.add(NavigationViewItemHeader().apply { content = "Controls" })
-                navigation.menuItems!!.add(menu("All", "All", "\uE8A9"))
+                navigation.menuItems.add(NavigationViewItemHeader().apply { content = "Controls" })
+                navigation.menuItems.add(menu("All", "All", "\uE8A9"))
                 controlsHeaderAdded = true
             }
             val parent = menu(group.id, group.title, group.glyph, expandable = true)
-            navigation.menuItems!!.add(parent)
+            navigation.menuItems.add(parent)
             group.pages.forEach { page ->
-                parent.menuItems!!.add(menu(page.id, page.title, page.glyph.ifBlank { null }))
+                parent.menuItems.add(menu(page.id, page.title, page.glyph.ifBlank { null }))
             }
         }
 // #if WINUI3
@@ -97,10 +98,10 @@ internal class MainWindow : UserControl() {
         search.maxWidth = 320.0
 // #endif
         search.horizontalAlignment = HorizontalAlignment.Stretch
-        search.keyboardAccelerators!!.firstOrNull()?.invoked?.add { _,args -> search.focus(FocusState.Programmatic); args!!.handled = true }
+        search.keyboardAccelerators.firstOrNull()?.invoked?.add { _,args -> search.focus(FocusState.Programmatic); args.handled = true }
         navigation.selectionChanged.add { _, args ->
             if (!selecting) {
-                if (args!!.isSettingsSelected) navigate("Settings")
+                if (args.isSettingsSelected) navigate("Settings")
                 else {
                     // NavigationView reports the selected data item and its realized
                     // container separately.  The container is the stable source of the
@@ -113,7 +114,7 @@ internal class MainWindow : UserControl() {
         // SelectionChanged only exposes the parent container.  Resolve the route
         // from the invoked container first so every sample leaf is actionable.
         navigation.itemInvoked.add { _, args ->
-            if (!selecting) navigationRoute(args!!.invokedItemContainer, args.invokedItem)?.let(::navigate)
+            if (!selecting) navigationRoute(args.invokedItemContainer, args.invokedItem)?.let(::navigate)
         }
 // #if WINUI3
         titleBar.paneToggleRequested.add { _, _ -> navigation.isPaneOpen = !navigation.isPaneOpen }
@@ -125,21 +126,21 @@ internal class MainWindow : UserControl() {
         // The accelerator belongs to the page-wide Grid for key routing, but
         // its default placement would show an Alt+Left tooltip on empty content.
         root.keyboardAcceleratorPlacementMode = microsoft.ui.xaml.input.KeyboardAcceleratorPlacementMode.Hidden
-        root.keyboardAccelerators!!.add(KeyboardAccelerator().apply {
+        root.keyboardAccelerators.add(KeyboardAccelerator().apply {
             key = VirtualKey.Left; modifiers = VirtualKeyModifiers.Menu
-            invoked.add { _, args -> if (goBack()) args!!.handled = true }
+            invoked.add { _, args -> if (goBack()) args.handled = true }
         })
         root.pointerPressed.add { _, args ->
-            if (args!!.getCurrentPoint(root)!!.properties?.isXButton1Pressed == true && goBack()) args.handled = true
+            if (args.getCurrentPoint(root)!!.properties?.isXButton1Pressed == true && goBack()) args.handled = true
         }
         search.textChanged.add { _, args ->
-            if (args!!.reason != AutoSuggestionBoxTextChangeReason.UserInput) return@add
+            if (args.reason != AutoSuggestionBoxTextChangeReason.UserInput) return@add
             val suggestions = results(search.text).take(12).map { it.title }
             search.itemsSource = suggestions.ifEmpty { listOf("No results found") }
         }
         search.querySubmitted.add { _, args ->
-            val page = GalleryCatalog.pages.firstOrNull { it.title == args!!.chosenSuggestion?.toString() }
-            navigate(page?.id ?: "Search:${args!!.queryText}")
+            val page = GalleryCatalog.pages.firstOrNull { it.title == args.chosenSuggestion?.toString() }
+            navigate(page?.id ?: "Search:${args.queryText}")
         }
 // #if WINUI3
         extendsContentIntoTitleBar = true
@@ -180,8 +181,8 @@ internal class MainWindow : UserControl() {
         }
         fun updateColors() {
             fun color(name: String) = GalleryTheme.brush(name).asWinRT<microsoft.ui.xaml.media.SolidColorBrush>().color
-            caption.buttonBackgroundColor = windows.ui.Color(0u, 0u, 0u, 0u)
-            caption.buttonInactiveBackgroundColor = windows.ui.Color(0u, 0u, 0u, 0u)
+            caption.buttonBackgroundColor = windows.ui.Color.fromArgb(0u)
+            caption.buttonInactiveBackgroundColor = windows.ui.Color.fromArgb(0u)
             caption.buttonForegroundColor = color("TextFillColorPrimaryBrush")
             caption.buttonInactiveForegroundColor = color("TextFillColorDisabledBrush")
             caption.buttonHoverForegroundColor = color("TextFillColorPrimaryBrush")
@@ -200,7 +201,7 @@ internal class MainWindow : UserControl() {
         window.activated.add { _, args ->
             updateVisibility()
             updateLayout()
-            UWPTitleBarBrand.opacity = if (args?.windowActivationState == windows.ui.core.CoreWindowActivationState.Deactivated) 0.6 else 1.0
+            UWPTitleBarBrand.opacity = if (args.windowActivationState == windows.ui.core.CoreWindowActivationState.Deactivated) 0.6 else 1.0
         }
         window.closed.add { _, _ ->
             contentHost.close()
@@ -223,14 +224,14 @@ internal class MainWindow : UserControl() {
         // NavigationView event args that expose only the item's content string.
         tapped.add { _, args ->
             if (!selecting) navigate(id)
-            if (!expandable) args!!.handled = true
+            if (!expandable) args.handled = true
         }
         this@MainWindow.menuItems[id] = this
     }
 
     private fun navigationRoute(container: NavigationViewItemBase?, value: Any?): String? {
         fun routeOf(candidate: Any?): String? {
-            val element = runCatching { candidate?.asWinRT<FrameworkElement>() }.getOrNull() ?: return null
+            val element = candidate?.asWinRTOrNull<FrameworkElement>() ?: return null
             val tag = element.tag?.toString()?.takeIf { it.isNotBlank() }
             if (tag != null && menuItems.containsKey(tag)) return tag
             val content = runCatching { element.asWinRT<ContentControl>().content }.getOrNull()

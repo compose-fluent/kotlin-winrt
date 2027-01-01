@@ -29,7 +29,7 @@ data class NotifyCollectionChangedEventArgs(
     val oldStartingIndex: Int = -1,
 )
 
-typealias NotifyCollectionChangedEventHandler = EventHandler<NotifyCollectionChangedEventArgs?>
+typealias NotifyCollectionChangedEventHandler = EventHandler<NotifyCollectionChangedEventArgs>
 
 interface INotifyCollectionChanged {
     fun addCollectionChanged(handler: NotifyCollectionChangedEventHandler)

@@ -15,7 +15,7 @@ base {
 val projectionWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.projections.windowsSdkVersion")
     .orElse("10.0.26100.0")
 val projectionWindowsAppSdkWinUiVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkWinUiVersion")
-    .orElse("2.3.9")
+    .orElse("2.7.2")
 val projectionWindowsAppSdkWinUiArtifactVersion = providers.gradleProperty("kotlinWinRT.projections.windowsAppSdkWinUiArtifactVersion")
     .orElse(providers.provider { projectionArtifactVersion(projectionWindowsAppSdkWinUiVersion.get(), rootProject.version.toString()) })
 
@@ -28,6 +28,11 @@ mavenPublishing {
 kotlin {
     jvm()
     mingwX64()
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+        implementation(libs.kotlinx.io.core)
+        implementation(project(":winrt-projections:windows-sdk"))
+    }
 }
 
 dependencies {

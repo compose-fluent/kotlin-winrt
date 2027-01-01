@@ -80,6 +80,20 @@ internal fun KotlinProjectionSupportRenderer.renderProjectionSupportAnchors(
     }
 }
 
+internal fun KotlinProjectionSupportRenderer.renderProjectionExtensions(
+    planNames: Set<String>,
+    demand: NativeInstanceMemberDemand? = null,
+    plans: List<KotlinTypeProjectionPlan> = emptyList(),
+    staticMembers: Set<String>? = null,
+): List<KotlinProjectionFile> =
+    listOfNotNull(
+        bufferExtensions(planNames, demand),
+        streamExtensions(planNames, demand),
+        coreDispatcherAddition(planNames, demand),
+        enqueueAsyncAddition("Microsoft.UI.Dispatching", planNames, demand),
+        enqueueAsyncAddition("Windows.System", planNames, demand),
+    ) + typeRenderer.xamlExtensions(planNames, plans, demand, staticMembers)
+
 internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizationContextAdditions(planNames: Set<String>): List<KotlinProjectionFile> =
     listOfNotNull(
         dispatcherQueueSynchronizationContextAddition(
@@ -93,6 +107,133 @@ internal fun KotlinProjectionSupportRenderer.renderDispatcherQueueSynchronizatio
             planNames = planNames,
         ),
     )
+
+private fun bufferExtensions(planNames: Set<String>, demand: NativeInstanceMemberDemand?): KotlinProjectionFile? {
+    val type = "Windows.Storage.Streams.IBuffer"
+    if (type !in planNames || demand?.retain(type, "length") == false || demand?.retain(type, "capacity") == false) return null
+    val packageName = projectionClassNameForQualifiedName(type).packageName
+    val source = buildString {
+        appendLine("""
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+            @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
+            package $packageName
+
+            import io.github.composefluent.winrt.runtime.copyWinRTBufferFrom
+            import io.github.composefluent.winrt.runtime.copyWinRTBufferTo
+            import io.github.composefluent.winrt.runtime.readWinRTBuffer
+
+            public fun IBuffer.toByteArray(): ByteArray = readWinRTBuffer(this, length)
+
+            public fun IBuffer.copyTo(
+              destination: ByteArray,
+              destinationOffset: Int = 0,
+              sourceOffset: Int = 0,
+              count: Int = length.toInt() - sourceOffset,
+            ) {
+              copyWinRTBufferTo(this, length, destination, destinationOffset, sourceOffset, count)
+            }
+
+            public fun IBuffer.copyFrom(
+              source: ByteArray,
+              sourceOffset: Int = 0,
+              count: Int = source.size - sourceOffset,
+            ) {
+              copyWinRTBufferFrom(this, capacity, source, sourceOffset, count)
+              length = count.toUInt()
+            }
+        """.trimIndent())
+        val concrete = "Windows.Storage.Streams.Buffer"
+        if (concrete in planNames && demand?.retainsFactories(concrete) != false) {
+            appendLine()
+            appendLine("""
+                public fun ByteArray.toWinRTBuffer(offset: Int = 0, count: Int = size - offset): Buffer {
+                  require(offset in 0..size && count in 0..(size - offset)) { "Invalid ByteArray range." }
+                  val buffer = Buffer(count.toUInt())
+                  try {
+                    buffer.copyFrom(this, offset, count)
+                    return buffer
+                  } catch (failure: Throwable) {
+                    buffer.nativeObject.close()
+                    throw failure
+                  }
+                }
+            """.trimIndent())
+        }
+    }
+    return KotlinProjectionFile(
+        relativePath = "${packageName.replace('.', '/')}/WinRTBufferExtensions.kt",
+        packageName = packageName,
+        contents = source,
+    )
+}
+
+private fun coreDispatcherAddition(planNames: Set<String>, demand: NativeInstanceMemberDemand?): KotlinProjectionFile? {
+    if ("Windows.UI.Core.CoreDispatcher" !in planNames ||
+        demand?.retain("Windows.UI.Core.CoreDispatcher", "runAsync") == false ||
+        "Windows.UI.Core.DispatchedHandler" !in planNames ||
+        "Windows.UI.Core.CoreDispatcherPriority" !in planNames
+    ) return null
+    val packageName = projectionClassNameForQualifiedName("Windows.UI.Core.CoreDispatcher").packageName
+    return KotlinProjectionFile(
+        relativePath = "${packageName.replace('.', '/')}/CoreDispatcherCoroutineDispatcher.kt",
+        packageName = packageName,
+        contents = """
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+
+            package $packageName
+
+            import kotlin.coroutines.CoroutineContext
+            import kotlinx.coroutines.CoroutineDispatcher
+            import kotlinx.coroutines.Runnable
+
+            public class CoreDispatcherCoroutineDispatcher(
+              private val dispatcher: CoreDispatcher,
+            ) : CoroutineDispatcher() {
+              override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatcher.runAsync(CoreDispatcherPriority.Normal, DispatchedHandler(block::run))
+              }
+            }
+
+            public fun CoreDispatcher.asCoroutineDispatcher(): CoreDispatcherCoroutineDispatcher =
+              CoreDispatcherCoroutineDispatcher(this)
+        """.trimIndent() + "\n",
+    )
+}
+
+private fun enqueueAsyncAddition(
+    namespace: String,
+    names: Set<String>,
+    demand: NativeInstanceMemberDemand?,
+): KotlinProjectionFile? {
+    val queue = "$namespace.DispatcherQueue"
+    if (queue !in names || "$namespace.DispatcherQueuePriority" !in names || "$namespace.DispatcherQueueHandler" !in names ||
+        demand?.usesExtension(queue, "enqueueAsync") == false || demand?.retain(queue, "tryEnqueue") == false) return null
+    val pkg = projectionClassNameForQualifiedName(queue).packageName
+    return KotlinProjectionFile(
+        relativePath = "${pkg.replace('.', '/')}/DispatcherQueueExtensions.kt",
+        packageName = pkg,
+        contents = """
+            @file:Suppress("$KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER")
+
+            package $pkg
+
+            import kotlin.coroutines.cancellation.CancellationException
+            import kotlinx.coroutines.suspendCancellableCoroutine
+
+            /** Always posts to this queue. Cancellation skips work that has not started. */
+            public suspend fun <T> DispatcherQueue.enqueueAsync(
+              priority: DispatcherQueuePriority = DispatcherQueuePriority.Normal,
+              block: () -> T,
+            ): T = suspendCancellableCoroutine { continuation ->
+              val accepted = tryEnqueue(priority) {
+                if (continuation.isActive) continuation.resumeWith(runCatching(block))
+              }
+              if (!accepted) continuation.cancel(CancellationException("DispatcherQueue rejected enqueued work."))
+            }
+        """.trimIndent() + "\n",
+    )
+}
 
 private fun KotlinProjectionSupportRenderer.dispatcherQueueSynchronizationContextAddition(
     dispatcherQueueTypeName: String,

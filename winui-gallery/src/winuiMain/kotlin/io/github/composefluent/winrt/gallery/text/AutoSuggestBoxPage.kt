@@ -20,28 +20,28 @@ internal class AutoSuggestBoxPage : Page() {
         super.initializeComponent()
     }
 
-    private fun AutoSuggestBox_TextChanged(sender: AutoSuggestBox?, args: AutoSuggestBoxTextChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun AutoSuggestBox_TextChanged(sender: AutoSuggestBox?, args: AutoSuggestBoxTextChangedEventArgs) { requireNotNull(sender);
         if (args.reason != AutoSuggestionBoxTextChangeReason.UserInput) return
         val words = sender.text.split(' ')
         sender.itemsSource = galleryCats.filter { cat -> words.all { cat.contains(it, ignoreCase = true) } }
             .ifEmpty { listOf("No results found") }
     }
 
-    private fun AutoSuggestBox_SuggestionChosen(sender: AutoSuggestBox?, args: AutoSuggestBoxSuggestionChosenEventArgs?) { requireNotNull(args);
+    private fun AutoSuggestBox_SuggestionChosen(sender: AutoSuggestBox?, args: AutoSuggestBoxSuggestionChosenEventArgs) {
         SuggestionOutput.text = args.selectedItem?.toString().orEmpty()
     }
 
-    private fun Control2_TextChanged(sender: AutoSuggestBox?, args: AutoSuggestBoxTextChangedEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun Control2_TextChanged(sender: AutoSuggestBox?, args: AutoSuggestBoxTextChangedEventArgs) { requireNotNull(sender);
         if (args.reason != AutoSuggestionBoxTextChangeReason.UserInput) return
         sender.itemsSource = searchControls(sender.text).map { it.title }.ifEmpty { listOf("No results found") }
     }
 
-    private fun Control2_SuggestionChosen(sender: AutoSuggestBox?, args: AutoSuggestBoxSuggestionChosenEventArgs?) { requireNotNull(sender); requireNotNull(args);
+    private fun Control2_SuggestionChosen(sender: AutoSuggestBox?, args: AutoSuggestBoxSuggestionChosenEventArgs) { requireNotNull(sender);
         val title = args.selectedItem?.toString() ?: return
         if (GalleryCatalog.pages.any { it.title == title }) sender.text = title
     }
 
-    private fun Control2_QuerySubmitted(sender: AutoSuggestBox?, args: AutoSuggestBoxQuerySubmittedEventArgs?) { requireNotNull(args);
+    private fun Control2_QuerySubmitted(sender: AutoSuggestBox?, args: AutoSuggestBoxQuerySubmittedEventArgs) {
         val chosen = args.chosenSuggestion?.toString()
         val page = GalleryCatalog.pages.firstOrNull { it.title == chosen }
             ?: if (args.queryText.isNotEmpty()) searchControls(args.queryText).firstOrNull() else null

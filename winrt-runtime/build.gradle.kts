@@ -141,11 +141,7 @@ tasks.matching { task -> task.name == "jvmJar" }.configureEach {
     dependsOn(verifyJvmRuntimeCallSiteLowering)
 }
 
-tasks.matching { task -> task.name == "mingwX64MainKlibrary" }.configureEach {
-    dependsOn(verifyMingwX64RuntimeCallSiteLowering)
-}
-
-tasks.matching { task -> task.name == "mingwX64Klib" }.configureEach {
+tasks.matching { task -> task.name in setOf("mingwX64MainKlibrary", "mingwX64Klib", "assembleKotlinArchive") }.configureEach {
     dependsOn(verifyMingwX64RuntimeCallSiteLowering)
 }
 

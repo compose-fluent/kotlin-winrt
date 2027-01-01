@@ -75,6 +75,8 @@ interface WinRTIdeModel : Serializable {
         val dependsOn: List<String>
         /** Least to most specific, exactly as used by AppX resource staging. */
         val appxResourceRoots: List<String>
+        /** Empty for source sets outside JVM and mingwX64 user compilations. */
+        val compilerMinimumWindowsVersion: String
     }
 
     interface Target : Serializable {
@@ -90,6 +92,6 @@ interface WinRTIdeModel : Serializable {
     }
 
     companion object {
-        const val SCHEMA_VERSION: Int = 11
+        const val SCHEMA_VERSION: Int = 12
     }
 }

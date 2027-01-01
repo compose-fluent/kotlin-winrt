@@ -13,6 +13,8 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import io.github.composefluent.winrt.ide.gradle.WinUIXamlCompilationData
 import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import io.github.composefluent.winrt.ide.project.withinSourceRoot
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import kotlinx.coroutines.sync.Mutex
@@ -52,17 +54,13 @@ class WinUIXamlCatalogService(private val project: Project, private val scope: C
     }
 
     fun forFile(path: String): WinUIXamlCatalog? = compilations().firstNotNullOfOrNull { compilation ->
-        if (compilation.sourceRoots.any { root -> runCatching {
-                Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(root).toAbsolutePath().normalize())
-            }.getOrDefault(false) }) catalogs[compilation.inputFile] else null
-    } ?: project.service<WinRTProjectService>().modules.value.filter { module -> runCatching {
-        Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(module.projectDirectory).toAbsolutePath().normalize())
-    }.getOrDefault(false) }.maxByOrNull { it.projectDirectory.length }?.staticPreview?.let { catalogs[it.metadataReferencesFile] }
+        if (compilation.sourceRoots.any { root -> withinSourceRoot(path, root) }) catalogs[compilation.inputFile] else null
+    } ?: project.service<WinRTProjectService>().modules.value.filter { module ->
+        withinSourceRoot(path, module.projectDirectory)
+    }.maxByOrNull { it.projectDirectory.length }?.staticPreview?.let { catalogs[it.metadataReferencesFile] }
 
     internal fun eventsForFile(path: String): WinUIXamlPreviewEvents? = compilations().firstNotNullOfOrNull { compilation ->
-        if (compilation.sourceRoots.any { root -> runCatching {
-            Path.of(path).toAbsolutePath().normalize().startsWith(Path.of(root).toAbsolutePath().normalize())
-        }.getOrDefault(false) }) previewEvents[compilation.inputFile] else null
+        if (compilation.sourceRoots.any { root -> withinSourceRoot(path, root) }) previewEvents[compilation.inputFile] else null
     }
 
     fun refresh() { loading?.cancel(); loading = scope.launch(Dispatchers.IO) { load() } }
@@ -119,12 +117,16 @@ class WinUIXamlCatalogService(private val project: Project, private val scope: C
         references.forEach { (referenceFile, paths, key) ->
             coroutineContext.ensureActive()
             val catalog = runCatching {
-                sharedCatalogs.getOrPut(key) {
+                val catalogKey = key + WinRTXmlDocumentation.fingerprint(paths)
+                sharedCatalogs.getOrPut(catalogKey) {
                     val started = System.nanoTime()
                     val directory = Path.of(com.intellij.openapi.application.PathManager.getSystemPath())
                         .resolve("kotlin-winrt/xaml-models")
                     val metadata = WinRTMetadataCache(paths)
-                    WinUIXamlCatalog(runCatching { metadata.load(directory) }.getOrElse { metadata.load() }).also {
+                    WinUIXamlCatalog(
+                        runCatching { metadata.load(directory) }.getOrElse { metadata.load() },
+                        WinRTXmlDocumentation.load(paths),
+                    ).also {
                         com.intellij.openapi.diagnostic.Logger.getInstance(WinUIXamlCatalogService::class.java)
                             .info("XAML catalog ready: ${(System.nanoTime() - started) / 1_000_000}ms")
                     }

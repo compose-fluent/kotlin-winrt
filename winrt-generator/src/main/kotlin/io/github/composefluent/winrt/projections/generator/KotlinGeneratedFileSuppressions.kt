@@ -8,6 +8,7 @@ internal fun FileSpec.Builder.addGeneratedProjectionSuppressions(atomic: Boolean
     val optIn = AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
         .addMember("%T::class", ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi"))
     if (atomic) optIn.addMember("%T::class", ClassName("kotlin.concurrent.atomics", "ExperimentalAtomicApi"))
+    addKotlinDefaultImports(includeJvm = false, includeJs = false)
     return addAnnotation(generatedProjectionSuppressAnnotation()).addAnnotation(optIn.build())
 }
 
@@ -20,6 +21,10 @@ internal fun generatedProjectionSuppressAnnotation(): AnnotationSpec =
         .addMember("%S", "REDUNDANT_CALL_OF_CONVERSION_METHOD")
         .addMember("%S", "REDUNDANT_NULLABLE")
         .addMember("%S", "DEPRECATION_ERROR")
+        .addMember("%S", "DEPRECATION")
+        .addMember("%S", "OVERRIDE_DEPRECATION")
+        .addMember("%S", "OPT_IN_USAGE")
+        .addMember("%S", "OPT_IN_OVERRIDE")
         .addMember("%S", "NOTHING_TO_INLINE")
         .addMember("%S", "OVERRIDE_BY_INLINE")
         .build()

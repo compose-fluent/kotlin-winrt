@@ -11,9 +11,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.compose-fluent:winrt-metadata:0.1.0-SNAPSHOT")
+    implementation("io.github.compose-fluent:winrt-metadata:0.2.0-SNAPSHOT")
     // FIR rules consume the shared XAML framework contract directly.
-    implementation("io.github.compose-fluent:winrt-runtime:0.1.0-SNAPSHOT")
+    implementation("io.github.compose-fluent:winrt-runtime:0.2.0-SNAPSHOT")
     intellijPlatform {
         val localIde = providers.gradleProperty("kotlinWinRT.ide.path")
         val sdkVersion = providers.gradleProperty("kotlinWinRT.ide.sdkVersion")
@@ -21,7 +21,7 @@ dependencies {
             localIde.isPresent -> local(localIde.get())
             providers.gradleProperty("kotlinWinRT.ide.variant").orNull?.startsWith("as-") == true ->
                 androidStudio(sdkVersion.get())
-            else -> intellijIdea(sdkVersion.orElse("2026.2.2").get())
+            else -> intellijIdea(sdkVersion.orElse("2026.3.2").get())
         }
         bundledPlugin("org.jetbrains.kotlin")
     }
@@ -31,12 +31,12 @@ kotlin {
     jvmToolchain(25)
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25)
-        freeCompilerArgs.add("-Xcontext-parameters")
     }
     sourceSets.main {
         // Recompile the compiler-owned rules against the IDE's embedded FIR API.
         // No copied rules, IR lowering or semantic-output writes enter IDE analysis.
         kotlin.srcDir("../../src/main/kotlin")
+        kotlin.include("io/github/composefluent/winrt/compiler/platform/**")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlFirRegistrar.kt")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlNameCheckers.kt")
         kotlin.include("io/github/composefluent/winrt/compiler/xaml/XamlPropertyTypes.kt")

@@ -31,7 +31,7 @@ foreach ($gallery in $galleries) {
         $expected += [IO.Path]::GetFileName($bundle)
     }
 }
-foreach ($variant in @('idea-262', 'as-261', 'as-canary-262')) {
+foreach ($variant in @('idea-263', 'as-262', 'as-canary-263')) {
     $file = "kotlin-winrt-ide-$Version-$variant.zip"
     $expected += $file
     $metadata = Get-Content -LiteralPath (Join-Path $Directory "$variant.json") -Raw | ConvertFrom-Json

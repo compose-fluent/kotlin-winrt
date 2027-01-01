@@ -17,7 +17,7 @@ import io.github.composefluent.winrt.ide.fir.WinRTIdeTypeNames
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.analyze
+import io.github.composefluent.winrt.ide.analysis.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
@@ -106,7 +106,12 @@ internal object WinUIXamlSymbols {
     }
 
     fun member(tag: XmlTag, attributeName: String): WinUIXamlMember? {
-        if (!attributeName.contains('.')) return members(tag).firstOrNull { it.name == attributeName }
+        if (!attributeName.contains('.')) {
+            val prefix = attributeName.substringBefore(':', "")
+            val local = if (prefix.isNotEmpty() && '?' in tag.getNamespaceByPrefix(prefix))
+                attributeName.substringAfter(':') else attributeName
+            return members(tag).firstOrNull { it.name == local }
+        }
         val catalog = catalog(tag.containingFile) ?: return null
         val ownerName = attributeName.substringBefore('.')
         val namespace = tag.getNamespaceByPrefix(ownerName.substringBefore(':', ""))

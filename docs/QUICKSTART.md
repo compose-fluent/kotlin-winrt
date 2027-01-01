@@ -4,7 +4,7 @@ This guide selects WinUI 3 and the desktop application model. For the source-tre
 UWP AppContainer path, its local compiler requirement and current validation
 limits, use the [UWP guide](UWP.md).
 
-Create a Windows application with shared Kotlin/XAML sources for **mingwX64 + JVM**, using Windows App SDK **2.5.1**. Prepare the [Windows build tools and JDK](../README.md#requirements), and use the Gradle **9.4.0** wrapper.
+Create a Windows application with shared Kotlin/XAML sources for **mingwX64 + JVM**, using Windows App SDK **2.7.2**. Prepare the [Windows build tools and JDK](../README.md#requirements), and use the Gradle **9.4.0** wrapper.
 
 The project has this layout:
 
@@ -53,14 +53,14 @@ include(":app", ":winrt-projections")
 
 ## 2. Configure both targets
 
-Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.1.0** from Maven Central with Kotlin **2.4.0**. That release also supports **2.4.20**. Source builds and projects generated with the IDE plugin built from this branch default to **2.5.0**.
+Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.2.0** from Maven Central with Kotlin **2.5.0**, the default for source builds and new IDE projects. The toolkit also supports **2.4.0** and **2.4.20**.
 
 Keep SDK generation in `winrt-projections/build.gradle.kts`. This module belongs to your build and needs no prebuilt projection packages. The IDE templates use the same arrangement. Select individual types with `type(...)` or use `namespace(...)` when you need a whole family of APIs. Other modules should depend on this one and avoid generating the same SDK types again.
 
 ```kotlin
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    kotlin("multiplatform") version "2.5.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.2.0"
 }
 
 kotlin {
@@ -73,7 +73,7 @@ windows {
     xaml { exportLibrarySchema = false }
     packageReferences {
         windowsSdk("10.0.26100.0", includeExtensions = false, generateProjection = true)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1")
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2")
         namespace("Microsoft.UI.Xaml")
         namespace("Microsoft.UI.Xaml.Controls")
         type("Microsoft.UI.Xaml.Media.MicaBackdrop")
@@ -86,8 +86,8 @@ Consume that projection from `app/build.gradle.kts` and keep the default package
 
 ```kotlin
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    kotlin("multiplatform") version "2.5.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.2.0"
 }
 
 kotlin {
@@ -113,7 +113,7 @@ windows {
     }
     packageReferences {
         windowsSdk("10.0.26100.0", includeExtensions = false)
-        nugetPackage("Microsoft.WindowsAppSDK", "2.5.1") {
+        nugetPackage("Microsoft.WindowsAppSDK", "2.7.2") {
             generateProjection = false
         }
         // The shared projection module owns SDK declarations and additions.
@@ -222,7 +222,7 @@ Task suffixes follow the Kotlin target name. The Gallery uses `winuiJvm`, so its
 
 ## Snapshot dependencies
 
-To use a published snapshot, set the toolkit version to `0.1.0-SNAPSHOT` in both modules and add the Sonatype snapshot repository to both repository blocks above. Select a Kotlin version supported by that snapshot.
+To use a published snapshot, set the toolkit version to `0.2.0-SNAPSHOT` in both modules and add the Sonatype snapshot repository to both repository blocks above. Select a Kotlin version supported by that snapshot.
 
 ```kotlin
 maven("https://central.sonatype.com/repository/maven-snapshots/") {

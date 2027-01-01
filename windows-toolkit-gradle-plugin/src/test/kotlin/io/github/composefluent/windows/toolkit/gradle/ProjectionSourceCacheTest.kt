@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTXmlDocumentation
 import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
@@ -13,6 +14,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectionSourceCacheTest {
+    @Test fun companion_inputs_follow_direct_and_prepared_winmd_files() {
+        val project = ProjectBuilder.builder().build()
+        val root = project.layout.buildDirectory.get().asFile.toPath()
+        Files.createDirectories(root.resolve("en"))
+        val direct = Files.createFile(root.resolve("Direct.winmd"))
+        val prepared = Files.createFile(root.resolve("Prepared.winmd"))
+        val manifest = root.resolve("resolved-sources.tsv")
+        writePreparedMetadataCache(manifest, io.github.composefluent.winrt.metadata.WinRTMetadataCache(listOf(prepared)))
+        val task = project.tasks.register("generateDocs", GenerateWinRTProjectionsTask::class.java).get().apply {
+            metadataInputs.set(listOf(direct.toString()))
+            metadataInputFiles.from(direct.toFile())
+            windowsSdkRegistryRoots.set(emptyList())
+        }
+        assertEquals("", task.documentationFingerprint)
+        Files.createFile(root.resolve("Direct.xml"))
+        assertTrue(task.documentationFingerprint.isNotEmpty())
+        assertEquals(WinRTXmlDocumentation.fingerprint(listOf(direct)), task.documentationFingerprint)
+        task.preparedMetadataManifest.fileValue(manifest.toFile())
+        assertEquals("", task.documentationFingerprint)
+        val second = Files.createFile(root.resolve("en/Prepared.xml"))
+        val key = task.documentationFingerprint
+        assertEquals(WinRTXmlDocumentation.fingerprint(listOf(prepared)), key)
+        Files.writeString(second, "<doc/>")
+        assertNotEquals(key, task.documentationFingerprint)
+    }
+
     @Test fun only_complete_executable_evidence_can_change_the_native_source_key() {
         val root = Files.createTempDirectory("native-projection-evidence").toFile()
         try {

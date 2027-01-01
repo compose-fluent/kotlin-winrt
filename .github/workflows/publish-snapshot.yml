@@ -59,7 +59,7 @@ jobs:
           path: |
             ~\.nuget\packages
             ~\.gradle\caches\kotlin-winrt\nuget
-          key: nuget-${{ runner.os }}-Microsoft.WindowsAppSDK-2.5.1
+          key: nuget-${{ runner.os }}-Microsoft.WindowsAppSDK-2.7.2
           restore-keys: nuget-${{ runner.os }}-
 
       - name: Setup Gradle

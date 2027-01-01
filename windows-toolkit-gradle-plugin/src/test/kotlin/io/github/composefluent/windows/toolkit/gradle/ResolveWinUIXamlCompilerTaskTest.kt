@@ -14,12 +14,17 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class ResolveWinUIXamlCompilerTaskTest {
-    private fun packageFile(root: Path, version: String = "1.0.0", protocol: Int = 1, unsafe: Boolean = false): Path {
+    private fun packageFile(root: Path, version: String = "1.0.0", protocol: Int = 3, unsafe: Boolean = false,
+        host: String = xamlHostArch(), genHost: String = host): Path {
         val executable = root.resolve("XamlCompiler.exe")
         Files.writeString(executable, "tooling fixture")
         val manifest = buildJsonObject {
             put("schemaVersion", 1); put("protocolVersion", protocol); put("version", version)
-            put("host", "win-x64"); put("executable", "XamlCompiler.exe")
+            put("execution", buildJsonObject { put("kind", "executable"); put("arguments", JsonArray(listOf("input.json", "output.json").map(::JsonPrimitive))) })
+            put("runtime", buildJsonObject { put("kind", "net-framework"); put("minimumRelease", 461808) })
+            put("features", JsonArray(listOf(JsonPrimitive("properties"))))
+            put("compatibility", buildJsonObject { put("genXbfHost", genHost) })
+            put("host", host); put("executable", "XamlCompiler.exe")
             put("files", buildJsonObject { put("XamlCompiler.exe", xamlSha256(executable)) })
         }
         return root.resolve("compiler.zip").also { path ->
@@ -40,11 +45,30 @@ class ResolveWinUIXamlCompilerTaskTest {
         assertTrue(Files.isRegularFile(output.resolve("XamlCompiler.exe")))
         assertTrue(runCatching { extractXamlCompiler(archive, output, "2.0.0") }.isFailure)
         assertEquals("tooling fixture", Files.readString(output.resolve("XamlCompiler.exe")))
-        assertTrue(runCatching { extractXamlCompiler(packageFile(root, protocol = 3), output, "1.0.0") }.isFailure)
+        assertTrue(runCatching { extractXamlCompiler(packageFile(root, protocol = 2), output, "1.0.0") }.isFailure)
         assertTrue(runCatching { extractXamlCompiler(packageFile(root, unsafe = true), output, "1.0.0") }.isFailure)
         assertFalse(Files.exists(root.resolve("escaped.txt")))
         Files.writeString(output.resolve("XamlCompiler.exe"), "tampered")
         assertTrue(runCatching { validateXamlCompilerPackage(output, "1.0.0") }.isFailure)
+    }
+
+    @Test fun checks_both_hosts_and_finds_both_arm64_sdk_layouts() {
+        val root = Files.createTempDirectory("xaml-arm-")
+        val output = root.resolve("installed")
+        val archive = packageFile(root, protocol = 4, host = "win-arm64")
+        extractXamlCompiler(archive, output, "1.0.0", "win-arm64")
+        assertThrows(IllegalArgumentException::class.java) {
+            validateXamlCompilerPackage(output, expectedHostArch = "win-x64")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            extractXamlCompiler(packageFile(root, host = "win-arm64", genHost = "win-x64"), output, "1.0.0", "win-arm64")
+        }
+        val refs = listOf(root.resolve("References/1/Example.winmd").toFile())
+        for (folder in listOf("bin/1", "bin/1/XamlCompiler")) {
+            val tools = root.resolve(folder)
+            Files.createFile(Files.createDirectories(tools.resolve("arm64")).resolve("GenXbf.dll"))
+            assertEquals(tools.toFile(), findUWPGenXbfDirectory(refs, "1", "win-arm64"))
+        }
     }
 
     @Test fun offline_resolution_requires_a_verified_archive() {
@@ -76,7 +100,6 @@ class ResolveWinUIXamlCompilerTaskTest {
             put("protocolVersion", 3)
             put("execution", buildJsonObject { put("kind", "executable"); put("arguments", JsonArray(listOf("input.json", "output.json").map(::JsonPrimitive))) })
             put("runtime", buildJsonObject { put("kind", "net-framework"); put("minimumRelease", 461808) })
-            put("compatibility", buildJsonObject {})
             put("features", JsonArray(listOf(JsonPrimitive("properties"))))
         }
         Files.writeString(manifestPath, contract.toString())

@@ -29,7 +29,7 @@ internal class InlineColorPicker : UserControl() {
     private fun format(value: Color): String = "#" + (if (value.a == 255.toUByte()) listOf(value.r, value.g, value.b) else listOf(value.a, value.r, value.g, value.b)).joinToString("") { it.toInt().toString(16).padStart(2, '0').uppercase() }
     fun GetSolidColorBrush(hex: String): SolidColorBrush = SolidColorBrush(
         microsoft.ui.xaml.markup.XamlBindingHelper.convertValue(Color::class, hex) as Color)
-    private fun Picker_ColorChanged(sender: ColorPicker?, args: ColorChangedEventArgs?) { requireNotNull(args);
+    private fun Picker_ColorChanged(sender: ColorPicker?, args: ColorChangedEventArgs) {
         if (!ready) return
         Color = args.newColor; ColorPreview.fill = ColorBrush; ColorHex.text = format(Color)
         handlers.toList().forEach { it(this, Color) }
@@ -42,8 +42,8 @@ internal class InlineColorPicker : UserControl() {
         Color = GetSolidColorBrush("#$text").color; ColorPreview.fill = ColorBrush; handlers.toList().forEach { it(this, Color) }
     }
     companion object {
-        val HeaderProperty: DependencyProperty = DependencyProperty.register("Header", String::class, InlineColorPicker::class, PropertyMetadata(""))!!
-        val ColorProperty: DependencyProperty = DependencyProperty.register("Color", Color::class, InlineColorPicker::class, PropertyMetadata(rgb(0xFFFFFFu)))!!
-        val ColorBrushProperty: DependencyProperty = DependencyProperty.register("ColorBrush", SolidColorBrush::class, InlineColorPicker::class, PropertyMetadata(brush(0xFFFFFFu)))!!
+        val HeaderProperty: DependencyProperty = DependencyProperty.register<InlineColorPicker, String>("Header", "")
+        val ColorProperty: DependencyProperty = DependencyProperty.register<InlineColorPicker, Color>("Color", rgb(0xFFFFFFu))
+        val ColorBrushProperty: DependencyProperty = DependencyProperty.register<InlineColorPicker, SolidColorBrush>("ColorBrush", brush(0xFFFFFFu))
     }
 }

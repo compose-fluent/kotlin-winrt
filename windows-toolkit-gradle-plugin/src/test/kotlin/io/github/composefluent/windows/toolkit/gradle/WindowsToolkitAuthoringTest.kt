@@ -394,7 +394,7 @@ class WindowsToolkitAuthoringTest {
                 .map { it.toBoolean() }
                 .orElse(true)
             def windowsAppSdkVersion = providers.gradleProperty("kotlinWinRT.samples.windowsAppSdkVersion")
-                .orElse("2.5.1")
+                .orElse("2.7.2")
 
             kotlin {
                 jvm("winuiJvm")

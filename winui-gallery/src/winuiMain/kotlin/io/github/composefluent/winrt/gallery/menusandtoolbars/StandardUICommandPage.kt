@@ -33,10 +33,10 @@ internal class StandardUICommandPage : Page() {
         DeleteFlyoutItem.command = command
         collection.clear(); (0 until 15).forEach { collection.add(ListItemData("List item $it", command)) }
     }
-    private fun ListViewRight_ContainerContentChanging(sender: ListViewBase?, args: ContainerContentChangingEventArgs?) { requireNotNull(args);
+    private fun ListViewRight_ContainerContentChanging(sender: ListViewBase?, args: ContainerContentChangingEventArgs) {
         val data = args.item as? ListItemData ?: return
         val flyout = MenuFlyout().apply {
-            items!!.add(MenuFlyoutItem().apply { command = data.Command })
+            checkNotNull(items).add(MenuFlyoutItem().apply { command = data.Command })
             opened.add { _, _ -> target?.asWinRT<ListViewItem>()?.isSelected = true }
         }
         args.itemContainer?.contextFlyout = flyout

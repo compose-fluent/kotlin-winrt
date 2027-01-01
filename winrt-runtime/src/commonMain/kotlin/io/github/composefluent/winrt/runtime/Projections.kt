@@ -118,6 +118,20 @@ object Projections {
         return existing == null || existing.runtimeClassName != runtimeClassName || !existing.isRuntimeClass
     }
 
+    // A read-only view keeps Java List.set (and casts to MutableList) from mutating
+    // the very same array that backs ABI registration. Nothing is built until requested.
+    @InternalWinRTApi
+    fun <T : Any> enumEntries(values: Array<T>): List<T> = object : AbstractList<T>(), RandomAccess {
+        override val size: Int get() = values.size
+        override fun get(index: Int): T = values[index]
+    }
+
+    // Generated toString returns a literal for each declared value. Aliases are
+    // resolved by the generator before this shared lookup, without a second name table.
+    @InternalWinRTApi
+    fun <T : Any> enumValueOfOrNull(values: Array<T>, name: String): T? =
+        values.firstOrNull { it.toString() == name }
+
     fun <T : Any> registerEnumType(
         type: KClass<T>,
         projectedTypeName: String,

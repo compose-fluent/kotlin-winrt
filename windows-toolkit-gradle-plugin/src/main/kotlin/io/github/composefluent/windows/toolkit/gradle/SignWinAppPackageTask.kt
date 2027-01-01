@@ -74,7 +74,27 @@ abstract class SignWinAppPackageTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val azureSigningMetadataFile: RegularFileProperty
 
+    @get:Input
+    abstract val azureConfigured: Property<Boolean>
+
+    @get:Input
+    @get:Optional
+    abstract val azureSubscription: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val azureResourceGroup: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val azureAccount: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val azureProfile: Property<String>
+
     init {
+        azureConfigured.convention(false)
         signPackage.convention(false)
         trustedLaunch.convention(false)
         packageType.convention(WindowsPackageType.Packaged.name)
@@ -106,19 +126,16 @@ abstract class SignWinAppPackageTask : DefaultTask() {
         if (source.toAbsolutePath().normalize() == target.toAbsolutePath().normalize()) {
             throw GradleException("Cannot sign appx/msix package because signed output file must be different from input package file: $target.")
         }
-        val metadata = azureSigningMetadataFile.orNull?.asFile?.toPath()
-        require(metadata == null || !signingCertificateFile.isPresent && signingCertificateThumbprint.get().isBlank()) {
-            "Choose Azure signing metadata or a local signing certificate."
-        }
+        val azureArgs = azureSigningArguments()
         writeWinAppArtifact(target) { staged ->
             Files.copy(source, staged)
-            val trustedSdk = if (trustedLaunch.get() && (metadata != null || signToolExecutable.get().isBlank())) {
+            val trustedSdk = if (trustedLaunch.get() && (azureArgs != null || signToolExecutable.get().isBlank())) {
                 winAppSdkTools.trustedLaunchSigner(temporaryDir.toPath().resolve("trusted-launch-sdk"), logger)
             } else null
-            if (metadata == null) {
+            if (azureArgs == null) {
                 signWithLocalCertificate(staged, trustedSdk)
             } else {
-                val args = listOf("az-sign", staged.toString(), "--metadata-file", metadata.toString())
+                val args = listOf("az-sign", staged.toString()) + azureArgs
                 val description = "sign package $target with Azure"
                 if (trustedSdk != null) trustedSdk.run(args, description)
                 else winAppSdkTools.cliSupport(logger).run(arguments = args, description = description)
@@ -126,6 +143,32 @@ abstract class SignWinAppPackageTask : DefaultTask() {
             if (trustedLaunch.get()) {
                 verifyExternalCatalog(staged)
             }
+        }
+    }
+
+    internal fun azureSigningArguments(): List<String>? {
+        val metadata = azureSigningMetadataFile.orNull
+        val discovery = linkedMapOf(
+            "--subscription" to azureSubscription.orNull,
+            "--resource-group" to azureResourceGroup.orNull,
+            "--account" to azureAccount.orNull,
+            "--profile" to azureProfile.orNull,
+        )
+        val hasDiscovery = discovery.values.any { it != null }
+        if (!azureConfigured.get() && metadata == null && !hasDiscovery) return null
+        require(!signingCertificateFile.isPresent && signingCertificateThumbprint.get().isBlank() &&
+            signingCertificatePassword.get().isEmpty()) {
+            "Choose Azure signing or a local certificate and password, never both."
+        }
+        if (metadata != null) {
+            require(!hasDiscovery) { "Choose either Azure metadataFile or subscription, resourceGroup, account and profile." }
+            return listOf("--metadata-file", metadata.asFile.absolutePath)
+        }
+        return discovery.flatMap { (flag, value) ->
+            require(!value.isNullOrBlank() && !value.startsWith("-")) {
+                "azureSigning requires a nonblank $flag for unattended discovery or a metadataFile."
+            }
+            listOf(flag, value)
         }
     }
 
@@ -166,7 +209,7 @@ abstract class SignWinAppPackageTask : DefaultTask() {
             certificateFile.toFile().extension.lowercase() in setOf("pfx", "p12") &&
             AppPackageFileSupport.blockMapHashAlgorithm(target).equals(algorithm, ignoreCase = true) &&
             (timestamp.isBlank() || algorithm.equals("SHA256", ignoreCase = true))
-        // WinApp 0.8's generic tool command re-quotes its arguments. Use the
+        // WinApp's generic tool command re-quotes its arguments. Use the
         // direct SDK path for values that cannot round-trip through that parser.
         val useWinAppTool = winApp != null && arguments.all { argument ->
             argument.none { it in "\"\t\r\n" } && !argument.startsWith('-') &&
@@ -211,6 +254,11 @@ internal fun SignWinAppPackageTask.configureSigning(options: WinAppOptions) {
     signingCertificateThumbprint.set(options.signingCertificateThumbprint)
     signingCertificateFile.set(options.signingCertificateFile)
     azureSigningMetadataFile.set(options.azureSigningMetadataFile)
+    azureConfigured.set(options.azureConfigured)
+    azureSubscription.set(options.azure.subscription)
+    azureResourceGroup.set(options.azure.resourceGroup)
+    azureAccount.set(options.azure.account)
+    azureProfile.set(options.azure.profile)
     signingCertificatePassword.set(options.signingCertificatePassword)
     signingTimestampUrl.set(options.signingTimestampUrl)
     signingHashAlgorithm.set(options.signingHashAlgorithm)

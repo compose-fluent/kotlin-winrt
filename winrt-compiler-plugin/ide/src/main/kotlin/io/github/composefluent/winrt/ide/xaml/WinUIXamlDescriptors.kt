@@ -117,7 +117,17 @@ private class WinUIXamlElementDescriptor(private val tag: XmlTag, private val el
             .map { WinUIXamlAttributeDescriptor(current, "$prefix:$it", null) }
         val custom = WinUIXamlSymbols.tagClass(current)?.declarations.orEmpty().filterIsInstance<org.jetbrains.kotlin.psi.KtProperty>()
             .mapNotNull { it.name }.map { WinUIXamlAttributeDescriptor(current, it, null) }
-        return (members + directives + custom).distinctBy { it.name }.toTypedArray()
+        val design = XamlDesign.attributes.flatMap { (uri, names) ->
+            val alias = current.getPrefixByNamespace(uri)?.takeIf(String::isNotEmpty) ?: return@flatMap emptyList()
+            names.map { WinUIXamlAttributeDescriptor(current, "$alias:$it", null) }
+        }
+        val conditional = current.knownNamespaces().filter {
+            '?' in it && it.substringBefore('?') == current.namespace.substringBefore('?')
+        }.flatMap { uri ->
+            val alias = current.getPrefixByNamespace(uri)?.takeIf(String::isNotEmpty) ?: return@flatMap emptyList()
+            WinUIXamlSymbols.members(current).map { WinUIXamlAttributeDescriptor(current, "$alias:${it.name}", it) }
+        }
+        return (members + directives + design + conditional + custom).distinctBy { it.name }.toTypedArray()
     }
     override fun getAttributeDescriptor(name: String, context: XmlTag?): XmlAttributeDescriptor? =
         getAttributesDescriptors(context).firstOrNull { it.name == name } ?:
@@ -136,7 +146,8 @@ private class WinUIXamlAttributeDescriptor(private val tag: XmlTag, private val 
     override fun init(element: PsiElement?) = Unit
     override fun getDeclaration(): PsiElement? = WinUIXamlAttributeAnalysis.forName(tag, attributeName)?.targets?.firstOrNull()
         ?: tag.getAttribute(attributeName)?.takeIf {
-            member != null || !attributeName.contains(':') && tag.namespace.substringBefore('?') in sdkXamlNamespaces &&
+            XamlDesign.recognizes(it) || WinUIXamlSymbols.isDirective(it, "Uid") || member != null ||
+                !attributeName.contains(':') && tag.namespace.substringBefore('?') in sdkXamlNamespaces &&
                 WinUIXamlSymbols.catalog(tag.containingFile) == null
         }
     override fun isRequired() = false

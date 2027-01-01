@@ -6,6 +6,9 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.xml.XmlFile
 import io.github.composefluent.winrt.ide.resources.WinRTXmlForms
+import io.github.composefluent.winrt.ide.resources.WinRTResourceEntry
+import io.github.composefluent.winrt.ide.resources.resourceRows
+import io.github.composefluent.winrt.ide.resources.reswEntries
 import io.github.composefluent.winrt.ide.templates.WinRTTemplateKind
 import io.github.composefluent.winrt.ide.templates.WinRTTemplateOptions
 import io.github.composefluent.winrt.ide.templates.WinRTTemplates
@@ -51,6 +54,23 @@ class WinRTXmlFormsTest : BasePlatformTestCase() {
         assertEquals("<new>", WinRTXmlForms.snapshot(xml).fields.first { it.attribute == null && it.path.last().name == "value" && it.path[1].index == 1 }.value)
         assertTrue(xml.text.contains("<!--keep-->"))
         assertTrue(xml.text.contains("<extra attr=\"keep\"/>"))
+    }
+
+    fun testReswSearchKeepsCommentsWithTheirOwnKey() {
+        val xml = myFixture.addFileToProject("Strings/Resources.resw", """<root>
+            <data name="First"><comment>Translator</comment><value>One</value></data>
+            <data name="Second"><value>Two</value></data></root>""") as XmlFile
+        val entries = reswEntries(WinRTXmlForms.snapshot(xml))
+        assertEquals("First", entries.single { it.matches("TRANSLATOR") }.key.value)
+        assertEquals("Second", entries.single { it.matches("two") }.key.value)
+        assertEquals(2, entries.single { it.matches("first") }.fields.size)
+    }
+
+    fun testResourceSearchKeepsOneFamilyHeaderAndDistinctVariants() {
+        val files = listOf("Logo.scale-100.png", "Logo.scale-200.png", "Strings.resw").map { WinRTResourceEntry(it, it, ":app") }
+        val rows = resourceRows(files, "logo.png")
+        assertEquals("Logo.png", rows.single { it.header }.label)
+        assertEquals(files.take(2).map { it.target }, rows.filterNot { it.header }.map { it.id })
     }
 
     fun testTranslationChecksIncludeUnsavedKeys() {

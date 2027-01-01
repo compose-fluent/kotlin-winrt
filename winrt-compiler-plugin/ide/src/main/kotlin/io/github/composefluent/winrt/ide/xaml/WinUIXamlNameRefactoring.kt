@@ -44,14 +44,17 @@ import org.jetbrains.jewel.ui.component.TextField
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPsiFactory
+import io.github.composefluent.winrt.ide.resources.WinRTResourceReferences
 import javax.swing.Action
 import javax.swing.JComponent
 
 private fun nameDefinition(element: PsiElement?): XmlAttributeValue? {
     val value = element as? XmlAttributeValue ?: PsiTreeUtil.getParentOfType(element, XmlAttributeValue::class.java, false) ?: return null
     val attribute = value.parent as? XmlAttribute ?: return null
-    return value.takeIf { WinUIXamlSymbols.isXaml(it.containingFile) && WinUIXamlSymbols.isDirective(attribute, "Name") }
+    return value.takeIf { WinUIXamlSymbols.isXaml(it.containingFile) && (WinUIXamlSymbols.isDirective(attribute, "Name") || WinUIXamlSymbols.isDirective(attribute, "Uid")) }
 }
+
+private val XmlAttributeValue.isUid get() = (parent as? XmlAttribute)?.localName == "Uid"
 
 /** A word index only narrows the search. Every XML/Kotlin occurrence must
  * resolve to this exact scope/owner; identical names in another template or
@@ -62,6 +65,18 @@ class WinUIXamlNameReferencesSearch : QueryExecutor<PsiReference, ReferencesSear
         val definition = nameDefinition(parameters.elementToSearch) ?: return true
         val name = definition.value
         if (name.isEmpty()) return true
+        if (definition.isUid) {
+            val key = name.substringAfterLast('/')
+            return WinRTResourceReferences.uidEntries(definition.containingFile, name).all { entry ->
+                if (!parameters.effectiveSearchScope.contains(entry.containingFile.virtualFile)) return@all true
+                val range = com.intellij.openapi.util.TextRange.from(ElementManipulators.getValueTextRange(entry).startOffset, key.length)
+                consumer.process(object : PsiReferenceBase<XmlAttributeValue>(entry, range) {
+                    override fun resolve() = definition
+                    override fun handleElementRename(newElementName: String): PsiElement =
+                        ElementManipulators.handleContentChange(element, rangeInElement, newElementName.substringAfterLast('/'))
+                })
+            }
+        }
         parameters.optimizer.searchWord(name, parameters.effectiveSearchScope,
             (UsageSearchContext.IN_CODE.toInt() or UsageSearchContext.IN_STRINGS.toInt() or UsageSearchContext.IN_PLAIN_TEXT.toInt()).toShort(),
             true, object : RequestResultProcessor(definition) {
@@ -109,12 +124,25 @@ class WinUIXamlNameRenameProcessor : RenamePsiElementProcessor() {
     override fun isToSearchForTextOccurrences(element: PsiElement) = false
     override fun findExistingNameConflicts(element: PsiElement, newName: String, conflicts: MultiMap<PsiElement, String>) {
         val definition = nameDefinition(element) ?: return
+        if (definition.isUid) {
+            if (newName.isBlank() || newName.substringBeforeLast('/', "") != definition.value.substringBeforeLast('/', "") ||
+                newName.substringAfterLast('/').isBlank() || '.' in newName.substringAfterLast('/'))
+                conflicts.putValue(element, "Enter a nonempty UID prefix in the same resource map.")
+            else if (newName != definition.value) {
+                val existing = WinRTResourceReferences.uidEntries(definition.containingFile, newName)
+                    .map { it.containingFile to it.value.substringAfter('.') }.toSet()
+                if (existing.isNotEmpty() && WinRTResourceReferences.uidEntries(definition.containingFile, definition.value)
+                        .any { (it.containingFile to it.value.substringAfter('.')) in existing })
+                    conflicts.putValue(element, "A matching resource key already exists for '$newName'.")
+            }
+            return
+        }
         val tag = (definition.parent as XmlAttribute).parent
         xamlNameConflicts(tag, newName, definition).forEach { conflicts.putValue(element, it) }
     }
 
     override fun renameElement(element: PsiElement, newName: String, usages: Array<out UsageInfo>, listener: RefactoringElementListener?) {
-        val definition = nameDefinition(element) ?: throw IncorrectOperationException("Not an x:Name definition")
+        val definition = nameDefinition(element) ?: throw IncorrectOperationException("Expected an x:Name or x:Uid definition")
         usages.mapNotNull { it.reference }.sortedByDescending { it.element.textRange.startOffset + it.rangeInElement.startOffset }
             .forEach { it.handleElementRename(newName) }
         val range = ElementManipulators.getValueTextRange(definition)
@@ -179,13 +207,13 @@ private class RenameNameDialog(private val project: Project, private val definit
     private val name = TextFieldState(definition.value)
     private var preview by mutableStateOf(true)
     private var failure by mutableStateOf<String?>(null)
-    init { title = "Rename XAML element"; init() }
+    init { title = if (definition.isUid) "Rename XAML UID" else "Rename XAML element"; init() }
     override fun createActions(): Array<Action> = emptyArray()
     override fun createCenterPanel(): JComponent = compose(focusOnClickInside = true) {
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { focus.requestFocus() }
         Column(Modifier.width(420.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Rename '${definition.value}' in this name scope and its Kotlin references")
+            Text(if (definition.isUid) "Rename the UID and matching .resw keys" else "Rename '${definition.value}' in this name scope and its Kotlin references")
             TextField(name, modifier = Modifier.fillMaxWidth().focusRequester(focus))
             CheckboxRow("Preview usages", preview, onCheckedChange = { preview = it })
             failure?.let { Text(it) }

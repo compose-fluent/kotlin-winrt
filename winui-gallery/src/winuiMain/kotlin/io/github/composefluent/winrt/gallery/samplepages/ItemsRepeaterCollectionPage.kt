@@ -20,12 +20,12 @@ internal class ItemsRepeaterCollectionPage : Page() {
         super.initializeComponent(); navigationCacheMode = NavigationCacheMode.Enabled
         repeater.itemsSource = CustomDataObject.GetDataObjects(true); repeater.elementPrepared.add(::Repeater_ElementPrepared)
     }
-    private fun Repeater_ElementPrepared(sender: ItemsRepeater?, args: ItemsRepeaterElementPreparedEventArgs?) { requireNotNull(args);
+    private fun Repeater_ElementPrepared(sender: ItemsRepeater?, args: ItemsRepeaterElementPreparedEventArgs) {
         checkNotNull(args.element).tapped.remove(tappedHandler); checkNotNull(args.element).tapped.add(tappedHandler)
         checkNotNull(args.element).keyDown.remove(keyHandler); checkNotNull(args.element).keyDown.add(keyHandler)
     }
     private fun Item_Tapped(sender: Any?, args: TappedRoutedEventArgs?) { sender?.asWinRT<FrameworkElement>()?.let(::NavigateToItem) }
-    private fun Item_KeyDown(sender: Any?, args: KeyRoutedEventArgs?) { requireNotNull(args);
+    private fun Item_KeyDown(sender: Any?, args: KeyRoutedEventArgs) {
         if (args.key == windows.system.VirtualKey.Enter || args.key == windows.system.VirtualKey.Space) { sender?.asWinRT<FrameworkElement>()?.let(::NavigateToItem); args.handled = true }
     }
     private fun NavigateToItem(element: FrameworkElement) {

@@ -12,29 +12,38 @@ application build. The shared Kotlin/JVM 17 Tooling API contract is imported fro
 `windows-toolkit-gradle-plugin/ide-model`; plugin code targets Java 25, matching
 the validated IDE runtimes and the metadata toolchain.
 
-The initial target is IntelliJ IDEA 2026.2.2 (build 262). Compose and Jewel are
-provided by that IDE through `composeUI()`; a separate desktop runtime or
-Material theme is not packaged. `WinRTToolWindowFactory` uses Jewel's IDE theme
-bridge. Gradle sync requests `WinRTIdeModel`, materializes transport proxies into
+The default SDK is IntelliJ IDEA 2026.3.2 (build 263). Each IDE provides
+Compose and Jewel through `composeUI()` and its bundled modules.
+`WinRTToolWindowFactory` uses Jewel's IDE theme bridge. Gradle sync requests
+`WinRTIdeModel`, materializes transport proxies into
 IDE data, and publishes module snapshots to the Compose tool window. Reimport
 replaces a build's models, including removal of previously configured modules.
 
 ## Compatibility boundary
 
-| IDE / compiler combination | Compose/Jewel adaptation | FIR adaptation | Validation |
-| --- | --- | --- | --- |
-| Windows IDEA 2026.2.2 / IU-262.10315.125, analysis compiler 2.4.20-ij262-52, JBR 25 | Bundled Compose/Jewel bridge | Separate fir-adapter compiled from the owning frontend sources | Platform/editor/Analysis API tests, native Gradle import and cold workspace recovery, real XAMLC and JVM WinUI updates |
-| Android Studio / AI-261.26222.65.2614.16204760, analysis compiler 2.4.255-dev-255, JBR 25 | That distribution's bundled Compose/Jewel bridge | Recompiled against its analysis compiler; native Kotlin reference resolution shared with 262 | Platform/editor/Analysis API tests, native project/module gallery registration, native Gradle import/cache recovery and real XAMLC |
-| Android Studio Canary / AI-262.10315.125.2622.16434108, analysis compiler 2.4.255-dev-255, JBR 25 | That distribution's bundled Compose/Jewel bridge | Recompiled against its analysis compiler | Platform/editor/Analysis API tests, native project/module gallery registration, native Gradle import/cache recovery and real XAMLC |
-| Other distributions or patch releases | Check their bundled UI APIs | Rebuild and validate against their analysis compiler | No compatibility claim |
+The Windows builds below use the default test suite and packaging checks in
+[`build-ide-plugin.ps1`](../../.github/scripts/build-ide-plugin.ps1). Each run
+checks the minimum Windows version diagnostic on a shared Kotlin facet without
+XAML. Studio runs also check the native project and module galleries.
 
-Each package's metadata accepts only its SDK's build line (261 or 262). Packages
-are rebuilt for each distribution; one binary is not declared compatible across
-both lines. The JVM 17 ide-model transport stays independent of both adapters.
-The analysis compiler is read from the Kotlin plugin's analysis libraries, rather
-than its separate JPS compiler. Changes to the build compiler do not implicitly
-upgrade the IDE adapter; embedded Kotlin is selected by the IDE distribution.
-The projection baseline is JVM first; Native development transport, project-code
+| Variant | Windows SDK | Build | Kotlin analysis compiler | Bundled JBR |
+| --- | --- | --- | --- | --- |
+| `idea-263` | Local 2026.3.1 | `IU-263.8311.190` | `2.5.0-ij263-59` | `25.0.5.1+1-b635.102` |
+| `idea-263` | CI 2026.3.2 | `IU-263.9005.84` | `2.5.0-ij263-78` | `25.0.5.1+1-b635.117` |
+| `as-262` | Local 2026.2.2 | `AI-262.10968.63.2622.17032966` | `2.4.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-262` | CI 2026.2.3.6 | `AI-262.10968.63.2623.17128235` | `2.4.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-canary-263` | Local 2026.3.1.5 | `AI-263.7307.200.2631.17104177` | `2.5.255-dev-255` | `25.0.4.1+-16960414-b635.79` |
+| `as-canary-263` | CI 2026.3.2.2 | `AI-263.8311.190.2632.17328860` | `2.5.255-dev-255` | `25.0.5.1+-17147041-b635.102` |
+
+Each ZIP targets its own build line (262 or 263). Build 262 provides JNA on the
+platform classpath. Build 263 requires the bundled `intellij.libraries.jna` module
+on the compile classpath and in the installed descriptor. Both builds compile
+`fir-adapter` against the selected SDK's Kotlin plugin. Read the analysis version
+from `META-INF/compiler.version` in the JARs directly under `plugins/Kotlin/lib`.
+The compiler JAR names differ between build lines and the JPS compiler has its
+own version. The JVM 17 ide-model transport stays independent of both adapters.
+
+The projection baseline is JVM first. Native development transport, project-code
 preview and LLDB debugging have their own Windows integration coverage.
 
 Forms use the IDE theme bridge, scroll long wizard/module/source lists, and expose
@@ -47,7 +56,7 @@ screen reader, cancellation during real work and closing/reopening a full IDE mu
 still be checked in the installed desktop distribution. Platform tests validate
 editor semantics and native import/cache recovery; they do not claim those UI checks.
 
-Interactive checks in the isolated IDEA baseline have covered dark/light theme
+Earlier interactive checks in the isolated IDEA baseline covered dark/light theme
 switching, 100/150% layout, Tab/Shift-Tab between preview dimensions, focus return
 from Settings and cancelling project import during IDE exit. The 200% check
 exposed inaccessible preview options; the controls now scroll within a bounded
@@ -93,7 +102,7 @@ To reuse a locally installed SDK, add
 `'-PkotlinWinRT.ide.path=D:/Program Files/JetBrains IDEA'` to the command. The
 selected local installation must match a validated build line. When switching
 distributions, supply `-PkotlinWinRT.ide.variant=<simple-name>`, for example
-`as-261` or `as-canary-262`, together with
+`idea-263`, `as-262` or `as-canary-263`, together with
 `--project-cache-dir <absolute IDE build root>/.gradle/variants/<name>`.
 Settings require that cache path and select separate output directories before
 Kotlin plugins initialize their source sets, including `fir-adapter` and
@@ -101,7 +110,7 @@ Kotlin plugins initialize their source sets, including `fir-adapter` and
 task; sharing its project cache lets one SDK build delete another's classes,
 even with distinct output directories. Both layers are isolated so packages and
 running native tests retain the selected distribution's adapters.
-Run SDK builds sequentially: included toolchain producers are shared, and Windows
+Run SDK builds sequentially. Included toolchain producers are shared, and Windows
 can lock their JARs while native Gradle import uses them.
 
 The `as-` variants also compile the Android Studio gallery adapter against
@@ -116,30 +125,31 @@ to `.cswinrt`; IDE UI and analysis adapters do not own ABI behavior.
 
 ## CI and GitHub releases
 
-Project tags such as `v0.1.0` call this workflow as part of the combined
-[project release](../../.github/workflows/release.yml). Those ZIPs bundle and select
-the matching stable Maven toolchain (`0.1.0`) and are attached alongside the Gallery
-packages. The standalone `ide-v*` path below retains its independent snapshot
-toolchain.
+Project tags such as `v0.2.0` call this workflow as part of the combined
+[project release](../../.github/workflows/release.yml). The ZIPs include the Gradle Wrapper
+and default application icons. The wizard looks up stable Kotlin WinRT releases
+on Maven Central and uses the project release version as its minimum and fallback.
+Standalone `ide-v*` builds use the built-in default instead.
 
-The **IDE Plugin** workflow builds on Windows with JDK 25. Pull requests and
+The [IDE Plugin workflow](../../.github/workflows/ide-plugin.yml) builds on Windows with JDK 25. Pull requests and
 `master` commits run the platform/editor/FIR tests, verify plugin structure and
 unique class ownership, and upload three installable ZIPs with checksums and
-test reports. Optional real application/import fixtures still require their
-explicit properties; they are not part of the default CI suite.
+test reports. The default suite skips optional tests that require configured
+applications, development sessions or external tools. Real project imports
+require the explicit properties described below.
 
 | Package variant | Downloaded IDE SDK |
 | --- | --- |
-| `idea-262` | IntelliJ IDEA `2026.2.2` |
-| `as-261` | Android Studio Quail 4 `2026.1.4.7` |
-| `as-canary-262` | Android Studio Rabbit 2 Canary 2 `2026.2.2.2` |
+| `idea-263` | IntelliJ IDEA `2026.3.2` |
+| `as-262` | Android Studio Rabbit 3 `2026.2.3.6` |
+| `as-canary-263` | Android Studio Stingray 2 Canary 2 `2026.3.2.2` |
 
 Versions are pinned to the compatibility matrix above. Both the UI and FIR
 adapter compile against the same downloaded SDK. To download another validated
 SDK locally, pass `-PkotlinWinRT.ide.sdkVersion=<version>` together with the
 variant/cache options. `-PkotlinWinRT.ide.path` still overrides downloads.
 
-Push a tag such as `ide-v0.1.0` or `ide-v0.1.0-beta.1` to build and publish a
+Push a tag such as `ide-v0.2.0` or `ide-v0.2.0-beta.1` to build and publish a
 GitHub Release after all three variants pass. Alternatively run **IDE Plugin**
 manually with an existing release tag; leaving `release_tag` empty only uploads
 snapshot artifacts. Prerelease tags create prereleases. The workflow uses the
@@ -148,20 +158,38 @@ signing or Marketplace credentials are needed. Existing releases are not
 overwritten.
 
 Release assets are named `kotlin-winrt-ide-<version>-<variant>.zip` alongside
-`SHA256SUMS.txt`. The plugin descriptor carries that release version; the
-portable project toolchain retains its separately versioned bundled snapshot
-publications. Install the ZIP matching your IDE through **Settings > Plugins >
+`SHA256SUMS.txt`. The plugin descriptor carries that release version. Install the ZIP matching your IDE through **Settings > Plugins >
 Install Plugin from Disk**.
 
-The same packaging and artifact checks can be run locally:
+From the repository root, run the same checks against installed SDKs in sequence.
+The script supplies the absolute project cache path for each variant. To reproduce
+CI, omit `-LocalIdePath` and use the corresponding downloaded version above.
 
 ```powershell
-./.github/scripts/build-ide-plugin.ps1 -Variant as-canary-262 `
-  -SdkVersion 2026.2.2.2 -Version 0.1.0-SNAPSHOT `
+./.github/scripts/build-ide-plugin.ps1 -Variant idea-263 `
+  -SdkVersion 2026.3.1 -Version 0.2.0-SNAPSHOT `
+  -LocalIdePath 'D:/Program Files/JetBrains IDEA'
+./.github/scripts/build-ide-plugin.ps1 -Variant as-262 `
+  -SdkVersion 2026.2.2 -Version 0.2.0-SNAPSHOT `
+  -LocalIdePath 'D:/Program Files/Android Studio'
+./.github/scripts/build-ide-plugin.ps1 -Variant as-canary-263 `
+  -SdkVersion 2026.3.1.5 -Version 0.2.0-SNAPSHOT `
   -LocalIdePath 'D:/Program Files/Android Studio Canary'
 ```
 
 ## Analysis integration
+
+Use **Alt+Enter** on a projection-unsafe `as`, `as?`, `is` or `!is` to call
+`asWinRT`, `asWinRTOrNull` or `isWinRT`. The compiler and editor check projected
+runtime classes and interfaces even without a configured Windows minimum.
+An `isWinRT` call does not give Kotlin a smart cast. If a branch needs the
+projected value, bind the result of `asWinRTOrNull` and check it for null.
+
+For a Windows version warning, **Alt+Enter** can add or raise the enclosing
+`@WinRTSupportedOSPlatform` requirement. When `ApiInformation` resolves and the
+statement can be skipped safely, the editor also offers a runtime check.
+It uses contract metadata when available and otherwise probes the type or
+member. Kotlin's suppression options are available on the warning.
 
 The compiler tooling already owns the XAML declaration, supertype and name
 checking rules in `XamlFirRegistrar`. `fir-adapter` recompiles those exact sources
@@ -337,16 +365,17 @@ the shared projection ownership in `.cswinrt/src/Projections`. Both project and
 module wizards select JVM and mingwX64 by default and require at least one target.
 Selecting mingwX64 produces a Kotlin Multiplatform module with shared Kotlin,
 XAML and AppX resources in `src/winuiMain`; JVM-only modules retain `src/main`.
-The shared SDK module uses the same targets as the new project. The bundled
-toolchain includes both JVM and mingwX64 runtime and authoring publications.
+The shared SDK module uses the same targets as the new project.
 WinUI applications include `App.xaml` with `XamlControlsResources` merged into
 the application dictionary. `MainWindow.xaml` uses the project's display name
 as its title and declares `MicaBackdrop` through `Window.SystemBackdrop`.
 Consumers exclude
 SDK interop additions from local generation as well as using metadata-only SDK
-references. New projects use the plugin's bundled Maven toolchain and Gradle
-wrapper and select a full JDK 25. An optional local toolchain checkout is available
-under Advanced for toolchain development. New modules add a
+references. New Gradle projects include the Gradle wrapper and use a full JDK 25.
+The wizard selects the latest stable Kotlin WinRT version on Maven Central,
+with the plugin default (0.2.0) as a floor and offline fallback. Gradle still
+needs access to the selected artifacts. Advanced offers Maven Local or a
+local toolchain checkout for development. New modules add a
 literal Gradle include to the existing settings document through an IDE command;
 existing files are rejected. Module references use explicit Gradle project paths.
 Gradle synchronization and project startup import permanent **Kotlin WinRT
@@ -481,7 +510,7 @@ misspelled keys still produce the normal unresolved-resource diagnostic.
 
 ## Preview and Visual Tree
 
-For a live WinUI 3 session, select a control in the inspector and expand **WinApp DevTools**. Use its XAML name, AutomationId or DevTools handle. **Diagnose binding** shows WinApp's binding report when a managed agent is available. For Kotlin/JVM and Native hosts it reads the live property value and value source, and reports the native binding path when the running DevTools engine can inspect it. **Open runtime XAML declaration** opens a declaration when WinApp confirms the file and coordinates on disk. The inspector can resolve packaged XAML against the module's Gradle source roots. Launch with DevTools enabled to capture early source information. **Save comment** persists an element-anchored comment and **Project comments** reads the project's saved reviews. [DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools-advanced.md)
+For a live WinUI 3 session, select a control in the inspector and expand **WinApp DevTools**. Use its XAML name, AutomationId or DevTools handle. **Diagnose binding** shows WinApp's binding report when a managed agent is available. For Kotlin/JVM and Native hosts it reads the live property value and value source, and reports the native binding path when the running DevTools engine can inspect it. **Open runtime XAML declaration** opens a declaration when WinApp confirms the file and coordinates on disk. The inspector can resolve packaged XAML against the module's Gradle source roots. Launch with DevTools enabled to capture early source information. **Save comment** persists an element-anchored comment and **Project comments** reads the project's saved reviews. [DevTools guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/devtools-advanced.md)
 
 The **Preview** tool-window tab and XAML **Code / Split / Preview** editor modes are enabled.
 **Visual Tree** connects
@@ -538,11 +567,8 @@ fall back to Gradle. A successful first build records the resulting generated so
 when user inputs remain unchanged; the Gradle model identifies the owning generation
 tasks. Later edits to those generated files still invalidate reuse. Older workspace
 models use conservative full-source validation until synchronization.
-The bundled toolchain reuse key hashes payloads and dependency descriptors, while
-ignoring ZIP headers, Maven publication timestamps and redundant checksums.
-Republishing identical artifacts does not force a Native rebuild; changing an
-artifact or dependency descriptor does. The exact archive checksum remains separate.
-`verifyToolchainContentIdentity` checks those invalidation boundaries.
+The preview cache key includes the bundled Gradle wrapper, default toolkit
+version and compiler version matrix.
 **Rebuild project code** always bypasses this cache. First builds,
 UWP activation and JVM launch configuration still use Gradle. Startup and render
 durations are recorded as `XAML preview connected`, `XAML preview rendered` and
@@ -808,7 +834,11 @@ desktop Native startup checks also reach source breakpoints before application
 entry continues. Interactive Debug tool-window acceptance remains distinct from
 these backend and platform tests.
 
-Application wizards generate a desktop manifest with a local WinApp CLI or use the bundled 0.8.0 manifest when offline. The manifest designer's **Application** tab adds an execution alias to the selected application as an undoable document edit. Its **Packaging** tab creates and inspects local development certificates under the module's build directory. WinApp uses its development-only password for the local PFX.
+In the inspector, **Layout** combines measured sizes and screen bounds with the element’s margin and padding when available. Select a property to list compatible resource keys, resolve a key at the element or window root in a .NET app, or apply a literal, ThemeResource or StaticResource. **Refresh Reactor logs** requests a snapshot from a Reactor app. Native WinUI apps may have no Reactor logs.
+
+In the toolbox, **Learn / Samples** sends the displayed query to Microsoft Learn and searches WinUI samples. Use **Find XAML examples** for sample lookup without sending the query to Learn.
+
+Application wizards generate a desktop manifest with a local WinApp CLI or use the bundled 0.9.0 manifest when offline. The manifest designer's **Application** tab adds an execution alias to the selected application as an undoable document edit. Its **Packaging** tab creates and inspects local development certificates under the module's build directory. Certificate details include the subject, issuer, thumbprint, serial number, validity dates and private key presence. WinApp uses its development-only password for the local PFX.
 
 ## Running WinUI apps
 
@@ -860,7 +890,7 @@ windows.application {
 A named variant can override `devTools`. Use `devTools = WinAppDevToolsMode.Headless`
 for CLI inspection. DevTools can inspect the same visual tree while the Hot Reload
 tab applies source XAML edits. See the
-[WinApp CLI 0.8.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools.md).
+[WinApp CLI 0.9.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/guides/devtools.md).
 
 The IDE workspace saves the confirmed launch's module, task, session directory,
 process ID and start time, without its authentication token. After reopening a

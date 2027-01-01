@@ -141,7 +141,7 @@ internal class XamlSemanticExport(
         for (page in declarations.pages) {
             val (klass, file) = localClass(page.className) ?: continue
             for (event in page.connections.flatMap { it.events }) {
-                val handler = xamlIrFunctions(klass, event.handlerName).singleOrNull()
+                val candidates = xamlIrFunctions(klass, event.handlerName)
                 val declaringId = xamlTypeClassId(event.declaringTypeName)
                 // Preserve declaration order when both source and projected spellings occur.
                 val declaringClass = listOfNotNull(classes[event.declaringTypeName]?.firstOrNull(),
@@ -152,11 +152,11 @@ internal class XamlSemanticExport(
                     )?.owner else null
                 val delegateType = declaringClass?.let { xamlIrFunctions(it, "add${event.name}") }?.singleOrNull()
                     ?.parameters?.singleOrNull { it.kind == IrParameterKind.Regular }?.type
-                if (handler == null || delegateType == null || !xamlEventHandlerMatches(handler, delegateType)) {
+                if (delegateType == null || candidates.none { xamlEventHandlerMatches(it, delegateType) }) {
                     pluginContext.reportWinRTError(
                         "XAML handler ${page.className}.${event.handlerName} does not match projected delegate " +
                             "${event.delegateTypeName}; parameter types must accept all delegate arguments, including null " +
-                            "for nullable arguments, and the handler must be an ordinary non-generic instance method.",
+                            "for nullable arguments, and the handler must be a non-generic instance method returning Unit.",
                         CompilerMessageLocation.create(
                             Path.of(file.fileEntry.name).resolveSibling(Path.of(file.fileEntry.name).fileName.toString()
                                 .removeSuffix(".kt") + ".xaml").toString(),
@@ -200,27 +200,35 @@ internal class XamlSemanticExport(
                 declarations.framework.xamlComponentInterfaceNames, isActivatable = isActivatable)
             val members = xamlApplicationProperties(klass, types, applicationTypes,
                 xamlProperties = page.properties, framework = declarations.framework)
-            val handlers = page.connections.flatMap { it.events }.map { it.handlerName }.distinct().sorted().map { name ->
-                val handler = requireNotNull(xamlIrFunctions(klass, name).singleOrNull()) {
-                    "XAML ${page.className}: missing or overloaded handler $name"
-                }
-                require(!handler.isSuspend && handler.typeParameters.isEmpty() &&
-                    handler.parameters.none { it.kind == IrParameterKind.ExtensionReceiver || it.kind == IrParameterKind.Context } &&
-                    handler.dispatchReceiverParameter != null) { "XAML ${page.className}.$name: expected ordinary instance method" }
-                require(handler.returnType.classFqName?.asString() == "kotlin.Unit") {
-                    "XAML ${page.className}.$name: handler must return Unit"
-                }
-                val parameters = handler.parameters.filter { it.kind == IrParameterKind.Regular }.map { parameter ->
-                    require(parameter.varargElementType == null) { "XAML handler parameters cannot be vararg" }
-                    val kotlinName = requireNotNull(parameter.type.classFqName?.asString()) { "Unresolved XAML handler parameter" }
-                    if (kotlinName == "kotlin.Any") "System.Object" else
-                        requireNotNull(resolveIndexedWinRTTypeByProjectedName(kotlinName, types, declarations.framework)?.qualifiedName) {
-                            "XAML ${page.className}.$name: unsupported parameter type $kotlinName"
+            val handlers = page.connections.flatMap { it.events }.map { it.handlerName }.distinct().sorted().flatMap { name ->
+                xamlIrFunctions(klass, name).mapNotNull { handler ->
+                    if (handler.typeParameters.isNotEmpty() || handler.dispatchReceiverParameter == null ||
+                        handler.parameters.any { it.kind == IrParameterKind.ExtensionReceiver || it.kind == IrParameterKind.Context } ||
+                        handler.returnType.classFqName?.asString() != "kotlin.Unit") return@mapNotNull null
+                    val parameters = handler.parameters.filter { it.kind == IrParameterKind.Regular }.map { parameter ->
+                        if (parameter.varargElementType != null) return@mapNotNull null
+                        val type = parameter.type.classFqName?.asString() ?: return@mapNotNull null
+                        when {
+                            type == "kotlin.Any" -> "System.Object"
+                            type in applicationTypes -> type
+                            else -> resolveIndexedWinRTTypeByProjectedName(type, types, declarations.framework)?.qualifiedName
+                                ?: winRTFundamentalTypeForName(type.removePrefix("kotlin."))?.let { primitive ->
+                                    when (primitive) {
+                                        WinRTFundamentalType.Int8 -> "System.SByte"
+                                        WinRTFundamentalType.UInt8 -> "System.Byte"
+                                        WinRTFundamentalType.Float -> "System.Single"
+                                        else -> "System.${primitive.name}"
+                                    }
+                                }
+                                ?: return@mapNotNull null
                         }
-                }
-                buildJsonObject {
-                    put("Name", name); put("ReturnTypeName", "System.Void")
-                    put("ParameterTypeNames", JsonArray(parameters.map(::JsonPrimitive)))
+                    }
+                    buildJsonObject {
+                        put("Name", name)
+                        put("ReturnTypeName", "System.Void")
+                        if (handler.isSuspend) put("IsSuspend", true)
+                        put("ParameterTypeNames", JsonArray(parameters.map(::JsonPrimitive)))
+                    }
                 }
             }
             current.getValue(file.fileEntry.name) += XamlSourceType(descriptor, members,

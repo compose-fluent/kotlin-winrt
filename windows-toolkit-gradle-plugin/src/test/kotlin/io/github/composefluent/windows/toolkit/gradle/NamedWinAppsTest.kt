@@ -400,7 +400,7 @@ class NamedWinAppsTest {
         """.trimIndent())
         // The wrapper keeps the CsWinRT application-host scope contract. This fixture isolates
         // KGP compilation/link/packaging ownership from WinUI deployment and projection loading.
-        writeGradleFile(root.resolve("src/commonMain/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"), """
+        writeGradleFile(root.resolve("src/commonMain/kotlin/io/github/composefluent/winrt/runtime/WinAppHostScope.kt"), """
             package io.github.composefluent.winrt.runtime
             enum class WinAppPackageIdentity { Packaged, Unpackaged }
             enum class WindowsAppSdkDeploymentMode { None, FrameworkDependent, SelfContained, ExternallyInitialized }

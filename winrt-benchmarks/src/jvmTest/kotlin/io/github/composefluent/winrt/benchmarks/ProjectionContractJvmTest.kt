@@ -126,8 +126,9 @@ class ProjectionContractJvmTest {
         assertTrue("getExistingTypeErasedNullableObject" in calls("ReflectionPerf", "executeMarshalingForExistingNullable"))
         assertTrue("__winrtInvokeTemporary" in calls("DelegateResultPerf", "invokeFresh"))
         assertTrue("getNewIntDelegate" in calls("DelegateResultPerf", "retainFresh"))
+        // Exercise both direct .await() and existing requireNotNull(...).await() consumers.
         for (method in listOf("complete", "yieldComplete", "returnValue", "yieldReturn")) {
-            assertTrue(calls("AsyncPerf", method).any { it.startsWith("awaitTemporaryAsync") }, method)
+            assertTrue(calls("AsyncPerf", method).any { it.startsWith("awaitTemporaryAsyncRequired") }, method)
         }
         for (method in model("QueryInterfacePerf").methods()) {
             val name = method.methodName().stringValue()

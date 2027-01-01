@@ -23,6 +23,7 @@ class WinRTIdeModelBuilderTest {
         val generator = project.tasks.register("customPreviewEntry", GenerateWinAppMingwEntryTask::class.java).get()
         generator.outputDirectory.set(project.layout.buildDirectory.dir("relocated-owned-output"))
         val sourceSet = kotlin.sourceSets.getByName("winuiMain")
+        project.extensions.getByType(WindowsExtension::class.java).application.minWindowsVersion.set("10.0.22621.0")
         sourceSet.kotlin.srcDir(generator.outputDirectory)
         val userRoot = project.layout.buildDirectory.dir("generated/user-maintained").get().asFile
         sourceSet.kotlin.srcDir(userRoot)
@@ -31,6 +32,7 @@ class WinRTIdeModelBuilderTest {
         }
         val model = WinRTIdeModelBuilder().buildAll(WinRTIdeModel::class.java.name, project)
         val imported = model.sourceSets.single { it.name == "winuiMain" }
+        assertEquals("10.0.22621.0", imported.compilerMinimumWindowsVersion)
         assertTrue(imported.generatedKotlinRoots.contains(generator.outputDirectory.get().asFile.absolutePath))
         assertTrue(imported.kotlinRoots.contains(userRoot.absolutePath))
         assertFalse(imported.generatedKotlinRoots.contains(userRoot.absolutePath))

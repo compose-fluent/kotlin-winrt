@@ -9,7 +9,7 @@ plugins {
 }
 
 val projectionWindowsAppSdkVersion = providers.gradleProperty("kotlinWinRT.samples.windowsAppSdkVersion")
-    .orElse("2.5.1")
+    .orElse("2.7.2")
 val projectionWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.samples.windowsSdkVersion")
     .orElse("10.0.26100.0")
 val projectionIncludeWinAppSdk = providers.gradleProperty("kotlinWinRT.projections.includeWinAppSdk")
@@ -148,7 +148,7 @@ tasks.matching { task -> task.name == "jvmJar" }.configureEach {
     dependsOn(verifyJvmProjectionCallSiteDirectLowering)
 }
 
-tasks.matching { task -> task.name == "mingwX64MainKlibrary" || task.name == "mingwX64Klib" }.configureEach {
+tasks.matching { task -> task.name in setOf("mingwX64MainKlibrary", "mingwX64Klib", "assembleKotlinArchive") }.configureEach {
     dependsOn(verifyMingwX64ProjectionCallSiteLowering)
     dependsOn(verifyMingwX64ProjectionCallSiteDirectLowering)
     dependsOn(verifyMingwX64ProjectionThunkAccessors)

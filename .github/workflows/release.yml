@@ -9,7 +9,7 @@ on:
         description: Stable release tag
         type: string
         required: true
-        default: v0.1.0
+        default: v0.2.0
       assets_run_id:
         description: Reuse verified Release assets after publication-only fixes
         type: string

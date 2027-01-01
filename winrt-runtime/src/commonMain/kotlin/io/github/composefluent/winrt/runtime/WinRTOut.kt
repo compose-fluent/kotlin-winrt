@@ -30,4 +30,6 @@ class WinRTOut<T> {
     private companion object {
         private val UNINITIALIZED = Any()
     }
+
+    fun getOrNull(): T? = if (isInitialized) value else null
 }
