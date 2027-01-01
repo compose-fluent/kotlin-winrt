@@ -15,10 +15,12 @@ import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
+@DisableCachingByDefault(because = "Abstract base class for WinApp packaging tasks; concrete subclasses declare caching behavior.")
 abstract class WinAppPackageToolTask : DefaultTask() {
     @get:Input
     abstract val applicationVariant: Property<String>

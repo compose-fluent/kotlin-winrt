@@ -1,0 +1,133 @@
+name: Publish Gradle Plugin Portal
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Stable release tag to submit (for example v0.2.0)
+        type: string
+        required: true
+        default: v0.2.0
+      source_ref:
+        description: Git ref to build from (defaults to the workflow ref)
+        type: string
+        required: false
+        default: ''
+      validate_only:
+        description: Run Portal validation without submitting
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gradle-plugin-portal-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  gradle-portal:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.source_ref || github.ref }}
+      - name: Validate release version and Gradle Plugin Portal credentials
+        id: release
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GRADLE_PUBLISH_KEY: ${{ secrets.GRADLE_PUBLISH_KEY }}
+          GRADLE_PUBLISH_SECRET: ${{ secrets.GRADLE_PUBLISH_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -cnotmatch '^v(\d+\.\d+\.\d+)$') {
+            throw 'Expected stable tag vX.Y.Z.'
+          }
+          $version = $Matches[1]
+          $tagCommit = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagCommit)) {
+            throw "Release tag does not exist: $env:RELEASE_TAG"
+          }
+          $base = (Select-String -Path gradle.properties -Pattern '^winrt.baseVersion=(.+)$').Matches.Groups[1].Value
+          if ($base -cne $version) {
+            throw "Checked-out winrt.baseVersion ($base) must match release tag ($version)."
+          }
+          foreach ($name in @('GRADLE_PUBLISH_KEY', 'GRADLE_PUBLISH_SECRET')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Missing secret: $name"
+            }
+          }
+          "version=$version", "tag=$env:RELEASE_TAG" | Add-Content $env:GITHUB_OUTPUT
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and validate plugin publication
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          ./gradlew.bat -p windows-toolkit-gradle-plugin :validatePlugins :jar `
+            :generatePomFileForPluginMavenPublication `
+            :generatePomFileForKotlinWindowsToolkitPluginMarkerMavenPublication `
+            "-Pwinrt.releaseTag=$env:RELEASE_TAG" `
+            --no-configuration-cache --max-workers=2 --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify implementation and marker versions
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publications = 'windows-toolkit-gradle-plugin/build/included-projects/publications'
+          $implementation = [xml](Get-Content "$publications/pluginMaven/pom-default.xml" -Raw)
+          $marker = [xml](Get-Content "$publications/kotlinWindowsToolkitPluginMarkerMaven/pom-default.xml" -Raw)
+          if ($implementation.project.version -cne $env:RELEASE_VERSION -or
+              $marker.project.version -cne $env:RELEASE_VERSION -or
+              $marker.project.dependencies.dependency.version -cne $env:RELEASE_VERSION) {
+            throw 'Implementation and plugin marker must use the exact release version.'
+          }
+          $jar = "windows-toolkit-gradle-plugin/build/included-projects/libs/windows-toolkit-gradle-plugin-$env:RELEASE_VERSION.jar"
+          if (-not (Test-Path -LiteralPath $jar)) { throw "Missing plugin JAR: $jar" }
+      - name: Validate publication with Gradle Plugin Portal
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          GRADLE_PUBLISH_KEY: ${{ secrets.GRADLE_PUBLISH_KEY }}
+          GRADLE_PUBLISH_SECRET: ${{ secrets.GRADLE_PUBLISH_SECRET }}
+        run: |
+          ./gradlew.bat -p windows-toolkit-gradle-plugin :publishPlugins --validate-only `
+            "-Pwinrt.releaseTag=$env:RELEASE_TAG" `
+            --no-configuration-cache --max-workers=2 --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Submit release to Gradle Plugin Portal
+        if: ${{ !inputs.validate_only }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          GRADLE_PUBLISH_KEY: ${{ secrets.GRADLE_PUBLISH_KEY }}
+          GRADLE_PUBLISH_SECRET: ${{ secrets.GRADLE_PUBLISH_SECRET }}
+        run: |
+          ./gradlew.bat -p windows-toolkit-gradle-plugin :publishPlugins `
+            "-Pwinrt.releaseTag=$env:RELEASE_TAG" `
+            --no-configuration-cache --max-workers=2 --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Submitted io.github.compose-fluent.windows-toolkit:$env:RELEASE_VERSION to Gradle Plugin Portal. Public availability depends on Portal approval." |
+            Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Preserve publication artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-plugin-portal-${{ steps.release.outputs.version }}
+          path: |
+            windows-toolkit-gradle-plugin/build/included-projects/libs/*.jar
+            windows-toolkit-gradle-plugin/build/included-projects/publications/**
+            windows-toolkit-gradle-plugin/build/included-projects/reports/plugin-development/**
+          if-no-files-found: warn

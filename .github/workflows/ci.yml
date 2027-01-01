@@ -115,4 +115,4 @@ jobs:
         shell: pwsh
         env:
           WINRT_TEST_JDK_21: ${{ steps.jdk21.outputs.path }}
-        run: ./gradlew.bat -p windows-toolkit-gradle-plugin :compilerCompatibilityTest --no-configuration-cache --max-workers=2
+        run: ./gradlew.bat -p windows-toolkit-gradle-plugin :validatePlugins :compilerCompatibilityTest --no-configuration-cache --max-workers=2
